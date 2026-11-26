@@ -44,6 +44,7 @@ KURTOSIS_MIN_SAMPLES_PER_CHANNEL = 4
 KURTOSIS_MIN_REFERENCE_SCALE = 1e-12
 KURTOSIS_BATCH_MIN_BYTES = 16 * 1024**2
 _KURTOSIS_CHANNELS_PER_BATCH = 8
+_NATIVE_KURTOSIS = kurtosis
 
 EVIDENCE_STATUS_VALID = "valid"
 EVIDENCE_STATUS_PARTIAL = "partially_valid"
@@ -605,6 +606,28 @@ def kurtosis_batch_rows(channel_count: int, sample_count: int) -> int:
     return channel_count
 
 
+def _finite_kurtosis_from_shared_squares(array: np.ndarray) -> np.ndarray:
+    """Reuse the pinned SciPy m2 squares for m4, keeping the row reductions."""
+    sample_count = array.shape[1]
+    sample_mean = np.mean(array, axis=1, keepdims=True)
+    squares = array - sample_mean
+    np.square(squares, out=squares)
+    second_moment = np.mean(squares, axis=1)
+    np.square(squares, out=squares)
+    fourth_moment = np.mean(squares, axis=1)
+    with np.errstate(all="ignore"):
+        zero = second_moment <= (np.finfo(second_moment.dtype).eps * sample_mean[:, 0])**2
+        values = np.where(zero, np.nan, fourth_moment / second_moment**2.0)
+    can_correct = ~zero & (sample_count > 3)
+    if np.any(can_correct):
+        corrected = 1.0 / (sample_count - 2) / (sample_count - 3) * (
+            (sample_count**2 - 1.0) * fourth_moment / second_moment**2.0
+            - 3 * (sample_count - 1)**2.0
+        )
+        values = np.where(can_correct, corrected + 3.0, values)
+    return values - 3
+
+
 def _kurtosis_channel_measurements(array: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
     channel_count, sample_count = array.shape
     batch_rows = kurtosis_batch_rows(channel_count, sample_count)
@@ -637,11 +660,28 @@ def _kurtosis_channel_measurements(array: np.ndarray) -> tuple[np.ndarray, np.nd
             # again. With the recording-wide check complete, run the same
             # numerical body directly for each vectorized batch.
             options = {"_no_deco": True} if batch_rows < channel_count else {}
+            # SciPy centers and squares the same finite rows for each moment.
+            # The pinned path reuses the squared values and preserves both
+            # NumPy row reductions and the ordering of the bias correction.
+            # Whole-row batching already requires the characterized runtime.
+            reuse_squares = (
+                batch_rows < channel_count
+                and kurtosis is _NATIVE_KURTOSIS
+                and type(array) is np.ndarray
+                and array.dtype == np.dtype(np.float64)
+                and array.flags.c_contiguous
+                and array.flags.aligned
+                and input_finite.all()
+                and all(mode in {"warn", "ignore"} for mode in np.geterr().values())
+            )
             for start in range(0, channel_count, batch_rows):
                 rows = slice(start, start + batch_rows)
-                raw_values[rows] = kurtosis(
-                    array[rows], axis=1, fisher=True, bias=False, nan_policy="propagate", **options,
-                )
+                if reuse_squares:
+                    raw_values[rows] = _finite_kurtosis_from_shared_squares(array[rows])
+                else:
+                    raw_values[rows] = kurtosis(
+                        array[rows], axis=1, fisher=True, bias=False, nan_policy="propagate", **options,
+                    )
     return raw_values, input_finite
 
 

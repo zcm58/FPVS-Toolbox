@@ -1190,8 +1190,11 @@ Kurtosis review and interpolation:
   removes 10 percent from each tail of the finite channel distribution, and
   normalizes with its trimmed mean and population standard deviation.
 - On the pinned NumPy and SciPy runtime, large inputs score complete channel
-  rows in batches of eight. If any row contains NaN, scoring follows SciPy's
-  recording-wide choice of a one-dimensional reduction for unaffected rows.
+  rows in batches of eight. For finite float64 input, the built-in scorer reuses
+  a single batch of squared centered samples for both moments. It preserves the
+  native row reductions, bias-correction order, and exact score bits. If any row
+  contains NaN, scoring follows SciPy's recording-wide choice of a one-dimensional
+  reduction for unaffected rows.
   The gathered scoring waveform is released after the preview is built and
   before interpolation.
 - A nonfinite input/statistic, too few valid reference channels, or degenerate
