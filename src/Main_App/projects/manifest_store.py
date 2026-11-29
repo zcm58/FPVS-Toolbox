@@ -25,11 +25,12 @@ _locks_guard = threading.Lock()
 _local = threading.local()
 
 
-def manifest_file_path(manifest_path: str | Path) -> Path:
+def manifest_file_path(manifest_path: str | Path, *, require_existing: bool = False) -> Path:
     """Normalize the parent without following the manifest's final component."""
     source = Path(manifest_path)
     path = source.parent.resolve() / source.name
-    regular_file_info(path)
+    if regular_file_info(path) is None and require_existing:
+        raise FileNotFoundError(f"Project manifest could not be found: {path}")
     return path
 
 

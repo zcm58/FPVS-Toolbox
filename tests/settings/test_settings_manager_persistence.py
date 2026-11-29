@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import builtins
+import configparser
 import copy
 import json
 from concurrent.futures import ThreadPoolExecutor
@@ -18,6 +19,86 @@ def _seed(path: Path) -> SettingsManager:
     manager.set_roi_pairs([("Central", ["CZ"]), ("Test ROI", ["OZ"])])
     manager.save()
     return manager
+
+
+@pytest.mark.parametrize("failure", ["syntax", "interpolation", "roi_json"])
+def test_damaged_preferences_can_be_recovered_with_original_bytes(tmp_path, failure):
+    path = tmp_path / "settings.ini"
+    contents = {
+        "syntax": b"[paths]\r\nprojectsRoot=C:/Study\r\n[appearance\r\n",
+        "interpolation": b"[rois]\nnames=%(unknown)s\n",
+        "roi_json": b"[rois]\nnames_format=json\nnames=123\n",
+    }[failure]
+    path.write_bytes(contents)
+    with pytest.raises(module.UnreadableSettingsError) as error:
+        SettingsManager(str(path))
+    assert path.read_bytes() == contents
+    assert list(tmp_path.iterdir()) == [path]
+    module.recover_unreadable_settings(error.value)
+    backup, = tmp_path.glob("settings-recovery-*.ini")
+    assert backup.read_bytes() == contents
+    assert SettingsManager(str(path)).get("rois", "names") == DEFAULTS["rois"]["names"]
+    module.recover_unreadable_settings(error.value)
+    assert list(tmp_path.glob("settings-recovery-*.ini")) == [backup]
+
+
+def test_settings_recovery_honors_a_manual_repair(tmp_path):
+    path = tmp_path / "settings.ini"
+    path.write_bytes(b"broken")
+    with pytest.raises(module.UnreadableSettingsError) as error:
+        SettingsManager(str(path))
+    repaired = b"[appearance]\nmode=Light\n"
+    path.write_bytes(repaired)
+    module.recover_unreadable_settings(error.value)
+    assert path.read_bytes() == repaired
+    assert list(tmp_path.iterdir()) == [path]
+
+
+def test_unreadable_legacy_preferences_stay_in_place_after_recovery(tmp_path, monkeypatch):
+    monkeypatch.setenv("FPVS_CONFIG_HOME", str(tmp_path / "current"))
+    monkeypatch.setenv("APPDATA", str(tmp_path / "roaming"))
+    monkeypatch.setattr(SettingsManager, "_migrate_legacy_qt_settings", lambda self: False)
+    legacy = module.legacy_settings_file()
+    legacy.parent.mkdir(parents=True)
+    legacy.write_bytes(b"[unfinished")
+    with pytest.raises(module.UnreadableSettingsError) as error:
+        SettingsManager()
+    module.recover_unreadable_settings(error.value)
+    assert legacy.read_bytes() == b"[unfinished"
+    assert SettingsManager().get("rois", "names") == DEFAULTS["rois"]["names"]
+
+
+def test_failed_settings_backup_preserves_source(tmp_path, monkeypatch):
+    path = tmp_path / "settings.ini"
+    path.write_bytes(b"damaged file")
+    with pytest.raises(module.UnreadableSettingsError) as error:
+        SettingsManager(str(path))
+
+    def fail_copy(*_args):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(module.shutil, "copyfileobj", fail_copy)
+    with pytest.raises(OSError, match="disk full"):
+        module.recover_unreadable_settings(error.value)
+    assert path.read_bytes() == b"damaged file"
+    assert list(tmp_path.iterdir()) == [path]
+
+
+def test_import_rejects_unresolvable_preference_before_installing_it(tmp_path):
+    path = tmp_path / "settings.ini"
+    manager = _seed(path)
+    previous = path.read_bytes()
+    incoming = tmp_path / "bad.ini"
+    incoming.write_text("[rois]\nnames=%(missing)s\n", encoding="utf-8")
+    with pytest.raises(configparser.InterpolationError):
+        manager.load_from(str(incoming))
+    assert path.read_bytes() == previous
+
+
+def test_incomplete_imported_event_mapping_does_not_shift_later_codes(tmp_path):
+    path = tmp_path / "settings.ini"
+    path.write_text("[events]\nlabels=Faces,Objects,Places\nids=1,,3\n", encoding="utf-8")
+    assert SettingsManager(str(path)).get_event_pairs() == [("Faces", "1"), ("Places", "3")]
 
 
 @pytest.mark.parametrize("ext", ["ini", "json"])

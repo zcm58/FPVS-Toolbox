@@ -2262,19 +2262,26 @@ class SettingsDialog(QDialog):
                         self._project_preprocessing()
                     )
                 )
-                self._set_harmonic_recalculation_status(
-                    f"Harmonics and downstream Summed-BCA outputs rebuilt: {workbook_path}",
-                    "success",
-                )
-                QMessageBox.information(
-                    self,
-                    "Harmonics and Outputs Rebuilt",
-                    (
-                        "Harmonic selection and downstream Summed-BCA outputs were "
-                        "rebuilt from the existing processed workbooks. Raw EEG "
-                        f"preprocessing was not rerun.\n\nSelection audit:\n{workbook_path}"
-                    ),
-                )
+                warning = payload.get("export_warning")
+                if warning:
+                    title = "Harmonics Saved with an Export Warning"
+                    summary = "Harmonic selection was saved. An optional workbook could not be exported."
+                    detail = f"{summary}\n\n{warning}"
+                elif (payload.get("downstream_postprocessing") or {}).get("rebuild_skipped"):
+                    title = "Harmonics Recalculated"
+                    summary = "Harmonic selection is unchanged. The existing workbooks are current."
+                    detail = summary
+                elif payload.get("downstream_rebuilt") is False:
+                    title = "Harmonics Recalculated"
+                    summary = "Harmonic selection was saved."
+                    detail = summary
+                else:
+                    title = "Harmonics and Outputs Rebuilt"
+                    summary = f"Harmonics and downstream Summed-BCA outputs rebuilt: {workbook_path}"
+                    detail = "Harmonic selection and downstream Summed-BCA outputs were rebuilt from the existing processed workbooks."
+                self._set_harmonic_recalculation_status(summary, "warning" if warning else "success")
+                show_result = QMessageBox.warning if warning else QMessageBox.information
+                show_result(self, title, f"{detail}\n\nSelection audit:\n{workbook_path}")
             else:
                 if payload.get("selection_recalculated"):
                     # A new canonical selection was already accepted. Keep its

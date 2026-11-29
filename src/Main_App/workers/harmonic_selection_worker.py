@@ -88,6 +88,7 @@ class ProcessingHarmonicSelectionWorker(QObject):
                 harmonic_message,
             )
             downstream_result: dict[str, object] | None = None
+            export_warning = ""
             if (
                 resolved_project_root is not None
                 and (resolved_project_root / "project.json").is_file()
@@ -102,19 +103,18 @@ class ProcessingHarmonicSelectionWorker(QObject):
                     progress_callback=_record_status,
                     phase_progress_callback=self.phase_progress.emit,
                 )
-                if not bool(downstream_result.get("ok")):
-                    failed_steps = [
-                        str(step.get("name") or "post-processing")
+                if not downstream_result.get("ok"):
+                    failed_exports = "\n".join(
+                        str(step.get("message") or step.get("name") or "Workbook export failed.")
                         for step in downstream_result.get("steps", [])
                         if isinstance(step, dict) and not step.get("ok")
-                    ]
-                    failed_text = ", ".join(failed_steps) or "unknown output"
-                    raise RuntimeError(
-                        "Harmonic selection was saved, but selection-dependent "
-                        f"post-processing failed for: {failed_text}. The preceding "
-                        "artifacts were retained and marked stale/failed; raw EEG "
-                        "preprocessing was not rerun."
                     )
+                    # Only an explicit empty failure_reason certifies that
+                    # the required outputs succeeded despite a failed sibling.
+                    if downstream_result.get("failure_reason") != "" or not failed_exports:
+                        detail = downstream_result.get("failure_reason") or failed_exports or "Post-processing did not complete."
+                        raise RuntimeError(f"Harmonic selection was saved. {detail}")
+                    export_warning = failed_exports
             selected_harmonics = report.selection_metadata.get(
                 "selected_harmonics_hz",
                 (),
@@ -134,7 +134,9 @@ class ProcessingHarmonicSelectionWorker(QObject):
                     "selection_metadata": report.selection_metadata,
                     "messages": list(messages),
                     "downstream_postprocessing": downstream_result,
-                    "downstream_rebuilt": downstream_result is not None,
+                    "downstream_rebuilt": bool(downstream_result and downstream_result.get("ok")
+                                               and not downstream_result.get("rebuild_skipped")),
+                    **({"export_warning": export_warning} if export_warning else {}),
                 }
             )
         except Exception as exc:  # noqa: BLE001

@@ -14,7 +14,9 @@ def _wrap_legend_label(label, renderer, font, maximum_width):
 
     lines = []
     for paragraph in label.splitlines() or [""]:
-        remaining = paragraph
+        # textwrap expands tabs before splitting. Measure and consume that
+        # same string so a pasted tab cannot skip letters on the next line.
+        remaining = paragraph.expandtabs().strip()
         while remaining:
             if renderer.get_text_width_height_descent(remaining, font, False)[0] <= maximum_width:
                 lines.append(remaining)
@@ -33,10 +35,9 @@ def _wrap_legend_label(label, renderer, font, maximum_width):
     return "\n".join(lines)
 
 
-def add_condition_overlay_legend(fig, ax) -> None:
+def add_condition_overlay_legend(fig, ax, handles) -> None:
     """Grow below the plot to fit a two-column, full-size publication legend."""
 
-    handles, labels = ax.get_legend_handles_labels()
     if not handles:
         return
     # Finish the data area first; its physical dimensions are preserved below.
@@ -48,11 +49,13 @@ def add_condition_overlay_legend(fig, ax) -> None:
     font = FontProperties(**figure_legend_kwargs()["prop"])
     # Reserve each column's handle, text padding, and the inter-column gap.
     maximum_width = ((width - 0.4) / 2 - 0.65) * fig.dpi
-    wrapped = [_wrap_legend_label(label, renderer, font, maximum_width) for label in labels]
+    wrapped = [_wrap_legend_label(handle.get_label(), renderer, font, maximum_width) for handle in handles]
     legend = fig.legend(
         handles, wrapped, ncol=2, loc="lower center", frameon=False,
         borderaxespad=0, columnspacing=1.5, **figure_legend_kwargs(),
     )
+    for text in legend.get_texts():
+        text.set_parse_math(False)
     legend_height = legend.get_window_extent(renderer).height / fig.dpi
     gap, margin = 0.08, 0.15
     extra_height = gap + legend_height + margin

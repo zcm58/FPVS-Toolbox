@@ -1988,9 +1988,14 @@ def test_embedded_settings_harmonic_save_uses_post_processing_activity_page(
     assert not win.lbl_debug.isHidden()
 
 
-@pytest.mark.parametrize("finish_inside_message", [False, True])
+@pytest.mark.parametrize(("finish_inside_message", "outcome", "popup", "title"), [
+    (False, {}, "information", "Harmonics and Outputs Rebuilt"),
+    (True, {}, "information", "Harmonics and Outputs Rebuilt"),
+    (True, {"export_warning": "Full-audit workbook is locked."}, "warning", "Harmonics Saved with an Export Warning"),
+    (False, {"downstream_postprocessing": {"rebuild_skipped": True}}, "information", "Harmonics Recalculated"),
+])
 def test_embedded_settings_waits_for_harmonic_cleanup_without_progress_page(
-    tmp_path, qtbot, monkeypatch, finish_inside_message,
+    tmp_path, qtbot, monkeypatch, finish_inside_message, outcome, popup, title,
 ):
     monkeypatch.setenv("FPVS_CONFIG_HOME", str(tmp_path / "config"))
     project = _prep_project(tmp_path)
@@ -2026,8 +2031,11 @@ def test_embedded_settings_waits_for_harmonic_cleanup_without_progress_page(
     )
     success_messages = []
 
-    def _success_message(_parent, title, _message, *_args, **_kwargs):
+    def _success_message(kind, _parent, title, message, *_args, **_kwargs):
+        assert kind == popup
         success_messages.append(title)
+        if "export_warning" in outcome:
+            assert outcome["export_warning"] in message
         assert win._settings_page is page
         if finish_inside_message:
             # A modal success message can deliver thread.finished in its
@@ -2038,7 +2046,8 @@ def test_embedded_settings_waits_for_harmonic_cleanup_without_progress_page(
             assert win._settings_harmonic_recalc_thread is fake_thread
             assert not page.recalculate_harmonics_button.isEnabled()
 
-    monkeypatch.setattr(QMessageBox, "information", _success_message)
+    monkeypatch.setattr(QMessageBox, "warning", lambda *args: _success_message("warning", *args))
+    monkeypatch.setattr(QMessageBox, "information", lambda *args: _success_message("information", *args))
     destroyed = []
     page.destroyed.connect(lambda *_args: destroyed.append(True))
 
@@ -2046,7 +2055,7 @@ def test_embedded_settings_waits_for_harmonic_cleanup_without_progress_page(
     assert not page._settings_post_processing_activity_is_active()
     assert enabled_states == [False]
 
-    fake_worker.finished.emit({"ok": True, "workbook_path": "Harmonic_Selection_Summary.xlsx"})
+    fake_worker.finished.emit({"ok": True, "workbook_path": "Harmonic_Selection_Summary.xlsx", **outcome})
 
     if not finish_inside_message:
         assert win._settings_page is page
@@ -2054,7 +2063,7 @@ def test_embedded_settings_waits_for_harmonic_cleanup_without_progress_page(
         assert enabled_states == [False]
         fake_thread.finished.emit()
 
-    assert success_messages == ["Harmonics and Outputs Rebuilt"]
+    assert success_messages == [title]
     assert enabled_states == [False, True]
     assert win._settings_harmonic_recalc_thread is None
     assert win._settings_harmonic_recalc_worker is None

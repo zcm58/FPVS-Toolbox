@@ -151,15 +151,15 @@ def test_session_figure_stacks_normal_width_group_panels_without_differences(
         cells=(
             _session_cell(
                 group_id="birth_control",
-                group_label="BC Group",
+                group_label="BC Group $$",
                 session_id="luteal",
-                session_label="Luteal Phase",
+                session_label="_Luteal Phase",
                 visit_index=1,
                 values=(1.5, 2.0),
             ),
             _session_cell(
                 group_id="birth_control",
-                group_label="BC Group",
+                group_label="BC Group $$",
                 session_id="follicular",
                 session_label="Follicular Phase",
                 visit_index=2,
@@ -169,7 +169,7 @@ def test_session_figure_stacks_normal_width_group_panels_without_differences(
                 group_id="control",
                 group_label="Control Group",
                 session_id="luteal",
-                session_label="Luteal Phase",
+                session_label="_Luteal Phase",
                 visit_index=1,
                 values=(1.4, 1.8),
             ),
@@ -203,7 +203,7 @@ def test_session_figure_stacks_normal_width_group_panels_without_differences(
     spectra = figure.axes[:2]
     upper, lower = spectra
     assert [axis.get_title() for axis in spectra] == [
-        "BC Group",
+        "BC Group $$",
         "Control Group",
     ]
     assert upper.get_position().y0 > lower.get_position().y0
@@ -212,9 +212,9 @@ def test_session_figure_stacks_normal_width_group_panels_without_differences(
     assert all(axis.get_xlabel() == "Frequency (Hz)" for axis in spectra)
     assert all(axis.get_ylabel() == "SNR" for axis in spectra)
     assert all(
-        axis.get_legend_handles_labels()[1]
+        [label.get_text() for label in axis.get_legend().get_texts()]
         == [
-            "Luteal Phase (Visit 1, n=2)",
+            "_Luteal Phase (Visit 1, n=2)",
             "Follicular Phase (Visit 2, n=2)",
         ]
         for axis in spectra
@@ -295,6 +295,59 @@ def test_real_png_and_pdf_exports_keep_exact_publication_dimensions(
     assert match is not None
     assert float(match.group(1)) == pytest.approx(468.0)
     assert float(match.group(2)) == pytest.approx(sizes[0][1] * 72)
+
+
+def test_user_labels_survive_in_the_rendered_legend_and_axis(tmp_path, monkeypatch):
+    from matplotlib.figure import Figure
+
+    exported = []
+    savefig = Figure.savefig
+
+    def capture(figure, path, **kwargs):
+        result = savefig(figure, path, **kwargs)
+        exported.append(figure)
+        return result
+
+    monkeypatch.setattr(Figure, "savefig", capture)
+    worker = _RenderHarness(tmp_path)
+    worker.legend_condition_a = "_Reward $$"
+    worker.legend_a_peaks = "_Target peaks"
+    worker.xlabel = "Frequency ($$ trial)"
+    worker._visible_oddball_frequencies = lambda _grid: [1.0]
+    worker._plot([1., 2.], {"Occipital": [1.5, 2.5]})
+
+    assert all(path.is_file() for path in worker.saved)
+    png, pdf = exported
+    for figure in (png, pdf):
+        labels = figure.legends[0].get_texts()
+        assert [label.get_text() for label in labels] == ["_Reward $$ (n=2)", "_Target peaks"]
+        assert not any(label.get_parse_math() for label in labels)
+        assert figure.axes[0].get_xlabel() == worker.xlabel
+
+
+def test_failed_destination_does_not_leak_figure_on_retry(tmp_path):
+    from Tools.Plot_Generator.rendering import plt
+
+    destination = tmp_path / "Figures"
+    destination.write_text("A file already occupies the folder name.")
+    before = plt.get_fignums()
+    worker = _RenderHarness(destination)
+    for _ in range(2):
+        with pytest.raises(FileExistsError):
+            worker._plot([1., 2.], {"Occipital": [1.5, 2.5]})
+        assert plt.get_fignums() == before
+
+
+def test_wrapping_pasted_label_preserves_every_word():
+    from Tools.Plot_Generator.overlay_legend import _wrap_legend_label
+
+    class MonospaceRenderer:
+        def get_text_width_height_descent(self, text, font, is_math):
+            return len(text), 1, 0
+
+    label = "End\tlow-intensity stimuli phase\n" + " " * 20 + "\nsecond visit"
+    wrapped = _wrap_legend_label(label, MonospaceRenderer(), None, 10)
+    assert "".join(wrapped.split()) == "".join(label.split())
 
 
 def test_png_uses_fast_lossless_compression_without_changing_pdf_options(

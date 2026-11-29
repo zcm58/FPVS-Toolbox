@@ -433,6 +433,27 @@ def test_failed_rebuild_restores_old_directory_and_removes_partial_output(
     assert not (target / "partial.json").exists()
 
 
+def test_locked_workbook_does_not_leave_an_empty_archive_or_change_history(tmp_path, monkeypatch):
+    root = _project(tmp_path)
+    target = root / "stats.xlsx"
+    target.write_text("previous", encoding="utf-8")
+    with preserve_artifact_for_rebuild(root, STATS_READY_SUMMED_BCA_ARTIFACT, target, "previous") as previous:
+        target.write_text("current", encoding="utf-8")
+
+    def locked(path, destination):
+        assert path == target
+        raise PermissionError("Workbook is open elsewhere")
+
+    monkeypatch.setattr(Path, "replace", locked)
+    with pytest.raises(PermissionError, match="Workbook is open"):
+        with preserve_artifact_for_rebuild(root, STATS_READY_SUMMED_BCA_ARTIFACT, target, "current"):
+            pytest.fail("Cannot rebuild until the existing workbook can be archived")
+
+    assert target.read_text(encoding="utf-8") == "current"
+    assert previous.read_text(encoding="utf-8") == "previous"
+    assert list(previous.parent.parent.iterdir()) == [previous.parent]
+
+
 def test_rebuild_that_publishes_no_replacement_restores_old_file(
     tmp_path: Path,
 ) -> None:

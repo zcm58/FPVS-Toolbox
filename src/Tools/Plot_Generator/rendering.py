@@ -6,7 +6,10 @@ import time
 from typing import Dict, List
 
 import matplotlib
+import matplotlib.pyplot as plt
 import numpy as np
+from matplotlib.backends.backend_agg import FigureCanvasAgg
+from matplotlib.figure import Figure
 
 from Main_App.exports.figure_style import (
     FIGURE_STANDARD_LANDSCAPE_SIZE_IN,
@@ -25,9 +28,6 @@ from Tools.Plot_Generator.spectrum_style import (
     style_spectrum_axis,
 )
 
-matplotlib.use("Agg")
-import matplotlib.pyplot as plt
-
 apply_matplotlib_figure_style()
 plt.rcParams.update(
     {
@@ -43,6 +43,13 @@ _GROUP_MARKERS = ("o", "^", "s", "D", "P", "X", "v", "<", ">")
 
 # Compatibility re-export for tests and older callers of the private helper.
 _safe_figure_stem = safe_figure_stem
+
+
+def _spectrum_figure(figsize=FIGURE_STANDARD_LANDSCAPE_SIZE_IN) -> Figure:
+    """Keep worker figures off the desktop and out of pyplot's open figure list."""
+    figure = Figure(figsize=figsize)
+    FigureCanvasAgg(figure)
+    return figure
 
 
 def _group_color(
@@ -133,10 +140,11 @@ class PlotRenderingMixin:
             if self._cancellation_checkpoint():
                 return
             render_started = time.perf_counter()
-            fig, ax = plt.subplots(figsize=FIGURE_STANDARD_LANDSCAPE_SIZE_IN)
+            fig = _spectrum_figure()
+            ax = fig.subplots()
+            handles = []
 
             if use_group_overlay:
-                plotted = False
                 for idx, group_name in enumerate(self.selected_groups or group_curves.keys()):
                     data = group_curves.get(group_name)
                     if not data:
@@ -160,7 +168,7 @@ class PlotRenderingMixin:
                     sample_size = self.group_roi_sample_sizes.get(
                         group_name, {}
                     ).get(roi)
-                    ax.plot(
+                    line, = ax.plot(
                         freqs,
                         vals,
                         label=_label_with_sample_size(
@@ -170,8 +178,8 @@ class PlotRenderingMixin:
                         color=color,
                         linewidth=0.8,
                     )
-                    plotted = True
-                if not plotted:
+                    handles.append(line)
+                if not handles:
                     self._emit(
                         f"No selected group has usable data for ROI {roi}; "
                         "skipping this group-overlay figure.",
@@ -182,7 +190,7 @@ class PlotRenderingMixin:
                     plt.close(fig)
                     continue
             else:
-                ax.plot(
+                line, = ax.plot(
                     freqs,
                     amps,
                     color=self.stem_color,
@@ -195,6 +203,7 @@ class PlotRenderingMixin:
                         self.roi_sample_sizes.get(roi),
                     ),
                 )
+                handles.append(line)
                 self._emit(
                     f"Plotted {len(amps)} SNR values for ROI {roi}", 0, 0
                 )
@@ -221,7 +230,7 @@ class PlotRenderingMixin:
                             else "_nolegend_"
                         )
                         values = np.asarray(vals, dtype=float)[oddball_indices]
-                        ax.scatter(
+                        markers = ax.scatter(
                             marker_frequencies,
                             values,
                             marker=_group_marker(group_idx),
@@ -230,8 +239,10 @@ class PlotRenderingMixin:
                             zorder=4,
                             label=peak_label,
                         )
+                        if group_idx < 2:
+                            handles.append(markers)
                 else:
-                    ax.scatter(
+                    markers = ax.scatter(
                         marker_frequencies,
                         np.asarray(amps, dtype=float)[oddball_indices],
                         marker="|",
@@ -244,6 +255,7 @@ class PlotRenderingMixin:
                             _DEFAULT_A_PEAKS,
                         ),
                     )
+                    handles.append(markers)
                 group_marker_count = (
                     sum(
                         1
@@ -260,7 +272,7 @@ class PlotRenderingMixin:
                 )
 
             style_spectrum_axis(ax, self, odd_freqs)
-            add_condition_overlay_legend(fig, ax)
+            add_condition_overlay_legend(fig, ax, handles)
             if self._cancellation_checkpoint():
                 plt.close(fig)
                 return
@@ -321,20 +333,23 @@ class PlotRenderingMixin:
             if self._cancellation_checkpoint():
                 return
             render_started = time.perf_counter()
-            fig, ax = plt.subplots(figsize=FIGURE_STANDARD_LANDSCAPE_SIZE_IN)
+            fig = _spectrum_figure()
+            ax = fig.subplots()
+            handles = []
 
             for index, (condition, data) in enumerate(zip(conditions, datasets)):
-                ax.plot(
+                line, = ax.plot(
                     freqs, data[roi], color=colors[index], linewidth=0.8,
                     label=_label_with_sample_size(
                         self._resolve_legend_label(labels[index], condition),
                         self.overlay_roi_sample_sizes.get(condition, {}).get(roi),
                     ),
                 )
+                handles.append(line)
 
             if oddball_indices.size:
                 for index, data in enumerate(datasets):
-                    ax.scatter(
+                    markers = ax.scatter(
                         freq_array[oddball_indices],
                         np.asarray(data[roi], dtype=float)[oddball_indices],
                         marker=_group_marker(index), facecolor=colors[index],
@@ -343,10 +358,11 @@ class PlotRenderingMixin:
                             peak_labels[index], f"{chr(ord('A') + index)}-Peaks",
                         ),
                     )
+                    handles.append(markers)
 
             style_spectrum_axis(ax, self, odd_freqs)
             base = self.title or condition_overlay_title(conditions)
-            add_condition_overlay_legend(fig, ax)
+            add_condition_overlay_legend(fig, ax, handles)
             if self._cancellation_checkpoint():
                 plt.close(fig)
                 return

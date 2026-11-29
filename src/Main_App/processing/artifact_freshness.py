@@ -690,7 +690,11 @@ def preserve_artifact_for_rebuild(
             previous_selection_fingerprint=previous_selection_fingerprint,
         )
         archive.parent.mkdir(parents=True, exist_ok=False)
-        target.replace(archive)
+        try:
+            target.replace(archive)
+        except OSError:
+            _remove_empty_archive_parents(root, archive.parent)
+            raise
     try:
         yield archive
         if not target.exists():

@@ -104,7 +104,33 @@ def run_app() -> int:
         from Main_App.gui.main_window import MainWindow
 
         app.setWindowIcon(application_icon())
-        window = MainWindow()
+        from Main_App.settings.settings_manager import UnreadableSettingsError, recover_unreadable_settings
+        from Main_App.settings.settings_paths import SettingsPathError
+
+        try:
+            window = MainWindow()
+        except UnreadableSettingsError as error:
+            from Main_App.gui.components.messages import confirm, show_error
+
+            preservation = (
+                "Toolbox will save the original as settings-recovery-*.ini in the same folder."
+                if error.source == error.target else "The original preferences will stay in their current folder."
+            )
+            if not confirm(None, "Recover Toolbox preferences",
+                           f"Toolbox could not read {error.source}.\n\n{preservation}\n\n"
+                           "Start with default app preferences?"):
+                return 1
+            try:
+                recover_unreadable_settings(error)
+                window = MainWindow()
+            except (UnreadableSettingsError, SettingsPathError, OSError) as exc:
+                show_error(None, "Could not recover Toolbox preferences", str(exc))
+                return 1
+        except SettingsPathError as error:
+            from Main_App.gui.components.messages import show_error
+
+            show_error(None, "Toolbox settings folder unavailable", str(error))
+            return 1
         window.show()
         operation = "application"
         set_operation(operation)

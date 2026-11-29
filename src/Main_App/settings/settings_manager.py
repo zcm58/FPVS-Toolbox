@@ -11,6 +11,7 @@ import configparser
 import logging
 import os
 import ast
+import shutil
 import tempfile
 import threading
 import time
@@ -133,6 +134,12 @@ def _merge_config_changes(
         previous = baseline.get(section, {})
         changed = {key: value for key, value in options.items() if key not in previous or value != previous[key]}
         removed = previous.keys() - options.keys()
+        if section == "rois":
+            pair_keys = {"names", "names_format", "electrodes"}
+            if pair_keys.intersection(changed) or pair_keys.intersection(removed):
+                # Labels, membership and their encoding are one ordered table.
+                changed.update({key: options[key] for key in pair_keys & options.keys()})
+                removed.update(pair_keys - options.keys())
         if section == current.default_section:
             for key in removed:
                 latest.defaults().pop(key, None)
@@ -160,6 +167,88 @@ def _replace_settings_file(source: Path, target: Path) -> None:
             if attempt == len(delays):
                 raise
             time.sleep(delays[attempt])
+
+
+class UnreadableSettingsError(ValueError):
+    def __init__(self, source: Path, target: Path):
+        self.source = source
+        self.target = target
+        super().__init__(f"Cannot read Toolbox preferences from {source}.")
+
+
+def _roi_names(config: configparser.ConfigParser) -> list[str]:
+    raw = config.get("rois", "names", fallback="")
+    if config.get("rois", "names_format", fallback="", raw=True) != "json":
+        return raw.split(";")
+    names = json.loads(raw)
+    if not isinstance(names, list) or not all(isinstance(name, str) for name in names):
+        raise ValueError("ROI names must be a list of text labels.")
+    return names
+
+
+def _read_settings_ini(config: configparser.ConfigParser, source: Path, target: Path) -> None:
+    try:
+        config.read_string(read_settings_text(source), source=str(source))
+        if config.get("rois", "names_format", fallback="", raw=True) == "json":
+            _roi_names(config)
+    except (configparser.Error, ValueError) as exc:
+        raise UnreadableSettingsError(source, target) from exc
+
+
+def _write_settings_ini(target: Path, config: configparser.ConfigParser) -> None:
+    target.parent.mkdir(parents=True, exist_ok=True)
+    temporary: Path | None = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="w", dir=target.parent, prefix=f".{target.name}.",
+            suffix=".tmp", delete=False, encoding="utf-8",
+        ) as stream:
+            temporary = Path(stream.name)
+            config.write(stream)
+            stream.flush()
+            os.fsync(stream.fileno())
+        _replace_settings_file(temporary, target)
+        temporary = None
+    finally:
+        if temporary is not None:
+            temporary.unlink(missing_ok=True)
+
+
+def recover_unreadable_settings(error: UnreadableSettingsError) -> None:
+    """After confirmation, retain the original and publish usable app defaults."""
+    source, target = error.source, error.target
+    with _SETTINGS_SAVE_LOCK:
+        if source != target and target.exists():
+            return  # Another instance has already provided new preferences.
+        current = _default_config()
+        try:
+            _read_settings_ini(current, source, target)
+            cause = error.__cause__
+            if isinstance(cause, configparser.InterpolationError):
+                current.get(cause.section, cause.option, fallback="")
+        except FileNotFoundError:
+            return
+        except (UnreadableSettingsError, configparser.InterpolationError):
+            pass
+        else:
+            return  # The user repaired the file while the prompt was open.
+        if source == target:
+            backup_path = None
+            try:
+                with source.open("rb") as original, tempfile.NamedTemporaryFile(
+                    dir=source.parent, prefix="settings-recovery-", suffix=".ini", delete=False,
+                ) as backup:
+                    backup_path = Path(backup.name)
+                    shutil.copyfileobj(original, backup)
+                    backup.flush()
+                    os.fsync(backup.fileno())
+            except OSError:
+                if backup_path is not None:
+                    backup_path.unlink(missing_ok=True)
+                raise
+        # An unreadable legacy source is already preserved at its old location.
+        _write_settings_ini(target, _default_config())
+
 
 def _default_ini_path() -> str:
     """Return the default path for the central app settings file."""
@@ -237,21 +326,26 @@ class SettingsManager:
 
     def load(self) -> None:
         """Load settings from disk, applying defaults where needed."""
-        self.config = _default_config()
-        self._saved_values = _config_values(self.config)
+        loaded = _default_config()
+        baseline = _config_values(loaded)
+        target = source = Path(self.ini_path)
         migrated = False
         try:
             if os.path.exists(self.ini_path):
-                self.config.read_string(read_settings_text(self.ini_path), source=self.ini_path)
-                self._saved_values = _config_values(self.config)
+                _read_settings_ini(loaded, source, target)
+                baseline = _config_values(loaded)
             elif self._uses_default_path:
                 old_path = legacy_settings_file()
                 if _path_exists_for_migration(old_path):
-                    self.config.read_string(read_settings_text(old_path), source=str(old_path))
+                    source = Path(old_path)
+                    _read_settings_ini(loaded, source, target)
                     migrated = True
         except OSError:
             # A temporarily inaccessible preferences file used to be skipped by ConfigParser.read().
             logger.warning("settings_file_unavailable", exc_info=True)
+        self.config = loaded
+        self._saved_values = baseline
+        self._source_path = source
         if self._uses_default_path:
             migrated = self._migrate_legacy_qt_settings() or migrated
         migrated = self._migrate_legacy_roi_defaults() or migrated
@@ -302,24 +396,10 @@ class SettingsManager:
             # Capture the next baseline before publication so an allocation
             # failure cannot leave the live configuration behind the saved INI.
             saved_values = _config_values(merged)
-            target.parent.mkdir(parents=True, exist_ok=True)
-            temporary: Path | None = None
-            try:
-                with tempfile.NamedTemporaryFile(
-                    mode="w", dir=target.parent, prefix=f".{target.name}.",
-                    suffix=".tmp", delete=False, encoding="utf-8",
-                ) as stream:
-                    temporary = Path(stream.name)
-                    merged.write(stream)
-                    stream.flush()
-                    os.fsync(stream.fileno())
-                _replace_settings_file(temporary, target)
-                temporary = None
-            finally:
-                if temporary is not None:
-                    temporary.unlink(missing_ok=True)
+            _write_settings_ini(target, merged)
             self.config = merged
             self._saved_values = saved_values
+            self._source_path = target
 
     def export(self, path: str) -> None:
         """Write the current settings to ``path`` as INI or JSON."""
@@ -362,6 +442,11 @@ class SettingsManager:
             imported.read_dict(data)
         else:
             imported.read_string(read_settings_text(path), source=path)
+        # ConfigParser parses interpolation lazily. Catch broken references
+        # before publishing an import that could prevent the next launch.
+        for section in imported.sections():
+            imported.items(section)
+        _roi_names(imported)
         previous = self.config
         self.config = imported
         try:
@@ -405,7 +490,10 @@ class SettingsManager:
 
 
     def get(self, section: str, option: str, fallback: str = '') -> str:
-        return self.config.get(section, option, fallback=fallback)
+        try:
+            return self.config.get(section, option, fallback=fallback)
+        except configparser.InterpolationError as exc:
+            raise UnreadableSettingsError(self._source_path, Path(self.ini_path)) from exc
 
     def set(self, section: str, option: str, value: str) -> None:
         if not self.config.has_section(section):
@@ -448,12 +536,9 @@ class SettingsManager:
 
     # --- Convenience helpers for event mappings ---
     def get_event_pairs(self) -> List[Tuple[str, str]]:
-        labels = [label_part.strip() for label_part in self.get('events', 'labels', '').split(',') if label_part.strip()]
-        ids = [i.strip() for i in self.get('events', 'ids', '').split(',') if i.strip()]
-        pairs = []
-        for label, id_val in zip(labels, ids):
-            pairs.append((label, id_val))
-        return pairs
+        labels = self.get('events', 'labels', '').split(',')
+        ids = self.get('events', 'ids', '').split(',')
+        return [(label.strip(), code.strip()) for label, code in zip(labels, ids) if label.strip() and code.strip()]
 
     def set_event_pairs(self, pairs: List[Tuple[str, str]]) -> None:
         labels = ','.join([p[0] for p in pairs])
@@ -463,16 +548,23 @@ class SettingsManager:
 
     # --- Convenience helpers for ROI mappings ---
     def get_roi_pairs(self) -> List[Tuple[str, List[str]]]:
-        names = [n.strip() for n in self.get('rois', 'names', '').split(';') if n.strip()]
-        groups = [g.strip() for g in self.get('rois', 'electrodes', '').split(';') if g.strip()]
+        names = _roi_names(self.config)
+        groups = self.get('rois', 'electrodes', '').split(';')
         pairs = []
         for name, group in zip(names, groups):
             electrodes = [e.strip().upper() for e in group.split(',') if e.strip()]
-            pairs.append((name, electrodes))
+            if name.strip() and electrodes:
+                pairs.append((name.strip(), electrodes))
         return pairs
 
     def set_roi_pairs(self, pairs: List[Tuple[str, List[str]]]) -> None:
-        names = ';'.join([p[0] for p in pairs])
+        labels = [name for name, _ in pairs]
+        if any(';' in name for name in labels):
+            self.set('rois', 'names_format', 'json')
+            names = json.dumps(labels, ensure_ascii=False)
+        else:
+            self.config.remove_option('rois', 'names_format')
+            names = ';'.join(labels)
         electrodes = ';'.join([','.join([e.upper() for e in p[1]]) for p in pairs])
         self.set('rois', 'names', names)
         self.set('rois', 'electrodes', electrodes)

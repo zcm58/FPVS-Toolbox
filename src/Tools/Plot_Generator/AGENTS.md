@@ -180,6 +180,9 @@ v2.1 project contract:
 - All ordinary spectrum legends belong below the axes. Wrap long labels and
   grow the figure vertically to retain the data area's physical height and
   shared publication typography; do not shrink text or cover findings.
+  Treat condition, group, session, axis and custom legend labels as literal
+  text, including dollar signs and leading underscores. Build worker figures
+  on their own Agg canvas so failed exports leave no open pyplot figures.
 - Resolve the selected input folder through the shared dataset index before
   reading source workbooks. Managed projects must use the current neutral
   FullFFT provenance's frozen project-protocol rates and exact workbook family;

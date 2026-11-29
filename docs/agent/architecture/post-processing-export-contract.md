@@ -109,6 +109,10 @@ selection and a saved-selection resume. In a disposable repeated-session project
 make that export fail and confirm the completion message names the unavailable
 analysis workbook without claiming Stats readiness or invalidating upstream SNR.
 The equivalent single-session audit failure remains an optional-export warning.
+In Settings, use **Recalculate harmonics** with the full-audit workbook open in
+Excel. A blocked export must identify the workbook, retain the accepted selection,
+and allow another run after the file is closed. If all applicable workbooks are
+already current, Settings reports that they were reused.
 
 Preflight condition review compares the declared event map with the actual
 planned spans. A declared condition with no start occurrence requires an

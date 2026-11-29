@@ -35,6 +35,7 @@ from Main_App.projects.grouping import (
     validate_group_folder_name,
 )
 from Main_App.projects.project import Project
+from Main_App.projects.manifest_store import project_manifest_transaction
 from Main_App.projects.recordings import ProjectRecordingContext
 from Main_App.projects.repeated_session_setup import (
     RepeatedSessionProjectSetupError,
@@ -490,6 +491,21 @@ def _collect_repeated_session_manifest(
     return manifest
 
 
+def _publish_new_project(project_dir: Path, project_name: str, manifest: Mapping[str, object]) -> Project:
+    """Check the destination and publish together after setup completes."""
+    path = project_dir / "project.json"
+    with project_manifest_transaction(path):
+        if path.exists():
+            raise FileExistsError(f"A project already exists at {project_dir}. Choose a different project folder.")
+        project = Project.load(project_dir, manifest=dict(manifest))
+        project.name = project_name
+        project.options["mode"] = "batch"
+        project.groups_locked = False
+        project.groups_locked_at = None
+        project.save()
+    return project
+
+
 def _create_repeated_session_project(
     self,
     *,
@@ -500,10 +516,6 @@ def _create_repeated_session_project(
 ) -> Project:
     """Commit an accepted repeated manifest and activate the new project."""
 
-    if (project_dir / "project.json").exists():
-        raise RepeatedSessionProjectSetupError(
-            f"A project now exists at {project_dir}; it was not overwritten."
-        )
     if use_existing_project_folder:
         if not project_dir.is_dir():
             raise RepeatedSessionProjectSetupError(
@@ -512,12 +524,7 @@ def _create_repeated_session_project(
     else:
         project_dir.mkdir(parents=True, exist_ok=False)
 
-    project = Project.load(project_dir, manifest=dict(manifest))
-    project.name = project_name
-    project.options["mode"] = "batch"
-    project.groups_locked = False
-    project.groups_locked_at = None
-    project.save()
+    project = _publish_new_project(project_dir, project_name, manifest)
     self.currentProject = project
     self.loadProject(project)
     return project
@@ -941,13 +948,7 @@ def new_project(self) -> None:
             }
         manifest["groups"] = groups_payload
     try:
-        project = Project.load(project_dir, manifest=manifest)
-        project.name = project_name
-        project.options["mode"] = "batch"
-        project.participants = {}
-        project.groups_locked = False
-        project.groups_locked_at = None
-        project.save()
+        project = _publish_new_project(project_dir, project_name, manifest)
     except (OSError, ValueError) as exc:
         logger.exception("project_creation_failed root=%s", project_dir)
         QMessageBox.critical(
@@ -1239,14 +1240,11 @@ def _open_selected_project(
         extra={"op": "open_existing_project", "path": str(root)},
     )
     try:
-        if selected.parse_error:
-            raise ValueError(
-                f"Project manifest must contain a valid JSON object: {selected.manifest_path}"
-            )
         project = Project.load(
             selected.project_root,
-            manifest=selected.manifest,
+            manifest=selected.manifest_if_current(),
             manifest_path=selected.manifest_path,
+            require_existing=True,
         )
         self.currentProject = project
         self.loadProject(project)
@@ -1276,7 +1274,7 @@ def _open_selected_project(
 
 def openProjectPath(self, folder: str) -> Project | None:
     try:
-        project = Project.load(folder)
+        project = Project.load(folder, require_existing=True)
     except (ValueError, OSError) as exc:
         logger.exception(
             "Failed to open project at %s.", folder,

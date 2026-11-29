@@ -82,6 +82,45 @@ def test_roi_pair_schema_preserves_row_and_duplicate_electrode_order(tmp_path) -
     ]
 
 
+def test_roi_with_semicolon_keeps_membership_across_save_import_and_rename(tmp_path):
+    path = tmp_path / "settings.ini"
+    manager = SettingsManager(str(path))
+    pairs = [('Left; "posterior" 50%', ["O1"]), ("Right", ["O2"])]
+    manager.set_roi_pairs(pairs)
+    manager.save()
+    assert SettingsManager(str(path)).get_roi_pairs() == pairs
+    exported = tmp_path / "study.json"
+    manager.export(str(exported))
+    manager.reset()
+    manager.load_from(str(exported))
+    assert manager.get_roi_pairs() == pairs
+    pairs[0] = ("Left", ["O1"])
+    manager.set_roi_pairs(pairs)
+    manager.save()
+    assert manager.get("rois", "names") == "Left;Right"
+    assert SettingsManager(str(path)).get_roi_pairs() == pairs
+
+
+def test_blank_imported_roi_members_do_not_shift_later_membership(tmp_path):
+    path = tmp_path / "settings.ini"
+    path.write_text("[rois]\nnames=Left;Middle;Right\nelectrodes=O1;;O2\n", encoding="utf-8")
+    assert SettingsManager(str(path)).get_roi_pairs() == [("Left", ["O1"]), ("Right", ["O2"])]
+
+
+def test_concurrent_roi_edits_keep_names_and_membership_together(tmp_path):
+    path = tmp_path / "settings.ini"
+    first = SettingsManager(str(path))
+    second = SettingsManager(str(path))
+    first.set_roi_pairs([("Left; posterior", ["O1"])])
+    first.set("debug", "enabled", "True")
+    first.save()
+    second.set_roi_pairs([("Anterior", ["FZ"]), ("Posterior", ["OZ"])])
+    second.save()
+    saved = SettingsManager(str(path))
+    assert saved.get_roi_pairs() == [("Anterior", ["FZ"]), ("Posterior", ["OZ"])]
+    assert saved.debug_enabled()
+
+
 def test_legacy_lobe_roi_defaults_migrate_to_semantic_defaults(tmp_path) -> None:
     path = tmp_path / "settings.ini"
     path.write_text(

@@ -653,15 +653,18 @@ class Project:
         *,
         manifest: Dict[str, Any] | None = None,
         manifest_path: Path | None = None,
+        require_existing: bool = False,
     ) -> "Project":
         """
         Load a project from folder. Accepts absolute or relative manifest paths.
         Ensures Input/Results and subfolders exist.
         """
         project_root = Path(path).resolve()
-        resolved_manifest_path = (
-            manifest_file_path(manifest_path if manifest_path is not None else project_root / "project.json")
+        resolved_manifest_path = manifest_file_path(
+            manifest_path if manifest_path is not None else project_root / "project.json",
+            require_existing=require_existing,
         )
+        manifest_exists = require_existing or resolved_manifest_path.exists()
         if os.path.lexists(project_root / ".openfpvs-dataset.json"):
             from .experiment_library import checked_library_project_manifest
 
@@ -669,7 +672,7 @@ class Project:
 
         data: Dict[str, Any] = {}
         if manifest is None:
-            if resolved_manifest_path.exists():
+            if manifest_exists:
                 try:
                     data = json.loads(resolved_manifest_path.read_text(encoding="utf-8"))
                 except (json.JSONDecodeError, UnicodeError) as exc:
@@ -703,11 +706,11 @@ class Project:
         # A directory with no manifest is a new project. Seed canonical rates,
         # but leave the required analyzed-cycle count explicitly incomplete.
         # Existing manifests remain unconfirmed when the record is absent.
-        if "frequency_protocol" not in data and not resolved_manifest_path.exists():
+        if "frequency_protocol" not in data and not manifest_exists:
             data["frequency_protocol"] = new_manual_frequency_protocol().to_manifest()
-        if "preprocessing" not in data and not resolved_manifest_path.exists():
+        if "preprocessing" not in data and not manifest_exists:
             data["preprocessing"] = new_project_preprocessing_settings()
-        if "experimental_qc" not in data and not resolved_manifest_path.exists():
+        if "experimental_qc" not in data and not manifest_exists:
             data["experimental_qc"] = ExperimentalQcSettings.for_new_project().to_manifest()
 
         # Shallow-merge defaults with existing data

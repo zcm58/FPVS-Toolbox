@@ -18,6 +18,7 @@ from Tools.Plot_Generator.render_naming import (
 )
 from Tools.Plot_Generator.rendering import (
     _closest_frequency_indices,
+    _spectrum_figure,
     plt,
 )
 from Tools.Plot_Generator.session_aggregation import SessionSNRAggregation
@@ -61,16 +62,14 @@ class SessionPlotRenderingMixin:
             render_started = time.perf_counter()
             row_count = len(aggregation.group_ids)
             standard_width, standard_height = FIGURE_STANDARD_LANDSCAPE_SIZE_IN
-            fig, axes = plt.subplots(
-                row_count,
-                1,
-                squeeze=False,
-                figsize=(standard_width, standard_height * row_count),
-            )
+            fig = _spectrum_figure((standard_width, standard_height * row_count))
+            axes = fig.subplots(row_count, 1, squeeze=False)
             for row, group_id in enumerate(aggregation.group_ids):
                 ax = axes[row, 0]
+                session_lines = []
                 ax.set_title(
                     group_labels.get(group_id.casefold(), group_id),
+                    parse_math=False,
                     **figure_text_kwargs("panel_label"),
                 )
                 for session_index, session_id in enumerate(aggregation.session_ids):
@@ -81,7 +80,8 @@ class SessionPlotRenderingMixin:
                         f"n={cell.participant_n_roi})"
                     )
                     color = colors[session_index % len(colors)]
-                    ax.plot(frequency_array, values, color=color, label=label, linewidth=0.8)
+                    line, = ax.plot(frequency_array, values, color=color, label=label, linewidth=0.8)
+                    session_lines.append(line)
                     if oddball_indices.size:
                         ax.scatter(
                             frequency_array[oddball_indices],
@@ -93,7 +93,12 @@ class SessionPlotRenderingMixin:
                             zorder=4,
                         )
                 style_spectrum_axis(ax, self, self._visible_oddball_frequencies(frequencies))
-                ax.legend(loc="upper right", frameon=False, **figure_legend_kwargs())
+                legend = ax.legend(
+                    handles=session_lines, labels=[line.get_label() for line in session_lines],
+                    loc="upper right", frameon=False, **figure_legend_kwargs(),
+                )
+                for text in legend.get_texts():
+                    text.set_parse_math(False)
 
             figure_title = self.title or aggregation.condition
             fig.text(

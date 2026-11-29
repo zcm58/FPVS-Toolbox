@@ -72,7 +72,8 @@ def test_valid_empty_manifest_remains_a_legacy_project_without_rewrite(tmp_path)
     manifest.write_bytes(b"{ }\n")
 
     metadata = read_project_metadata(root)
-    project = Project.load(root, manifest=metadata.manifest, manifest_path=metadata.manifest_path)
+    assert metadata.manifest_if_current() is metadata.manifest
+    project = Project.load(root, manifest=metadata.manifest_if_current(), manifest_path=metadata.manifest_path)
 
     assert not metadata.parse_error
     assert project.name == root.name

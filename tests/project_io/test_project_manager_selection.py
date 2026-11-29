@@ -4,6 +4,7 @@ import ast
 from collections import Counter
 import json
 import logging
+import os
 from pathlib import Path
 from types import MethodType, SimpleNamespace
 
@@ -18,6 +19,7 @@ from Main_App.projects.fpvs_config_import import (
     fpvs_config_import_message, read_fpvs_config,
 )
 from Main_App.projects.hardware import confirm_hardware_selection
+from Main_App.projects.manifest_store import project_manifest_transaction
 from Main_App.projects.preprocessing_settings import new_project_preprocessing_settings
 from Main_App.projects.project import DEFAULTS, Project
 from Main_App.projects.project_metadata import ProjectMetadata, read_project_metadata
@@ -29,7 +31,7 @@ def workflow() -> dict:
     path = Path(__file__).parents[2] / "src/Main_App/projects/project_manager.py"
     source = ast.parse(path.read_text(encoding="utf-8"))
     names = {
-        "_new_project_directory", "new_project", "_select_project_metadata",
+        "_new_project_directory", "_publish_new_project", "new_project", "_select_project_metadata",
         "_open_selected_project", "openProjectPath", "loadProject", "new_project_from_fpvs_config",
         "edit_project_settings",
     }
@@ -38,6 +40,7 @@ def workflow() -> dict:
     messages = []
     env = {
         "Path": Path, "Counter": Counter, "Project": Project,
+        "project_manifest_transaction": project_manifest_transaction,
         "ProjectMetadata": ProjectMetadata, "QWidget": object,
         "validate_group_folder_name": validate_group_folder_name,
         "GroupConfigurationError": GroupConfigurationError,
@@ -135,6 +138,36 @@ def test_manual_creation_handles_unusable_output_folder_and_can_retry(workflow, 
     assert loaded == [host.currentProject]
     assert host.currentProject.project_root == root
     assert (root / "project.json").is_file()
+
+
+def test_setup_preserves_study_created_in_existing_folder_during_setup(workflow, tmp_path):
+    root = tmp_path / "Study"
+    root.mkdir()
+    raw = tmp_path / "Recordings"
+    raw.mkdir()
+    previous = object()
+    original = b'{"name":"Existing study","event_map":{"Faces":10}}'
+
+    def choose_input(*_):
+        (root / "project.json").write_bytes(original)
+        return str(raw)
+
+    host = SimpleNamespace(projectsRoot=tmp_path, currentProject=previous, loadProject=lambda _: pytest.fail())
+    workflow["QInputDialog"] = SimpleNamespace(
+        getText=lambda *_: ("Study", True), getInt=lambda *_: (1, True), getItem=lambda *_: ("flat", True),
+    )
+    workflow["QFileDialog"] = SimpleNamespace(getExistingDirectory=choose_input)
+    messages = workflow["QMessageBox"]
+    messages.Yes, messages.No = 1, 2
+    messages.question = lambda *_: messages.Yes
+
+    workflow["new_project"](host)
+
+    assert host.currentProject is previous
+    assert (root / "project.json").read_bytes() == original
+    assert not (root / DEFAULTS["subfolders"]["excel"]).exists()
+    assert workflow["messages"][0][0] == "Project Creation Failed"
+    assert "already exists" in workflow["messages"][0][1]
 
 
 def test_input_folder_failed_save_preserves_source_and_allows_retry(workflow, tmp_path, monkeypatch):
@@ -393,6 +426,42 @@ def test_open_project_path_corrupt_manifest_preserves_active_project(workflow, t
     assert path.read_text(encoding="utf-8") == "[]"
     assert not (root / "Input").exists()
     assert workflow["messages"][0][0] == "Project Open Failed"
+
+
+@pytest.mark.parametrize("entry", ["selected", "path"])
+def test_open_project_that_was_moved_never_recreates_old_folder(workflow, tmp_path, entry):
+    metadata = _metadata(tmp_path, "Original", "My study")
+    moved = metadata.project_root.rename(tmp_path / "New location")
+    previous = object()
+    host = SimpleNamespace(currentProject=previous, loadProject=lambda p: pytest.fail("missing study activated"))
+
+    if entry == "selected":
+        workflow["_open_selected_project"](host, metadata, None, tmp_path)
+    else:
+        assert workflow["openProjectPath"](host, str(metadata.project_root)) is None
+
+    assert not metadata.project_root.exists()
+    assert (moved / "project.json").is_file()
+    assert host.currentProject is previous
+    assert workflow["messages"][0][0] == "Project Open Failed"
+
+
+@pytest.mark.parametrize("original", ['{"event_map":{"A":1}}', "{broken"])
+def test_project_picker_opens_current_manifest_after_scan(workflow, tmp_path, original):
+    path = tmp_path / "project.json"
+    path.write_text(original, encoding="utf-8")
+    selected = read_project_metadata(tmp_path)
+    updated = tmp_path / "replacement.json"
+    updated.write_text('{"event_map":{"B":2}}', encoding="utf-8")
+    modified = path.stat().st_mtime_ns
+    os.utime(updated, ns=(modified, modified))
+    updated.replace(path)
+    host = SimpleNamespace(currentProject=None, loadProject=lambda p: None)
+
+    workflow["_open_selected_project"](host, selected, None, tmp_path)
+
+    assert host.currentProject.event_map == {"B": 2}
+    assert not workflow["messages"]
 
 
 @pytest.mark.parametrize("entry,recent_fails", [

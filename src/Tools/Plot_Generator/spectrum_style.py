@@ -35,8 +35,8 @@ def style_spectrum_axis(ax, owner, oddball_frequencies) -> None:
     base, _oddball = _rates(owner)
     ax.set_xlim(owner.x_min, owner.x_max)
     ax.set_ylim(owner.y_min, owner.y_max)
-    ax.set_xlabel(owner.xlabel, **figure_text_kwargs("axis_label"))
-    ax.set_ylabel(owner.ylabel, **figure_text_kwargs("axis_label"))
+    ax.set_xlabel(owner.xlabel, parse_math=False, **figure_text_kwargs("axis_label"))
+    ax.set_ylabel(owner.ylabel, parse_math=False, **figure_text_kwargs("axis_label"))
     base_ticks = _harmonics(base, owner.x_min, owner.x_max)
     odd_ticks = [value for value in oddball_frequencies if owner.x_min <= value <= owner.x_max]
     # Thin labels in wide domains, without changing the data or peak markers.

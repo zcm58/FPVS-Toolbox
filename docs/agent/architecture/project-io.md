@@ -248,6 +248,14 @@ with the standard explicit/environment/current-project fallback use the public
 retain stricter request validation or ancestry discovery when their established
 workflow requires it.
 
+Opening an existing project requires its `project.json` at the selected path.
+The project chooser reuses its scanned manifest when the file identity, size,
+and modification time still match. It reads the current revision if the file
+changed while the chooser was open. Opening a moved project from its old
+location preserves the active project and leaves the old location untouched.
+Manual project setup checks for a newly created manifest under the publication
+lock before writing either a flat or a repeated-session project.
+
 Primary paths:
 
 - `src/Main_App/projects/` is the canonical active import surface for project
@@ -633,6 +641,13 @@ FPVS Toolbox uses a strict hybrid settings model:
   unrelated save from an older settings instance cannot resurrect a deleted
   ROI. Explicit reset/import operations replace the configuration. Reloading
   starts with a fresh parser so removed options do not linger in memory.
+  If damaged preferences prevent launch, the desktop offers to restore app
+  defaults. Recovery preserves the original bytes beside the current INI or
+  at the original legacy location. An imported profile must resolve its
+  interpolation references before it replaces active preferences.
+  ROI names containing semicolons use a JSON name list in the same section
+  so names stay aligned to their electrode groups. Other names keep the
+  historical semicolon-separated representation.
 - Project-specific settings stay in the active project's `project.json`.
 - The experimental removed-electrode detector choice remains in the
   `preprocessing` namespace for compatibility with existing processing inputs.

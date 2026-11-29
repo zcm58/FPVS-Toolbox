@@ -74,3 +74,42 @@ def test_successful_selection_keeps_the_existing_result_payload(monkeypatch, tmp
         "messages": [], "downstream_postprocessing": None, "downstream_rebuilt": False,
     })
     downstream.run_postprocessing_from_selection.assert_not_called()
+
+
+@pytest.mark.parametrize("repeated_session", [False, True])
+def test_recalculation_reports_full_audit_failure_by_project_type(monkeypatch, tmp_path, repeated_session):
+    from tests.workers.test_post_processing_pipeline_worker_static import _pipeline_without_qt
+
+    pipeline = _pipeline_without_qt(tmp_path, failed_step="analysis_ready_full_audit", repeated_session=repeated_session)
+    pipeline._resume_from_selection = True
+    pipeline.run()
+    export_result = pipeline.finished.emit.call_args.args[0]
+    worker, _, _, downstream, report = _worker_without_qt(monkeypatch, tmp_path)
+    downstream.run_postprocessing_from_selection.return_value = export_result
+
+    worker.run()
+
+    worker.finished.emit.assert_called_once()
+    result = worker.finished.emit.call_args.args[0]
+    assert result["selection_metadata"] == report.selection_metadata
+    if repeated_session:
+        assert not result["ok"]
+        assert result["selection_recalculated"]
+        assert export_result["failure_reason"] in result["error"]
+    else:
+        assert result["ok"]
+        assert "analysis_ready_full_audit failed" in result["export_warning"]
+        assert not result["downstream_rebuilt"]
+        assert result["downstream_postprocessing"] == export_result
+
+
+def test_unchanged_selection_does_not_claim_workbooks_rebuilt(monkeypatch, tmp_path):
+    worker, _, _, downstream, _ = _worker_without_qt(monkeypatch, tmp_path)
+    (tmp_path / "project.json").write_text("{}", encoding="utf-8")
+    downstream.run_postprocessing_from_selection.return_value = {"ok": True, "rebuild_skipped": True, "steps": []}
+
+    worker.run()
+
+    result = worker.finished.emit.call_args.args[0]
+    assert result["ok"]
+    assert not result["downstream_rebuilt"]
