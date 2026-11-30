@@ -2,6 +2,10 @@ from __future__ import annotations
 
 import ast
 from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import Mock
+
+import pytest
 
 
 _ROOT = Path(__file__).resolve().parents[2]
@@ -23,18 +27,40 @@ def _function_source(name: str) -> str:
     return ast.get_source_segment(_SOURCE, node) or ""
 
 
-def test_processing_entry_prompts_once_and_persists_legacy_detector_choice() -> None:
-    helper = _function_source(
-        "_ensure_removed_electrode_detection_choice_ready"
-    )
-    validation = _function_source("validate_inputs")
+@pytest.mark.parametrize("answer, expected_mode", [("Yes", "auto"), ("No", "off")])
+def test_processing_detector_retries_failed_save_before_accepting_choice(tmp_path, monkeypatch, answer, expected_mode):
+    from Main_App.gui import processing_inputs
+    from Main_App.projects import Project
+    from Main_App.projects.preprocessing_settings import removed_electrode_detection_choice_requires_confirmation
 
-    assert "removed_electrode_detection_choice_requires_confirmation" in helper
-    assert "QMessageBox.question" in helper
-    assert "QMessageBox.StandardButton.No" in helper
-    assert "confirm_removed_electrode_detection_choice" in helper
-    assert "project.save()" in helper
-    assert "_ensure_removed_electrode_detection_choice_ready(host)" in validation
+    path = tmp_path / "project.json"
+    before = b'{"name":"Historical","preprocessing":{"low_pass":45}}'
+    path.write_bytes(before)
+    project = Project.load(tmp_path)
+    host = SimpleNamespace(currentProject=project, log=Mock())
+    buttons = processing_inputs.QMessageBox.StandardButton
+    question = Mock(return_value=getattr(buttons, answer))
+    critical = Mock()
+    monkeypatch.setattr(processing_inputs.QMessageBox, "question", question)
+    monkeypatch.setattr(processing_inputs.QMessageBox, "critical", critical)
+
+    with monkeypatch.context() as blocked:
+        blocked.setattr("Main_App.projects.manifest_store._replace_manifest", Mock(side_effect=OSError("denied")))
+        for _ in range(2):
+            assert not processing_inputs._ensure_removed_electrode_detection_choice_ready(host)
+            assert removed_electrode_detection_choice_requires_confirmation(project.preprocessing)
+            assert path.read_bytes() == before
+    assert critical.call_count == question.call_count == 2
+
+    project.name = "Unrelated change"
+    project.save()
+    assert removed_electrode_detection_choice_requires_confirmation(Project.load(tmp_path).preprocessing)
+    assert processing_inputs._ensure_removed_electrode_detection_choice_ready(host)
+    assert processing_inputs._ensure_removed_electrode_detection_choice_ready(host)
+    assert question.call_count == 3
+    assert question.call_args.args[-1] == buttons.No
+    assert Project.load(tmp_path).preprocessing["removed_electrode_detection_mode"] == expected_mode
+    assert "_ensure_removed_electrode_detection_choice_ready(host)" in _function_source("validate_inputs")
 
 
 def test_processing_params_require_choice_and_carry_manual_authority_metadata() -> None:

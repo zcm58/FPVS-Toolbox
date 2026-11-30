@@ -5,12 +5,9 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
-import os
 import re
-import time
 from concurrent.futures import CancelledError
 from dataclasses import dataclass, field, replace
-from datetime import UTC, datetime
 from pathlib import Path
 from threading import Event
 from typing import TYPE_CHECKING, Any, Iterable, Mapping, Sequence
@@ -19,13 +16,28 @@ from Main_App.io.geometry_metadata import (
     configured_geometry_identity,
     validate_source_geometry_identity,
 )
-from Main_App.io.atomic_write import atomic_write
-from Main_App.io.safe_file import open_regular_file
-from Main_App.processing.preflight_qc_pruning import safe_cache_directory
 from Main_App.io.result_manifest import (
     RESULT_MANIFEST_SUFFIX,
     resolve_result_path,
     result_manifest_path,
+)
+from Main_App.processing.ledger_store import (
+    LEDGER_FILENAME as LEDGER_FILENAME,
+    PROCESSING_STATE_DIR,
+    RUNS_FILENAME as RUNS_FILENAME,
+    append_run_log,
+    ledger_path as ledger_path,
+    load_ledger,
+    processing_state_dir as processing_state_dir,
+    runs_path as runs_path,
+    save_ledger,
+    utc_timestamp,
+)
+from Main_App.processing.processing_fingerprint import (
+    PROCESSING_FINGERPRINT_VERSION,
+    build_processing_fingerprint as build_processing_fingerprint,
+    fingerprint_digest,
+    processing_fingerprint_payload,
 )
 from Main_App.processing.interpolation_burden import build_interpolation_burden
 from Main_App.processing.recording_settings_receipt import (
@@ -52,17 +64,8 @@ from Main_App.processing.recording_condition_outcomes import (
     reconcile_recording_condition_outputs,
 )
 
-from Main_App.processing.fft_multinotch import (
-    FFT_MULTINOTCH_COMPONENT_COUNT,
-    FFT_MULTINOTCH_HALF_WIDTH_HZ,
-    FFT_MULTINOTCH_METHOD_VERSION,
-)
 from Main_App.projects.studio_recording_identity import studio_source_approval, studio_source_approvals
-from Main_App.projects.frequency_protocol import (
-    FrequencyProtocol,
-    FrequencyProtocolError,
-    normalize_frequency_protocol,
-)
+from Main_App.projects.frequency_protocol import normalize_frequency_protocol
 from Main_App.projects.experimental_qc_settings import (
     normalize_experimental_qc_settings,
     normalize_raw_spectral_screening_settings,
@@ -105,19 +108,12 @@ from Main_App.projects.preprocessing_settings import (
     normalize_manual_excluded_recording_conditions,
     normalize_manual_excluded_recordings,
 )
-from Main_App.processing.pipeline_plan import fingerprint_settings as pipeline_fingerprint_settings
 
 if TYPE_CHECKING:
     from Main_App.processing.recording_discovery import RawFileInfo
 
 logger = logging.getLogger(__name__)
 
-PROCESSING_STATE_DIR = ".fpvs_processing"
-LEDGER_FILENAME = "processing_ledger.json"
-RUNS_FILENAME = "processing_runs.jsonl"
-PROCESSING_FINGERPRINT_VERSION = (
-    "processing_fingerprint_v13_v3_trigger_alignment"
-)
 _ALL_CONDITIONS_EXCLUDED = "all_conditions_excluded_from_analysis"
 _PRE_ADMISSION_EXCLUSION_REASONS = frozenset(
     {
@@ -127,29 +123,6 @@ _PRE_ADMISSION_EXCLUSION_REASONS = frozenset(
         "recording_not_started",
     }
 )
-_DOWNSTREAM_ONLY_PREPROCESSING_KEYS = frozenset(
-    {
-        # Loader storage changes neither EEG values nor processing identity.
-        "experimental_ram_preload",
-        "interpolation_burden_review_decisions",
-        # These describe how a detector choice was obtained, not the signal
-        # transformation. The effective mode remains fingerprinted separately.
-        "removed_electrode_detection_choice_schema_version",
-        "removed_electrode_detection_choice_status",
-        "removed_electrode_detection_choice_source",
-    }
-)
-_REPEATED_SESSION_PREPROCESSING_KEYS = frozenset(
-    {
-        "manual_removed_electrodes_by_recording",
-        "manual_excluded_recordings",
-        "manual_excluded_recording_conditions",
-    }
-)
-_FINGERPRINT_V9_EPOCH_DEFAULTS = {
-    "epoch_start_s": -1.0,
-    "epoch_end_s": 125.0,
-}
 GENERATED_EXCEL_SUFFIXES = {".xls", ".xlsx", ".xlsm", ".xlsb", RESULT_MANIFEST_SUFFIX}
 MISSING_EXPECTED_OUTPUTS_WARNING = "missing_expected_outputs"
 NO_EXPECTED_OUTPUTS_FAILURE = "no_expected_outputs"
@@ -256,26 +229,6 @@ class ProcessingPlan:
     @property
     def excluded_count(self) -> int:
         return sum(1 for state in self.states if state.status == "excluded")
-
-
-def processing_state_dir(project_root: Path) -> Path:
-    return Path(project_root) / PROCESSING_STATE_DIR
-
-
-def ledger_path(project_root: Path) -> Path:
-    return processing_state_dir(project_root) / LEDGER_FILENAME
-
-
-def runs_path(project_root: Path) -> Path:
-    return processing_state_dir(project_root) / RUNS_FILENAME
-
-
-def _now_iso() -> str:
-    return datetime.now(UTC).replace(microsecond=0).isoformat().replace("+00:00", "Z")
-
-
-def _canonical_json(data: Any) -> str:
-    return json.dumps(data, sort_keys=True, separators=(",", ":"), default=str)
 
 
 def _string_list(value: Any) -> list[str]:
@@ -810,11 +763,6 @@ def _recording_identity_payload(info: RawFileInfo) -> dict[str, Any]:
     return payload
 
 
-def _configured_geometry_identity(settings: Mapping[str, Any]) -> dict[str, object]:
-    """Return the geometry expected from the current project processing inputs."""
-    return configured_geometry_identity(settings)
-
-
 def _result_geometry_identity(
     result: Mapping[str, Any] | None,
     fallback: Mapping[str, object],
@@ -850,179 +798,6 @@ def _ledger_geometry_matches(
 ) -> bool:
     from Main_App.io.hardware_identity import geometry_matches_configuration
     return geometry_matches_configuration(entry.get("geometry"), expected)
-
-
-def _canonical_frequency_protocol_identity(
-    project: Any,
-    settings: Mapping[str, Any],
-) -> dict[str, Any] | None:
-    """Resolve one canonical project protocol without hashing object reprs."""
-
-    candidates: list[tuple[str, FrequencyProtocol]] = []
-    for source, raw_value in (
-        ("processing settings", settings.get("frequency_protocol")),
-        ("project", getattr(project, "frequency_protocol", None)),
-    ):
-        if raw_value is None:
-            continue
-        try:
-            candidates.append((source, normalize_frequency_protocol(raw_value)))
-        except FrequencyProtocolError as exc:
-            raise ValueError(f"Invalid {source} frequency protocol: {exc}") from exc
-    if not candidates:
-        return None
-    selected_source, selected = candidates[0]
-    for source, candidate in candidates[1:]:
-        if candidate.fingerprint != selected.fingerprint:
-            raise ValueError(
-                "Processing settings and project frequency protocols disagree: "
-                f"{selected_source}={selected.fingerprint}, "
-                f"{source}={candidate.fingerprint}."
-            )
-    return {
-        "canonical_payload": selected.canonical_payload(),
-        "fingerprint": selected.fingerprint,
-    }
-
-
-def build_processing_fingerprint(
-    project: Any,
-    settings: Mapping[str, Any],
-    event_map: Mapping[str, int],
-) -> str:
-    payload = _processing_fingerprint_payload(project, settings, event_map)
-    return hashlib.sha256(_canonical_json(payload).encode("utf-8")).hexdigest()
-
-
-def _processing_fingerprint_payload(
-    project: Any, settings: Mapping[str, Any], event_map: Mapping[str, int],
-) -> dict[str, Any]:
-    project_preprocessing = pipeline_fingerprint_settings(getattr(project, "preprocessing", {}) or {})
-    settings = pipeline_fingerprint_settings(settings)
-    analysis = settings.get("analysis")
-    if isinstance(analysis, Mapping) and analysis.get("frequency_protocol") is not None:
-        nested_protocol = normalize_frequency_protocol(analysis["frequency_protocol"])
-        if nested_protocol.condition_trigger_maps is not None:
-            settings["analysis"] = {**analysis, "frequency_protocol": nested_protocol.canonical_payload()}
-    if settings.get("processing_pipeline") != project_preprocessing.get("processing_pipeline"):
-        raise ValueError("Processing settings and project pipeline method selections disagree.")
-    repeated_session_project = bool(
-        getattr(project, "sessions", {})
-        or getattr(project, "recording_sources", {})
-        or getattr(project, "recordings", {})
-    )
-    fingerprint_settings = {
-        key: value
-        for key, value in settings.items()
-        if key not in _DOWNSTREAM_ONLY_PREPROCESSING_KEYS
-        and key != "frequency_protocol"
-        # Repairs are governed by per-recording cache and condition receipts;
-        # their addition must not obsolete unrelated recordings.
-        and key not in {"condition_electrode_interpolation_requests", "_fpvs_condition_interpolation_requests", "_fpvs_condition_interpolation_provenance", "_fpvs_export_only_conditions", "_fpvs_condition_interpolation_run_snapshot"}
-        and (
-            repeated_session_project
-            or key not in _REPEATED_SESSION_PREPROCESSING_KEYS
-        )
-    }
-    # These screens were always on before they had switches. Preserve the
-    # historical hash when their effective behavior has not changed.
-    for key in ("raw_signal_screening_enabled", "kurtosis_screening_enabled"):
-        if fingerprint_settings.get(key, True) is True:
-            fingerprint_settings.pop(key, None)
-    compatibility = getattr(
-        project,
-        "processing_fingerprint_v9_compatibility",
-        {},
-    )
-    compatibility_source = compatibility if isinstance(compatibility, Mapping) else {}
-    replay_values: dict[str, float] = {}
-    for runtime_key, canonical_key in (
-        ("epoch_start", "epoch_start_s"),
-        ("epoch_end", "epoch_end_s"),
-    ):
-        raw_value = compatibility_source.get(canonical_key)
-        if raw_value in (None, ""):
-            raw_value = project_preprocessing.get(canonical_key)
-        if raw_value in (None, ""):
-            raw_value = project_preprocessing.get(runtime_key)
-        if raw_value in (None, ""):
-            raw_value = _FINGERPRINT_V9_EPOCH_DEFAULTS[canonical_key]
-        replay_values[canonical_key] = float(raw_value)
-        if runtime_key in fingerprint_settings:
-            continue
-        fingerprint_settings[runtime_key] = replay_values[canonical_key]
-    fingerprint_project_preprocessing = {
-        key: value
-        for key, value in project_preprocessing.items()
-        if key not in _DOWNSTREAM_ONLY_PREPROCESSING_KEYS
-        and (
-            repeated_session_project
-            or key not in _REPEATED_SESSION_PREPROCESSING_KEYS
-        )
-    }
-    # Reconstruct only the retired fields in the temporary hash payload. Active
-    # project preprocessing remains clean while existing v9 ledger/sidecar
-    # identities retain their exact historical shape.
-    fingerprint_project_preprocessing.update(
-        {
-            "epoch_start_s": replay_values["epoch_start_s"],
-            "epoch_start": replay_values["epoch_start_s"],
-            "epoch_end_s": replay_values["epoch_end_s"],
-            "epoch_end": replay_values["epoch_end_s"],
-        }
-    )
-    geometry_identity = _configured_geometry_identity(settings)
-    frequency_protocol_identity = _canonical_frequency_protocol_identity(
-        project,
-        settings,
-    )
-    if (frequency_protocol_identity is not None
-            and frequency_protocol_identity["canonical_payload"].get("condition_trigger_maps") is not None
-            and event_map):
-        raise ValueError("Source-mapped processing uses the shared condition catalog, not a global onset map.")
-    payload = {
-        "version": PROCESSING_FINGERPRINT_VERSION,
-        "geometry": geometry_identity,
-        "frequency_protocol": frequency_protocol_identity,
-        "settings": fingerprint_settings,
-        "fft_multinotch": {
-            "enabled": settings.get("line_noise_filter_enabled", True),
-            "mains_frequency_hz": settings.get("line_noise_frequency_hz", 60),
-            "method_version": FFT_MULTINOTCH_METHOD_VERSION,
-            "half_width_hz": FFT_MULTINOTCH_HALF_WIDTH_HZ,
-            "component_count": FFT_MULTINOTCH_COMPONENT_COUNT,
-        },
-        "event_map": {str(key): int(value) for key, value in event_map.items()},
-        "project_preprocessing": fingerprint_project_preprocessing,
-        "project_options": getattr(project, "options", {}) or {},
-        "project_subfolders": getattr(project, "subfolders", {}) or {},
-        "project_groups": getattr(project, "groups", {}) or {},
-    }
-    if repeated_session_project:
-        payload["project_recording_design"] = {
-            "sessions": getattr(project, "sessions", {}) or {},
-            "recording_sources": getattr(project, "recording_sources", {}) or {},
-            "recordings": getattr(project, "recordings", {}) or {},
-        }
-    return payload
-
-
-def load_ledger(project_root: Path) -> dict[str, Any]:
-    path = ledger_path(project_root)
-    if not path.exists():
-        return {"schema_version": 1, "entries": {}}
-    try:
-        data = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
-        logger.warning("processing_ledger_unreadable", extra={"path": str(path)})
-        return {"schema_version": 1, "entries": {}}
-    if not isinstance(data, dict):
-        return {"schema_version": 1, "entries": {}}
-    entries = data.get("entries")
-    if not isinstance(entries, dict):
-        data["entries"] = {}
-    data.setdefault("schema_version", 1)
-    return data
 
 
 class PreprocessingQcSettingsChangedError(ValueError):
@@ -1184,46 +959,6 @@ def require_current_preprocessing_qc_settings(
         )
 
 
-def save_ledger(project_root: Path, ledger: Mapping[str, Any]) -> None:
-    _ensure_processing_state_dir(project_root)
-    path = ledger_path(project_root)
-    with atomic_write(path, replace=_replace_ledger_with_retry) as stream:
-        stream.write(json.dumps(ledger, indent=2, default=str))
-
-
-def _replace_ledger_with_retry(temporary_path: Path, ledger_path: Path) -> None:
-    """Tolerate brief Windows scanner/indexer locks around the ledger."""
-
-    delays_s = (0.0, 0.01, 0.02, 0.05, 0.1, 0.1)
-    for attempt, delay_s in enumerate(delays_s, start=1):
-        if delay_s:
-            time.sleep(delay_s)
-        try:
-            os.replace(temporary_path, ledger_path)
-            return
-        except PermissionError:
-            if attempt == len(delays_s):
-                raise
-
-
-def append_run_log(project_root: Path, record: Mapping[str, Any]) -> None:
-    _ensure_processing_state_dir(project_root)
-    payload = dict(record)
-    payload.setdefault("timestamp", _now_iso())
-    with open_regular_file(runs_path(project_root), append=True) as stream:
-        stream.write(json.dumps(payload, sort_keys=True, default=str) + "\n")
-
-
-def _ensure_processing_state_dir(project_root: Path) -> None:
-    root = Path(project_root).absolute()
-    directory = processing_state_dir(root)
-    if not safe_cache_directory(root, directory):
-        raise OSError(f"Refusing a redirected processing state directory: {directory}")
-    directory.mkdir(parents=True, exist_ok=True)
-    if not safe_cache_directory(root, directory):
-        raise OSError(f"Refusing a redirected processing state directory: {directory}")
-
-
 def _authorized_recording_review_changed(project: Any, processing_id: str, entry: Mapping) -> bool:
     """Keep an explicit recording review from being carried as metadata-only QC."""
     from Main_App.processing.kurtosis_qc import KURTOSIS_REVIEWER_STATE_AUTHORIZED_REVIEW
@@ -1258,8 +993,8 @@ def classify_processing_inputs(
     condition_labels = (tuple(item.label for item in project_conditions(project))
                         if mapped else tuple(str(label) for label in event_map.keys()))
     validate_condition_output_names(condition_labels)
-    payload = _processing_fingerprint_payload(project, settings, event_map)
-    fingerprint = hashlib.sha256(_canonical_json(payload).encode("utf-8")).hexdigest()
+    payload = processing_fingerprint_payload(project, settings, event_map)
+    fingerprint = fingerprint_digest(payload)
     scoped_settings = recording_settings_receipts(payload, files)
     from Main_App.processing.pipeline_settings_freshness import (
         pipeline_settings_requirement_enabled, project_pipeline_settings_identity,
@@ -1268,7 +1003,7 @@ def classify_processing_inputs(
     settings_identity = project_pipeline_settings_identity(project)
     approvals = studio_source_approvals(getattr(project, "manifest", None))
     require_settings_receipt = pipeline_settings_requirement_enabled(getattr(project, "manifest", {}) or {})
-    geometry_identity = _configured_geometry_identity(settings)
+    geometry_identity = configured_geometry_identity(settings)
     excluded_participants = {
         participant_id.casefold()
         for participant_id in normalize_manual_excluded_participants(
@@ -2271,18 +2006,19 @@ def record_processing_results(
         state = states_by_path.get(raw_path)
         if state is None:
             continue
-        missing_outputs = [
-            str(path) for path in state.expected_outputs if not path.exists()
-        ]
-        present_outputs = [
-            str(path) for path in state.expected_outputs if path.exists()
-        ]
+        missing_outputs = []
+        present_outputs = []
+        for path in state.expected_outputs:
+            if path.is_file():
+                present_outputs.append(str(path))
+            else:
+                missing_outputs.append(str(path))
         missing_condition_labels = _condition_labels_for_missing_outputs(
             plan,
             state,
             missing_outputs,
         )
-        if missing_outputs and not present_outputs:
+        if not present_outputs:
             no_output_failures_by_path[raw_path] = {
                 "result": result,
                 "missing_outputs": missing_outputs,
@@ -2343,7 +2079,7 @@ def record_processing_results(
             "expected_outputs": [str(path) for path in state.expected_outputs],
             "export_receipts": _export_receipts_payload(result),
             "status": "completed",
-            "completed_at": _now_iso(),
+            "completed_at": utc_timestamp(),
             "run_mode": run_mode,
             "raw_qc_bad_channels": raw_qc_bad_channels,
             "raw_qc_low_variance_channels": raw_qc_low_variance_channels,
@@ -2444,7 +2180,7 @@ def record_processing_results(
                 "exclusion_message": str(
                     excluded_result.get("message") or "Raw file was excluded from processing."
                 ),
-                "excluded_at": _now_iso(),
+                "excluded_at": utc_timestamp(),
                 "removed_outputs": removed_outputs,
                 "raw_qc_bad_channels": raw_qc_bad_channels,
                 "raw_qc_low_variance_channels": raw_qc_low_variance_channels,
@@ -2686,16 +2422,19 @@ def record_processing_results(
             recording_condition_outcome_payload
         )
 
-    save_ledger(project_root, ledger)
-
     if (
         successful_paths
         and getattr(project, "groups", {})
         and not getattr(project, "groups_locked", False)
     ):
-        project.groups_locked = True
-        project.groups_locked_at = _now_iso()
-        project.save()
+        from Main_App.projects.project_publication import staged_project_edit
+
+        with staged_project_edit(project) as staged:
+            staged.groups_locked = True
+            staged.groups_locked_at = utc_timestamp()
+
+    # A reusable result must never bypass a group lock that failed to publish.
+    save_ledger(project_root, ledger)
 
     successful_participants = {
         states_by_path[path].participant_id.casefold(): states_by_path[path].participant_id

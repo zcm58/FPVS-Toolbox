@@ -1,12 +1,15 @@
 from __future__ import annotations
 
+import json
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import Mock
 
 import pandas as pd
+import pytest
 
 from Main_App.processing.full_fft_provenance import FullFftProvenanceStaleError
-from Main_App.projects import ProjectDatasetIndex
+from Main_App.projects import Project, ProjectDatasetIndex
 from Tools.Plot_Generator.analysis_context import SNRAnalysisContext
 from Tools.Plot_Generator.generation_outcome import (
     managed_analysis_matches_active_project,
@@ -203,18 +206,15 @@ def test_qc_exclusion_marks_outputs_stale_and_requests_shared_rebuild(
         "Tools.Plot_Generator.generation_workflow.QMessageBox.question",
         accept_prompt,
     )
-    stale_calls: list[tuple[Path, str]] = []
-    monkeypatch.setattr(
-        "Main_App.processing.frequency_domain_qc.mark_frequency_domain_outputs_stale",
-        lambda root, *, reason: stale_calls.append((Path(root), reason)),
-    )
-    saved_payloads: list[dict] = []
-    project = SimpleNamespace(
-        project_root=active_root,
-        preprocessing={},
-        update_preprocessing=lambda payload: saved_payloads.append(dict(payload)),
-        save=lambda: None,
-    )
+    project = Project.load(active_root)
+    project.save()
+    # A worker has committed new QC state since the open project was loaded.
+    saved = json.loads(project.manifest_path.read_bytes())
+    saved["tools"] = {"frequency_domain_qc": {"evidence": "worker update"}, "another_tool": {"version": 2}}
+    project.manifest_path.write_text(json.dumps(saved), encoding="utf-8")
+    before = project.manifest_path.read_bytes()
+    errors = Mock()
+    monkeypatch.setattr("Tools.Plot_Generator.generation_workflow.QMessageBox.critical", errors)
     logs: list[str] = []
     host = SimpleNamespace(
         _spectral_qc_flags=flags,
@@ -227,22 +227,69 @@ def test_qc_exclusion_marks_outputs_stale_and_requests_shared_rebuild(
         _append_log=logs.append,
     )
 
-    PlotGeneratorWorkflowMixin._offer_spectral_qc_participant_exclusions(host)
+    with monkeypatch.context() as patch:
+        patch.setattr("Main_App.projects.manifest_store._replace_manifest", Mock(side_effect=OSError("denied")))
+        PlotGeneratorWorkflowMixin._offer_spectral_qc_participant_exclusions(host)
+    assert errors.call_count == 1
+    assert project.manifest_path.read_bytes() == before
+    assert project.preprocessing["manual_excluded_participants"] == []
+    assert host._post_processing_required_request is None
+    project.name = "Unrelated change"
+    project.save()
+    assert Project.load(active_root).preprocessing["manual_excluded_participants"] == []
 
-    assert question_defaults == [QMessageBox.No]
-    assert saved_payloads == [{"manual_excluded_participants": ["P01"]}]
-    assert stale_calls == [
-        (
-            active_root,
-            "Manual participant exclusions changed after the current "
-            "frequency-domain outputs were created.",
-        )
-    ]
-    assert host._post_processing_required_request == (
-        stale_calls[0][1],
-        str(active_root),
-    )
+    PlotGeneratorWorkflowMixin._offer_spectral_qc_participant_exclusions(host)
+    reopened = Project.load(active_root)
+    assert question_defaults == [QMessageBox.No, QMessageBox.No]
+    assert project.preprocessing["manual_excluded_participants"] == reopened.preprocessing["manual_excluded_participants"] == ["P01"]
+    tools = reopened.manifest["tools"]
+    assert tools["another_tool"] == {"version": 2}
+    state = tools["frequency_domain_qc"]
+    assert state["evidence"] == "worker update"
+    assert state["downstream_outputs_stale"] is True
+    assert host._post_processing_required_request == (state["stale_reason"], str(active_root))
     assert logs == ["Added manual participant exclusion(s): P01"]
+
+
+def test_snr_exclusion_keeps_historical_aliases_and_rejects_superseded_review(tmp_path):
+    from Main_App.projects.preprocessing_review import save_reviewed_participant_exclusions
+
+    path = tmp_path / "project.json"
+    path.write_text('{"preprocessing":{"participant_exclusions":["P00"]}}', encoding="utf-8")
+    first = Project.load(tmp_path)
+    stale = Project.load(tmp_path)
+    save_reviewed_participant_exclusions(first, ["P02"])
+    before = path.read_bytes()
+    with pytest.raises(ValueError, match="Participant exclusions changed"):
+        save_reviewed_participant_exclusions(stale, ["P03"])
+    assert path.read_bytes() == before
+    assert stale.preprocessing["manual_excluded_participants"] == ["P00"]
+    assert Project.load(tmp_path).preprocessing["manual_excluded_participants"] == ["P00", "P02"]
+
+
+def test_snr_review_preserves_independent_project_changes(tmp_path):
+    from Main_App.projects.preprocessing_review import save_reviewed_participant_exclusions
+
+    project = Project.load(tmp_path)
+    project.save()
+    writer = Project.load(tmp_path)
+    writer.name = "New name"
+    writer.save()
+    save_reviewed_participant_exclusions(project, ["P01"])
+    assert Project.load(tmp_path).name == "New name"
+
+    writer = Project.load(tmp_path)
+    writer.update_preprocessing({**writer.preprocessing, "low_pass": 41.0})
+    writer.save()
+    before = project.manifest_path.read_bytes()
+    with pytest.raises(ValueError, match="Preprocessing settings changed"):
+        save_reviewed_participant_exclusions(project, ["P02"])
+    assert project.manifest_path.read_bytes() == before
+    refreshed = Project.load(tmp_path)
+    save_reviewed_participant_exclusions(refreshed, ["P02"])
+    reopened = Project.load(tmp_path)
+    assert reopened.preprocessing["low_pass"] == 41.0
+    assert reopened.preprocessing["manual_excluded_participants"] == ["P01", "P02"]
 
 
 def test_cancel_request_keeps_thread_queue_and_generate_locked() -> None:

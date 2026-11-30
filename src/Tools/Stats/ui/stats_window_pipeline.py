@@ -1118,16 +1118,12 @@ class StatsWindowPipelineMixin:
             if cancelled:
                 if hasattr(self.lbl_status, "set_variant"):
                     self.lbl_status.set_variant("warning")
-                self._set_status(
-                    "Standard FPVS Screening cancelled safely."
-                )
+                message = "Standard FPVS Screening cancelled."
+                if exports_ran and export_confirmed and export_path:
+                    message += f" Workbook saved: {export_path}"
+                self._set_status(message)
                 phase_text = "Cancelled"
-                self.append_log(
-                    section,
-                    "Standard FPVS Screening was cancelled; partial results "
-                    "were not reported.",
-                    level="warning",
-                )
+                self.append_log(section, message, level="warning")
             elif success:
                 ts = datetime.now().strftime("%H:%M:%S")
                 if hasattr(self.lbl_status, "set_variant"):

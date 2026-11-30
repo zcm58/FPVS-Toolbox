@@ -9,7 +9,6 @@ processed data.
 
 from __future__ import annotations
 
-import json
 import logging
 import math
 import os
@@ -38,35 +37,41 @@ from Main_App.processing.roi_coverage import (
 )
 from Main_App.projects import (
     ProjectDatasetIndex,
-    STATS_SUBFOLDER_NAME,
     normalize_manual_excluded_participant_conditions,
     normalize_manual_excluded_participants,
     normalize_manual_excluded_recording_conditions,
     normalize_manual_excluded_recordings,
 )
-from Tools.Stats.io.harmonic_selection_export import (
-    build_harmonic_selection_frames,
+from Main_App.exports.analysis_ready_schema import (
+    ANALYSIS_NOTES_SHEET,
+    ANALYSIS_READY_RELATIVE_PATH,
+    ANALYSIS_READY_WORKBOOK_NAME,
+    ELECTRODE_LONG_SHEET,
+    HARMONIC_SELECTION_SHEET,
+    QC_FLAGS_SHEET,
+    RAW_WIDE_SHEET,
+    RMS_HARMONIC_SCALES_SHEET,
+    RMS_WIDE_SHEET,
+    ROI_COVERAGE_SHEET,
+    ROI_DEFINITIONS_SHEET,
+    ROI_LONG_SHEET,
+    SELECTION_SUMMARY_SHEET,
+    SIGNED_MEAN_WIDE_SHEET,
+    WHOLE_SCALP_SHEET,
+    default_analysis_ready_workbook_path,
+)
+from Main_App.exports.released_harmonics import (
+    find_column,
+    finite_float,
+    load_selection_frames,
+    normalized_header,
+    selected_harmonics_from_frames,
+    selection_frame,
 )
 
 logger = logging.getLogger(__name__)
 
-ANALYSIS_READY_WORKBOOK_NAME = "Analysis_Ready_Summed_BCA_Full_Audit.xlsx"
-ANALYSIS_READY_RELATIVE_PATH = Path(STATS_SUBFOLDER_NAME) / ANALYSIS_READY_WORKBOOK_NAME
 _SINGLE_GROUP_LABEL = "single group"
-
-ROI_LONG_SHEET = "ROI Long"
-RAW_WIDE_SHEET = "Raw BCA Wide"
-RMS_WIDE_SHEET = "RMS Normalized Wide"
-SIGNED_MEAN_WIDE_SHEET = "Signed Mean Normalized Wide"
-ELECTRODE_LONG_SHEET = "Electrode Long"
-WHOLE_SCALP_SHEET = "Whole Scalp Values"
-RMS_HARMONIC_SCALES_SHEET = "RMS Harmonic Scales"
-QC_FLAGS_SHEET = "QC Flags"
-ROI_DEFINITIONS_SHEET = "ROI Definitions"
-ROI_COVERAGE_SHEET = "ROI Coverage"
-SELECTION_SUMMARY_SHEET = "Selection Summary"
-HARMONIC_SELECTION_SHEET = "Harmonic Selection"
-ANALYSIS_NOTES_SHEET = "Analysis Notes"
 
 _ROI_LONG_COLUMNS = [
     "PID",
@@ -214,15 +219,6 @@ class _ExclusionContext:
     auto_recording_electrode_notes: Mapping[tuple[str, str], str]
 
 
-def default_analysis_ready_workbook_path(project_root: str | Path) -> Path:
-    """Return the canonical full-audit workbook path for a project."""
-
-    return (
-        Path(project_root).expanduser().resolve(strict=False)
-        / ANALYSIS_READY_RELATIVE_PATH
-    )
-
-
 @post_processing_validation_scope()
 def write_analysis_ready_workbook(
     project_root: str | Path,
@@ -260,12 +256,12 @@ def write_analysis_ready_workbook(
         roi.name: list(roi.electrodes)
         for roi in final_coverage.roi_snapshot.rois
     }
-    selection_frames, selection_source = _load_selection_frames(
+    selection_frames, selection_source = load_selection_frames(
         root,
         selection_metadata=selection_metadata,
         expected_release_fingerprint=release_fingerprint,
     )
-    selected_harmonics = _selected_harmonics_from_frames(selection_frames)
+    selected_harmonics = selected_harmonics_from_frames(selection_frames)
     if not selected_harmonics:
         raise RuntimeError(
             "Analysis-ready export found no harmonics marked for inclusion in the saved harmonic selection."
@@ -548,121 +544,6 @@ def _record_session_identity(record: Any) -> dict[str, object]:
         "Group": str(record.group_label or _SINGLE_GROUP_LABEL),
         "Condition": str(record.condition),
     }
-
-
-def _load_selection_frames(
-    project_root: Path,
-    *,
-    selection_metadata: Mapping[str, object] | None,
-    expected_release_fingerprint: str,
-) -> tuple[dict[str, pd.DataFrame], str]:
-    accepted_metadata = _load_current_processing_selection_metadata(project_root)
-    source = "processing-time metadata"
-    if selection_metadata is None:
-        selection_metadata = accepted_metadata
-        source = "saved processing-time metadata"
-    elif _semantic_metadata_json(selection_metadata) != _semantic_metadata_json(
-        accepted_metadata
-    ):
-        raise RuntimeError(
-            "Analysis-ready export rejected caller-supplied harmonic metadata "
-            "because it differs from the current persisted accepted selection."
-        )
-    recorded_release = str(
-        selection_metadata.get("final_release_receipt_fingerprint") or ""
-    )
-    if recorded_release != expected_release_fingerprint:
-        raise RuntimeError(
-            "Analysis-ready export requires harmonic selection produced from "
-            "the current QC-20 final-release receipt. Recalculate harmonics."
-        )
-    frames = build_harmonic_selection_frames(selection_metadata)
-    return {str(name): frame.copy() for name, frame in frames.items()}, source
-
-
-def _load_current_processing_selection_metadata(
-    project_root: Path,
-) -> dict[str, object]:
-    from Main_App.processing.harmonic_selection_qc import (
-        load_processing_harmonic_selection_metadata,
-    )
-    from Main_App.projects.project import Project
-
-    return load_processing_harmonic_selection_metadata(Project.load(project_root))
-
-
-def _semantic_metadata_json(value: Mapping[str, object]) -> str:
-    try:
-        return json.dumps(
-            dict(value),
-            ensure_ascii=False,
-            sort_keys=True,
-            separators=(",", ":"),
-            allow_nan=True,
-        )
-    except (TypeError, ValueError) as error:
-        raise RuntimeError("Harmonic selection metadata is not serializable.") from error
-
-
-def _selection_frame(
-    frames: Mapping[str, pd.DataFrame],
-    *candidate_names: str,
-) -> pd.DataFrame:
-    wanted = {_normalized_header(name) for name in candidate_names}
-    for name, frame in frames.items():
-        if _normalized_header(name) in wanted:
-            return frame.copy()
-    return pd.DataFrame()
-
-
-def _selected_harmonics_from_frames(
-    frames: Mapping[str, pd.DataFrame],
-) -> list[float]:
-    harmonic_frame = _selection_frame(
-        frames,
-        "Harmonic_Selection",
-        HARMONIC_SELECTION_SHEET,
-    )
-    frequencies: list[float] = []
-    if not harmonic_frame.empty:
-        frequency_column = _find_column(
-            harmonic_frame,
-            "requested_harmonic_hz",
-            "harmonic_hz",
-            "harmonic (hz)",
-            "requested_frequency_hz",
-        )
-        included_column = _find_column(
-            harmonic_frame,
-            "included_in_summation",
-            "included in summed bca",
-            "included",
-        )
-        if frequency_column is not None and included_column is not None:
-            for _, row in harmonic_frame.iterrows():
-                if not _truthy(row.get(included_column)):
-                    continue
-                frequency = _finite_float(row.get(frequency_column))
-                if frequency is not None and frequency > 0:
-                    frequencies.append(frequency)
-
-    summary = _selection_frame(
-        frames,
-        "Selection_Summary",
-        SELECTION_SUMMARY_SHEET,
-    )
-    item_column = _find_column(summary, "Summary Item", "Item")
-    value_column = _find_column(summary, "Value")
-    if item_column is not None and value_column is not None:
-        accepted_items = {
-            _normalized_header("Included harmonic frequencies (Hz)"),
-            _normalized_header("Selected harmonics (Hz)"),
-        }
-        for _, row in summary.iterrows():
-            if _normalized_header(row.get(item_column)) not in accepted_items:
-                continue
-            frequencies.extend(_frequency_list(row.get(value_column)))
-    return sorted({round(float(value), 4) for value in frequencies})
 
 
 def _coverage_cell_decision_note(
@@ -1581,7 +1462,7 @@ def _rms_harmonic_scale_row(
     notes: Sequence[str],
 ) -> dict[str, object]:
     combined = "; ".join(_ordered_unique(note for note in notes if note))
-    frequency = _finite_float(str(selected_column).removesuffix("_Hz"))
+    frequency = finite_float(str(selected_column).removesuffix("_Hz"))
     return {
         "PID": pid,
         "Group": group,
@@ -1754,11 +1635,11 @@ def _build_roi_coverage_frame(coverage: RoiCoverageLedger) -> pd.DataFrame:
 def _clean_selection_summary_frame(
     frames: Mapping[str, pd.DataFrame],
 ) -> pd.DataFrame:
-    frame = _selection_frame(frames, "Selection_Summary", SELECTION_SUMMARY_SHEET)
+    frame = selection_frame(frames, "Selection_Summary", SELECTION_SUMMARY_SHEET)
     if frame.empty:
         return pd.DataFrame(columns=["Summary Item", "Value"])
-    item = _find_column(frame, "Summary Item", "Item")
-    value = _find_column(frame, "Value")
+    item = find_column(frame, "Summary Item", "Item")
+    value = find_column(frame, "Value")
     if item is None or value is None:
         return _humanize_headers(frame)
     return frame.loc[:, [item, value]].rename(columns={item: "Summary Item", value: "Value"})
@@ -1767,26 +1648,26 @@ def _clean_selection_summary_frame(
 def _clean_harmonic_selection_frame(
     frames: Mapping[str, pd.DataFrame],
 ) -> pd.DataFrame:
-    frame = _selection_frame(frames, "Harmonic_Selection", HARMONIC_SELECTION_SHEET)
+    frame = selection_frame(frames, "Harmonic_Selection", HARMONIC_SELECTION_SHEET)
     if frame.empty:
         return pd.DataFrame(columns=["Harmonic (Hz)", "Included in Summed BCA"])
     rename_by_normalized = {
-        _normalized_header("requested_harmonic_hz"): "Harmonic (Hz)",
-        _normalized_header("requested_frequency_hz"): "Harmonic (Hz)",
-        _normalized_header("z_score"): "Z Score",
-        _normalized_header("target_amplitude_uv"): "Target Amplitude (uV)",
-        _normalized_header("noise_mean_uv"): "Noise Mean (uV)",
-        _normalized_header("noise_std_uv"): "Noise SD (uV)",
-        _normalized_header("selected"): "Significant",
-        _normalized_header("included_in_summation"): "Included in Summed BCA",
-        _normalized_header("excluded_base_rate"): "Excluded Base Rate",
-        _normalized_header("exclusion_reason"): "Exclusion Reason",
-        _normalized_header("warning"): "Warning",
+        normalized_header("requested_harmonic_hz"): "Harmonic (Hz)",
+        normalized_header("requested_frequency_hz"): "Harmonic (Hz)",
+        normalized_header("z_score"): "Z Score",
+        normalized_header("target_amplitude_uv"): "Target Amplitude (uV)",
+        normalized_header("noise_mean_uv"): "Noise Mean (uV)",
+        normalized_header("noise_std_uv"): "Noise SD (uV)",
+        normalized_header("selected"): "Significant",
+        normalized_header("included_in_summation"): "Included in Summed BCA",
+        normalized_header("excluded_base_rate"): "Excluded Base Rate",
+        normalized_header("exclusion_reason"): "Exclusion Reason",
+        normalized_header("warning"): "Warning",
     }
     renamed = frame.rename(
         columns={
             column: rename_by_normalized.get(
-                _normalized_header(column),
+                normalized_header(column),
                 _human_header(column),
             )
             for column in frame.columns
@@ -2061,15 +1942,6 @@ def _mapping_entries(value: object) -> list[Mapping[str, object]]:
     return [entry for entry in value if isinstance(entry, Mapping)]
 
 
-def _find_column(frame: pd.DataFrame, *candidates: str) -> object | None:
-    lookup = {_normalized_header(column): column for column in frame.columns}
-    for candidate in candidates:
-        column = lookup.get(_normalized_header(candidate))
-        if column is not None:
-            return column
-    return None
-
-
 def _humanize_headers(frame: pd.DataFrame) -> pd.DataFrame:
     return frame.rename(columns={column: _human_header(column) for column in frame.columns})
 
@@ -2079,49 +1951,10 @@ def _human_header(value: object) -> str:
     return " ".join(part.capitalize() for part in text.split())
 
 
-def _normalized_header(value: object) -> str:
-    return re.sub(r"[^a-z0-9]+", "", str(value or "").casefold())
-
-
-def _frequency_list(value: object) -> list[float]:
-    if isinstance(value, (list, tuple, set)):
-        values = value
-    else:
-        values = re.findall(r"[-+]?(?:\d+(?:\.\d*)?|\.\d+)", str(value or ""))
-    frequencies: list[float] = []
-    for item in values:
-        number = _finite_float(item)
-        if number is not None and number > 0:
-            frequencies.append(number)
-    return frequencies
-
-
-def _finite_float(value: object) -> float | None:
-    try:
-        number = float(value)
-    except (TypeError, ValueError):
-        return None
-    return number if math.isfinite(number) else None
-
-
 def _finite_mean(values: pd.Series) -> float:
     numeric = pd.to_numeric(values, errors="coerce")
     finite = numeric[np.isfinite(numeric)]
     return float(finite.mean()) if not finite.empty else math.nan
-
-
-def _truthy(value: object) -> bool:
-    if isinstance(value, bool):
-        return value
-    if isinstance(value, (int, float)) and math.isfinite(float(value)):
-        return bool(value)
-    return str(value or "").strip().casefold() in {
-        "1",
-        "true",
-        "yes",
-        "y",
-        "included",
-    }
 
 
 def _pid_key(value: object) -> str:

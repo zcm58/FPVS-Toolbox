@@ -26,7 +26,9 @@ Companions validate before the manifest is atomically published beside them.
 Failed publication preserves the previous manifest; readers reject missing,
 corrupt or inconsistent native results without falling back to an older XLSX.
 Shared condition/spectral/selected-column readers retain their APIs and accept
-both native anchors and historical XLSX declarations. Explicit XLSX report
+both native anchors and historical XLSX declarations. `io.xlsx_selected_reader`
+dispatches formats. Its readers share `io.xlsx_worksheet` for physical worksheet
+reads and the run-scoped cache. Explicit XLSX report
 destinations and advanced recipe exports retain their existing writer.
 Long/wide statistical workbooks remain Excel and retain exact numeric readback
 and formatting. Full-audit formatting reuses column rules/styles; individual
@@ -244,6 +246,10 @@ writer uses its initial verified selection to resolve the workbook policy.
 Summed BCA preparation still independently validates the live neutral FullFFT
 provenance and final release. The writer stops before saving if the selection
 fingerprint used for the workbook differs from the initial selection.
+
+The audit workbook and reporting CSV share the accepted-selection reader in
+`exports.released_harmonics`. Consumers get workbook paths and sheet identifiers
+from `exports.analysis_ready_schema`.
 
 The independent frequency-QC context reuses only successful `current` evidence
 derived from the processing ledger. A scope retains at most one full context

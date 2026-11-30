@@ -84,11 +84,10 @@ def canonical_rows_to_csv(rows: list[dict[str, Any]], dataset_id: str) -> tuple[
 
 
 def export_reporting_csv(project_root: Path, scope: dict[str, str]) -> tuple[dict[str, Any], str]:
-    from Main_App.exports.analysis_ready_workbook import (
-        ROI_LONG_SHEET,
-        _load_current_processing_selection_metadata,
-        _load_selection_frames,
-        _selected_harmonics_from_frames,
+    from Main_App.exports.analysis_ready_schema import ROI_LONG_SHEET
+    from Main_App.exports.released_harmonics import (
+        load_selection_frames,
+        selected_harmonics_from_frames,
     )
     from Main_App.processing.artifact_freshness import canonical_artifact_path, require_current_artifact
     from Main_App.processing.roi_coverage import require_project_final_release
@@ -106,11 +105,10 @@ def export_reporting_csv(project_root: Path, scope: dict[str, str]) -> tuple[dic
     artifact = "analysis_ready_full_audit"
     path = canonical_artifact_path(root, artifact)
     freshness = require_current_artifact(root, artifact, path)
-    selection = _load_current_processing_selection_metadata(root)
-    frames, _source = _load_selection_frames(
-        root, selection_metadata=selection, expected_release_fingerprint=receipt.fingerprint
+    frames, _source = load_selection_frames(
+        root, selection_metadata=None, expected_release_fingerprint=receipt.fingerprint
     )
-    harmonics = _selected_harmonics_from_frames(frames)
+    harmonics = selected_harmonics_from_frames(frames)
     if not harmonics or len(harmonics) > 512:
         raise ValueError("Canonical reporting harmonic list is invalid.")
     project = Project.load(root)

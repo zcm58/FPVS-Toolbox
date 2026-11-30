@@ -69,7 +69,7 @@ def test_settings_worker_forces_transactional_harmonic_recalculation(
         "run_processing_harmonic_selection_qc",
         _run,
     )
-    from Main_App.workers import post_processing_pipeline_worker
+    from Main_App.processing import post_processing_pipeline
 
     def _run_downstream(_project, _selection_metadata, **kwargs):
         kwargs["progress_callback"]("Rebuilding Stats-ready outputs.")
@@ -82,7 +82,7 @@ def test_settings_worker_forces_transactional_harmonic_recalculation(
         return {"ok": True, "steps": []}
 
     monkeypatch.setattr(
-        post_processing_pipeline_worker,
+        post_processing_pipeline,
         "run_postprocessing_from_selection",
         _run_downstream,
     )

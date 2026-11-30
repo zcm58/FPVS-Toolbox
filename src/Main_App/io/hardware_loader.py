@@ -16,6 +16,18 @@ def project_acquisition_settings(app: Any, explicit: Mapping | None = None) -> d
     return dict(getattr(getattr(app, "currentProject", None), "preprocessing", {}) or {})
 
 
+def project_hardware_reader(settings: Mapping, path: str | Path):
+    """Select the confirmed adapter, or use the standard ActiveTwo 64 loader."""
+    from Main_App.projects.hardware import require_hardware_ready
+
+    platform = require_hardware_ready(settings, paths=(Path(path),))
+    if platform == "brain_products":
+        return open_brain_products_raw
+    if platform in {"biosemi_active_three", "unicorn"}:
+        return open_profiled_bdf_raw
+    return None
+
+
 def open_brain_products_raw(
     app: Any,
     path: str | Path,

@@ -619,6 +619,29 @@ def test_custom_exporting_run_appends_report_bundle_last() -> None:
     assert view.export_calls == []
 
 
+@pytest.mark.parametrize("project_changed", [False, True])
+def test_late_cancel_keeps_only_current_projects_completed_export(project_changed):
+    view = FakeView(synchronous=False)
+    controller = StatsController(view)
+    controller.run_multigroup_analysis(step_ids=(StepId.REPORT_BUNDLE,))
+    payloads = _multigroup_payloads(object())
+    while view.pending_callbacks[-1][1] is not StepId.REPORT_BUNDLE:
+        pid, step, finish, _ = view.pending_callbacks[-1]
+        finish(pid, step, payloads.get(step, {"status": "ok"}))
+
+    pid, step, finish, _ = view.pending_callbacks[-1]
+    if project_changed:
+        controller.invalidate_context()
+    else:
+        controller.cancel_pipeline(pid)
+    finish(pid, step, {
+        "status": "cancelled", "numeric_exported": True, "export_path": "numeric.xlsx",
+    })
+    assert view.finished[-1]["cancelled"] is True
+    assert view.finished[-1]["exports_ran"] is (not project_changed)
+    assert (StepId.REPORT_BUNDLE in view.handlers) is (not project_changed)
+
+
 def test_context_invalidation_waits_for_old_worker_then_rejects_its_payload() -> None:
     view = FakeView(synchronous=False)
     controller = StatsController(view)

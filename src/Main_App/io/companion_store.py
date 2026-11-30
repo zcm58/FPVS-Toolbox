@@ -14,7 +14,7 @@ from typing import BinaryIO
 from xml.etree.ElementTree import ParseError
 import zipfile
 
-from Main_App.io import xlsx_selected_reader as _xlsx
+from Main_App.io import xlsx_worksheet as _xlsx
 from Main_App.io.companion_schema import (
     CONDITION_COMPANION_VERSION, ConditionDataError, condition_descriptor,
     SPECTRAL_COMPANION_VERSION, SpectralDataError, spectral_descriptor,
@@ -66,15 +66,15 @@ class CompanionStore:
 
         if is_result_manifest(workbook):
             return read_result_manifest(workbook)[f"{self.kind}_companion"]
-        signature = _xlsx._workbook_signature_or_none(workbook)
-        cache = _xlsx._ACTIVE_XLSX_READ_CACHE.get()
+        signature = _xlsx.workbook_signature(workbook)
+        cache = _xlsx.ACTIVE_READ_CACHE.get()
         manifests = None
         if cache is not None and signature is not None:
             manifests = cache.condition_manifests if self.kind == "condition" else cache.spectral_manifests
             if signature in manifests:
                 return deepcopy(manifests[signature])
         try:
-            frame = _xlsx._read_xlsx_sheet_selected_columns_raw(
+            frame = _xlsx.read_worksheet_selected_columns(
                 workbook, sheet_name=self.sheet, required_columns=["Field", "Value"]
             )
         except ValueError as exc:
@@ -95,7 +95,7 @@ class CompanionStore:
                 descriptor = self.validate(decoded)
             except (TypeError, ValueError, KeyError) as exc:
                 raise self.error(f"Invalid {self.kind} declaration in {workbook.name}: {exc}") from exc
-        if manifests is not None and _xlsx._workbook_signature_or_none(workbook) == signature:
+        if manifests is not None and _xlsx.workbook_signature(workbook) == signature:
             manifests[signature] = deepcopy(descriptor)
         return descriptor
 

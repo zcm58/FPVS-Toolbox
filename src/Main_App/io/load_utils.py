@@ -11,7 +11,7 @@ import logging
 import os
 import re
 import warnings
-from contextlib import ExitStack, contextmanager, nullcontext
+from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
 from fractions import Fraction
 from pathlib import Path
@@ -578,6 +578,130 @@ def open_bdf_resource_header(
         raw.close()
 
 
+def _recording_not_started(app: Any, filepath: str, base: str) -> bool:
+    header = inspect_bdf_header(filepath)
+    if not header or not header.recording_not_started:
+        return False
+    message = format_bdf_recording_not_started_message([base])
+    detailed = (
+        f"[LOADER EXCLUDED] {base}: {message} "
+        f"(size={header.file_size} bytes, header_bytes={header.header_bytes}, "
+        f"data_records={header.data_records})"
+    )
+    if not _try_warning_log(app, detailed):
+        app.log(detailed)
+    logger.warning(
+        "bdf_recording_not_started file=%s size=%d header_bytes=%s data_records=%s",
+        filepath, header.file_size, header.header_bytes, header.data_records,
+    )
+    return True
+
+
+def _open_biosemi64_raw(
+    app: Any, filepath: str, ref_pair: Optional[Tuple[str, str]],
+    first_n_channels: Optional[int], stim_channel: Optional[str],
+    electrode_mapping_profile: Optional[str], electrode_montage: Optional[str],
+    *, settings: dict[str, Any], preload: bool | str,
+    temporary_imports: ExitStack | None = None,
+) -> Optional[mne.io.BaseRaw]:
+    """Admit one ActiveTwo recording with the same sensor identities in either mode."""
+    base = os.path.basename(filepath)
+    lazy = preload is False
+    label = "PREFLIGHT LAZY LOADER" if lazy else "LOADER"
+    stim_name = str(stim_channel or "").strip() or _resolve_stim(app)
+    ref_pair = ref_pair or _resolve_ref_pair(app)
+    montage = (
+        _resolve_electrode_montage(app) if electrode_montage is None
+        else _normalize_electrode_montage(electrode_montage)
+    )
+    profile = (
+        _resolve_electrode_mapping_profile(app) if electrode_mapping_profile is None
+        else _normalize_electrode_mapping_profile(electrode_mapping_profile)
+    )
+    memmap_path = preload if isinstance(preload, str) else None
+    preload_detail = ""
+    if not lazy:
+        preload_detail = f" preload_mode='{'ram' if preload is True else 'disk'}' memmap_path='{memmap_path}'"
+    app.log(
+        f"[{label} DEBUG] {base}: stim='{stim_name}' ref_pair={ref_pair} "
+        f"montage='{montage}' mapping_profile='{profile}'{preload_detail}"
+    )
+
+    ext = os.path.splitext(filepath)[1].lower()
+    if ext != ".bdf":
+        _warn_unsupported_format(ext)
+        return None
+    if _recording_not_started(app, filepath, base):
+        return None
+
+    geometry = _read_biosemi64_header_geometry(
+        filepath, stim_name=stim_name, ref_pair=ref_pair, electrode_mapping_profile=profile,
+    )
+    retained = geometry.retained_scalp_names(first_n_channels)
+    include = geometry.included_source_names(first_n_channels)
+    if include is not None:
+        verb = "opening" if lazy else "loading"
+        adverb = " lazily" if lazy else ""
+        app.log(
+            f"[LOADER CHANNEL SUBSET] {base}: {verb} {len(include)} channels{adverb} "
+            f"after validating all 64 scalp identities (first_n={first_n_channels}, "
+            f"refs={ref_pair}, stim='{stim_name}')"
+        )
+
+    from Main_App.io.bids_loader import read_project_bids_raw
+
+    raw = None
+    try:
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            with mne.utils.use_log_level("WARNING"):
+                logger.debug(
+                    "[%s STAGE] file=%s stage=read_raw_bdf_start selected_channels=%s%s",
+                    label, base, len(include) if include else "all",
+                    "" if lazy else f" memmap_path={memmap_path}",
+                )
+                raw = read_project_bids_raw(
+                    app, filepath, settings=settings, preload=preload,
+                    stim_channel=stim_name or "Status", include=include,
+                    **({"temporary_imports": temporary_imports} if temporary_imports is not None else {}),
+                )
+                logger.debug("[%s STAGE] file=%s stage=read_raw_bdf_done channels=%d", label, base, len(raw.ch_names))
+        _emit_reader_warnings(app, filepath, caught)
+        if not lazy:
+            logger.debug("[LOADER STAGE] file=%s stage=load_data_start", base)
+            raw.load_data()
+            logger.debug("[LOADER STAGE] file=%s stage=load_data_done", base)
+            app.log("BDF loaded successfully.")
+        app.log(f"Load OK: {len(raw.ch_names)} channels @ {raw.info['sfreq']:.1f} Hz.")
+        _apply_preflight_channel_and_montage_contract(
+            app, raw, base=base, ref_pair=ref_pair, stim_name=stim_name,
+            acquisition_geometry=geometry, retained_scalp_channels=retained,
+        )
+        from Main_App.io.acquisition_metadata import attach_recording_contract
+        attach_recording_contract(raw, settings)
+        app.log(f"[PREFLIGHT LAZY LOADER READY] {base}" if lazy else f"[LOADER END] {base}")
+        return raw
+    except BaseException:
+        # The BIDS reader owns a failed open. After it returns, this layer owns
+        # the Raw and any completed preload until geometry has also succeeded.
+        if raw is not None:
+            try:
+                if lazy:
+                    raw.close()
+                else:
+                    from Main_App.io.brain_products import close_brain_products_raw
+                    close_brain_products_raw(raw)
+                    if isinstance(preload, str):
+                        Path(preload).unlink(missing_ok=True)
+            except (AttributeError, RuntimeError, OSError, ValueError):
+                logger.warning("Failed to release EEG recording after loading error", exc_info=True)
+        raise
+
+
+def _warn_unsupported_format(ext: str) -> None:
+    user_messages.show_warning("Unsupported File", f"Format '{ext}' not supported. Only '.bdf' is supported.")
+
+
 @contextmanager
 def open_preflight_eeg_file(
     app: Any,
@@ -595,188 +719,57 @@ def open_preflight_eeg_file(
     and never creates a full-recording memmap. Callers must keep all lazy reads
     inside the returned context manager.
     """
-    from Main_App.io.hardware_loader import project_acquisition_settings
+    from Main_App.io.hardware_loader import project_acquisition_settings, project_hardware_reader
 
     settings = project_acquisition_settings(app, acquisition_settings)
-    owner = ExitStack() if settings.get("enable_bids_import_cache", True) is False else nullcontext()
-    with owner as imports:
-        yield from _read_preflight_eeg_file(
-            app, filepath, ref_pair, first_n_channels, stim_channel,
-            electrode_mapping_profile, electrode_montage,
-            settings=settings, temporary_imports=imports,
-        )
-
-
-def _read_preflight_eeg_file(
-    app: Any,
-    filepath: str,
-    ref_pair: Optional[Tuple[str, str]],
-    first_n_channels: Optional[int],
-    stim_channel: Optional[str],
-    electrode_mapping_profile: Optional[str],
-    electrode_montage: Optional[str],
-    *,
-    settings: dict[str, Any],
-    temporary_imports: ExitStack | None,
-) -> Iterator[Optional[mne.io.BaseRaw]]:
-    ext = os.path.splitext(filepath)[1].lower()
     base = os.path.basename(filepath)
+    ext = os.path.splitext(filepath)[1].lower()
     app.log(f"[PREFLIGHT LAZY LOADER START] {base}: ext='{ext}'")
+    reader = project_hardware_reader(settings, filepath)
+    with ExitStack() as imports:
+        temporary_options = {"temporary_imports": imports} if settings.get("enable_bids_import_cache", True) is False else {}
+        if reader is not None:
+            raw = reader(
+                app, filepath, settings=settings,
+                stim_channel=str(stim_channel or settings.get("stim_channel") or "Status"),
+                **temporary_options,
+            )
+            try:
+                yield raw
+            finally:
+                raw.close()
+            return
+        if ext != ".bdf":
+            _warn_unsupported_format(ext)
+            yield None
+            return
 
-    from Main_App.io.hardware_loader import open_brain_products_raw, open_profiled_bdf_raw
-    from Main_App.projects.hardware import require_hardware_ready
-    temporary_options = {"temporary_imports": temporary_imports} if temporary_imports is not None else {}
-    platform = require_hardware_ready(settings, paths=(Path(filepath),))
-    if platform in {"brain_products", "biosemi_active_three", "unicorn"}:
-        reader = open_brain_products_raw if platform == "brain_products" else open_profiled_bdf_raw
-        raw = reader(
-            app, filepath, settings=settings,
-            stim_channel=str(stim_channel or settings.get("stim_channel") or "Status"),
-            **temporary_options,
-        )
+        from Main_App.io.bdf_preload import BoundedBdfStatusReadError
+        try:
+            raw = _open_biosemi64_raw(
+                app, filepath, ref_pair, first_n_channels, stim_channel,
+                electrode_mapping_profile, electrode_montage, settings=settings,
+                preload=False, **temporary_options,
+            )
+        except BoundedBdfStatusReadError:
+            raise
+        except Exception as exc:
+            app.log(f"!!! Load Error {base}: {exc}")
+            try:
+                user_messages.show_error("Loading Error", f"Could not load: {base}\nError: {exc}")
+            except (RuntimeError, TypeError):
+                pass
+            raw = None
+
         try:
             yield raw
         finally:
-            raw.close()
-        return
-    if ext != ".bdf":
-        user_messages.show_warning(
-            "Unsupported File",
-            f"Format '{ext}' not supported. Only '.bdf' is supported.",
-        )
-        yield None
-        return
-
-    from Main_App.io.bdf_preload import BoundedBdfStatusReadError
-
-    raw: Optional[mne.io.BaseRaw] = None
-    try:
-        stim_name = str(stim_channel or "").strip() or _resolve_stim(app)
-        resolved_ref_pair = ref_pair or _resolve_ref_pair(app)
-        resolved_montage = (
-            _normalize_electrode_montage(electrode_montage)
-            if electrode_montage is not None
-            else _resolve_electrode_montage(app)
-        )
-        resolved_mapping_profile = (
-            _normalize_electrode_mapping_profile(electrode_mapping_profile)
-            if electrode_mapping_profile is not None
-            else _resolve_electrode_mapping_profile(app)
-        )
-        app.log(
-            f"[PREFLIGHT LAZY LOADER DEBUG] {base}: stim='{stim_name}' "
-            f"ref_pair={resolved_ref_pair} montage='{resolved_montage}' "
-            f"mapping_profile='{resolved_mapping_profile}'"
-        )
-
-        preflight = inspect_bdf_header(filepath)
-        if preflight and preflight.recording_not_started:
-            message = format_bdf_recording_not_started_message([base])
-            detailed = (
-                f"[LOADER EXCLUDED] {base}: {message} "
-                f"(size={preflight.file_size} bytes, "
-                f"header_bytes={preflight.header_bytes}, "
-                f"data_records={preflight.data_records})"
-            )
-            if not _try_warning_log(app, detailed):
-                app.log(detailed)
-            logger.warning(
-                "bdf_recording_not_started file=%s size=%d header_bytes=%s data_records=%s",
-                filepath,
-                preflight.file_size,
-                preflight.header_bytes,
-                preflight.data_records,
-            )
-        else:
-            acquisition_geometry = _read_biosemi64_header_geometry(
-                filepath,
-                stim_name=stim_name,
-                ref_pair=resolved_ref_pair,
-                electrode_mapping_profile=resolved_mapping_profile,
-            )
-            retained_scalp_channels = acquisition_geometry.retained_scalp_names(
-                first_n_channels
-            )
-            include_channels = acquisition_geometry.included_source_names(first_n_channels)
-            if include_channels is not None:
-                app.log(
-                    f"[LOADER CHANNEL SUBSET] {base}: opening "
-                    f"{len(include_channels)} channels lazily after validating all 64 scalp "
-                    f"identities (first_n={first_n_channels}, refs={resolved_ref_pair}, "
-                    f"stim='{stim_name}')"
-                )
-
-            with warnings.catch_warnings(record=True) as caught_read_warnings:
-                warnings.simplefilter("always")
-                with mne.utils.use_log_level("WARNING"):
-                    logger.debug(
-                        "[PREFLIGHT LAZY LOADER STAGE] file=%s stage=read_raw_bdf_start "
-                        "selected_channels=%s",
-                        base,
-                        len(include_channels) if include_channels else "all",
-                    )
-                    from Main_App.io.bids_loader import read_project_bids_raw
-
-                    raw = read_project_bids_raw(
-                        app, filepath, settings=settings,
-                        preload=False,
-                        stim_channel=stim_name if stim_name else "Status",
-                        include=include_channels,
-                        **temporary_options,
-                    )
-                    logger.debug(
-                        "[PREFLIGHT LAZY LOADER STAGE] file=%s stage=read_raw_bdf_done "
-                        "channels=%d",
-                        base,
-                        len(raw.ch_names),
-                    )
-            _emit_reader_warnings(app, filepath, caught_read_warnings)
-
-            if raw is None:
-                raise ValueError("MNE load returned None.")
-
-            app.log(
-                f"Load OK: {len(raw.ch_names)} channels @ {raw.info['sfreq']:.1f} Hz."
-            )
-            _apply_preflight_channel_and_montage_contract(
-                app,
-                raw,
-                base=base,
-                ref_pair=resolved_ref_pair,
-                stim_name=stim_name,
-                acquisition_geometry=acquisition_geometry,
-                retained_scalp_channels=retained_scalp_channels,
-            )
-            from Main_App.io.acquisition_metadata import attach_recording_contract
-            attach_recording_contract(raw, settings)
-            app.log(f"[PREFLIGHT LAZY LOADER READY] {base}")
-    except BoundedBdfStatusReadError:
-        raise
-    except Exception as e:
-        app.log(f"!!! Load Error {base}: {e}")
-        if raw is not None:
-            try:
-                raw.close()
-            except (AttributeError, RuntimeError, OSError, ValueError):
-                pass
-            raw = None
-        try:
-            user_messages.show_error("Loading Error", f"Could not load: {base}\nError: {e}")
-        except (RuntimeError, TypeError):
-            pass
-
-    if raw is None:
-        yield None
-        return
-
-    try:
-        yield raw
-    finally:
-        try:
-            raw.close()
-        except (AttributeError, RuntimeError, OSError, ValueError) as close_error:
-            app.log(f"Warning: Could not close lazy BDF {base}: {close_error}")
-        app.log(f"[PREFLIGHT LAZY LOADER CLOSED] {base}")
+            if raw is not None:
+                try:
+                    raw.close()
+                except (AttributeError, RuntimeError, OSError, ValueError) as close_error:
+                    app.log(f"Warning: Could not close lazy BDF {base}: {close_error}")
+                app.log(f"[PREFLIGHT LAZY LOADER CLOSED] {base}")
 
 
 def load_eeg_file(
@@ -807,158 +800,38 @@ def load_eeg_file(
     ext = os.path.splitext(filepath)[1].lower()
     base = os.path.basename(filepath)
     app.log(f"[LOADER START] {base}: ext='{ext}'")
-    raw: Optional[mne.io.BaseRaw] = None
     try:
-        from Main_App.io.hardware_loader import open_brain_products_raw, open_profiled_bdf_raw, project_acquisition_settings
+        from Main_App.io.hardware_loader import project_acquisition_settings, project_hardware_reader
+
         settings = project_acquisition_settings(app, acquisition_settings)
-        from Main_App.projects.hardware import require_hardware_ready
-        platform = require_hardware_ready(settings, paths=(Path(filepath),))
+        reader = project_hardware_reader(settings, filepath)
         if preload_in_memory:
-            memmap_path = None
+            preload = True
         elif preload_path is None:
             memmap_dir = _memmap_dir_for_pid()
             import uuid
-            memmap_path = str(memmap_dir / (uuid.uuid4().hex + "_raw.dat"))
+            preload = str(memmap_dir / (uuid.uuid4().hex + "_raw.dat"))
         else:
             destination = Path(preload_path)
             if not destination.is_absolute():
                 raise ValueError("Run-owned EEG preload paths must be absolute.")
             # The shared BIDS reader exclusively reserves this destination
             # before preloading and owns cleanup if loading fails.
-            memmap_path = str(destination)
+            preload = str(destination)
 
-        if platform in {"brain_products", "biosemi_active_three", "unicorn"}:
-            reader = open_brain_products_raw if platform == "brain_products" else open_profiled_bdf_raw
+        if reader is not None:
             return reader(
-                app, filepath, settings=settings,
-                preload=True if preload_in_memory else memmap_path,
+                app, filepath, settings=settings, preload=preload,
                 stim_channel=str(stim_channel or settings.get("stim_channel") or "Status"),
             )
-        stim_name = str(stim_channel or "").strip() or _resolve_stim(app)
-        if not ref_pair:
-            ref_pair = _resolve_ref_pair(app)
-        resolved_montage = (
-            _normalize_electrode_montage(electrode_montage)
-            if electrode_montage is not None
-            else _resolve_electrode_montage(app)
+        return _open_biosemi64_raw(
+            app, filepath, ref_pair, first_n_channels, stim_channel,
+            electrode_mapping_profile, electrode_montage, settings=settings,
+            preload=preload,
         )
-        resolved_mapping_profile = (
-            _normalize_electrode_mapping_profile(electrode_mapping_profile)
-            if electrode_mapping_profile is not None
-            else _resolve_electrode_mapping_profile(app)
-        )
-
-        app.log(
-            f"[LOADER DEBUG] {base}: stim='{stim_name}' "
-            f"ref_pair={ref_pair} montage='{resolved_montage}' "
-            f"mapping_profile='{resolved_mapping_profile}' "
-            f"preload_mode='{'ram' if preload_in_memory else 'disk'}' "
-            f"memmap_path='{memmap_path}'"
-        )
-
-        if ext == ".bdf":
-            preflight = inspect_bdf_header(filepath)
-            if preflight and preflight.recording_not_started:
-                message = format_bdf_recording_not_started_message([base])
-                detailed = (
-                    f"[LOADER EXCLUDED] {base}: {message} "
-                    f"(size={preflight.file_size} bytes, "
-                    f"header_bytes={preflight.header_bytes}, "
-                    f"data_records={preflight.data_records})"
-                )
-                if not _try_warning_log(app, detailed):
-                    app.log(detailed)
-                logger.warning(
-                    "bdf_recording_not_started file=%s size=%d header_bytes=%s data_records=%s",
-                    filepath,
-                    preflight.file_size,
-                    preflight.header_bytes,
-                    preflight.data_records,
-                )
-                return None
-
-            acquisition_geometry = _read_biosemi64_header_geometry(
-                filepath,
-                stim_name=stim_name,
-                ref_pair=ref_pair,
-                electrode_mapping_profile=resolved_mapping_profile,
-            )
-            retained_scalp_channels = acquisition_geometry.retained_scalp_names(
-                first_n_channels
-            )
-            include_channels = acquisition_geometry.included_source_names(first_n_channels)
-            if include_channels is not None:
-                app.log(
-                    f"[LOADER CHANNEL SUBSET] {base}: loading "
-                    f"{len(include_channels)} channels after validating all 64 scalp "
-                    f"identities (first_n={first_n_channels}, refs={ref_pair}, "
-                    f"stim='{stim_name}')"
-                )
-            with warnings.catch_warnings(record=True) as caught_read_warnings:
-                warnings.simplefilter("always")
-                with mne.utils.use_log_level("WARNING"):
-                    logger.debug(
-                        "[LOADER STAGE] file=%s stage=read_raw_bdf_start selected_channels=%s memmap_path=%s",
-                        base,
-                        len(include_channels) if include_channels else "all",
-                        memmap_path,
-                    )
-                    from Main_App.io.bids_loader import read_project_bids_raw
-
-                    raw = read_project_bids_raw(
-                        app, filepath, settings=settings,
-                        preload=True if preload_in_memory else memmap_path,
-                        stim_channel=stim_name if stim_name else "Status",
-                        include=include_channels,
-                    )
-                    logger.debug(
-                        "[LOADER STAGE] file=%s stage=read_raw_bdf_done channels=%d",
-                        base,
-                        len(raw.ch_names),
-                    )
-            _emit_reader_warnings(app, filepath, caught_read_warnings)
-            logger.debug("[LOADER STAGE] file=%s stage=load_data_start", base)
-            raw.load_data()
-            logger.debug("[LOADER STAGE] file=%s stage=load_data_done", base)
-            app.log("BDF loaded successfully.")
-
-        else:
-            user_messages.show_warning(
-                "Unsupported File",
-                f"Format '{ext}' not supported. Only '.bdf' is supported.",
-            )
-            return None
-
-        if raw is None:
-            raise ValueError("MNE load returned None.")
-
-        app.log(f"Load OK: {len(raw.ch_names)} channels @ {raw.info['sfreq']:.1f} Hz.")
-
-        _apply_preflight_channel_and_montage_contract(
-            app,
-            raw,
-            base=base,
-            ref_pair=ref_pair,
-            stim_name=stim_name,
-            acquisition_geometry=acquisition_geometry,
-            retained_scalp_channels=retained_scalp_channels,
-        )
-        from Main_App.io.acquisition_metadata import attach_recording_contract
-        attach_recording_contract(raw, settings)
-
-        app.log(f"[LOADER END] {base}")
-        return raw
 
     except Exception as e:
         app.log(f"!!! Load Error {base}: {e}")
-        if raw is not None:
-            try:
-                from Main_App.io.brain_products import close_brain_products_raw
-                close_brain_products_raw(raw)
-                if memmap_path is not None:
-                    Path(memmap_path).unlink(missing_ok=True)
-            except (AttributeError, RuntimeError, OSError, ValueError):
-                logger.warning("Failed to release EEG preload after loading error", exc_info=True)
         if raise_on_error:
             raise
         try:

@@ -2034,6 +2034,38 @@ def test_report_worker_falls_back_to_numeric_export_on_assembly_failure(
     assert "RuntimeError" in str(captured["report_error"])
 
 
+@pytest.mark.parametrize("failure_stage", ["assembly", "full_export"])
+def test_report_cancel_during_fallback_preserves_written_file(monkeypatch, tmp_path, failure_stage):
+    from threading import Event
+    from Tools.Stats.reporting import inference_report
+
+    cancelled = Event()
+    actual = tmp_path / "numeric.xlsx"
+
+    def fail(*args, **kwargs):
+        raise OSError("full report unavailable")
+
+    def write_numeric(*args, **kwargs):
+        pd.DataFrame({"value": [1.25]}).to_excel(actual, index=False)
+        cancelled.set()
+        return actual
+
+    assembler = fail if failure_stage == "assembly" else lambda **kwargs: _FakeReportBundle()
+    monkeypatch.setattr(inference_report, "build_native_inference_report", assembler)
+    monkeypatch.setattr(inference_report, "write_native_inference_workbook", fail)
+    monkeypatch.setattr(inference_report, "write_native_numeric_workbook", write_numeric)
+    result = workers.run_report_bundle_step(
+        prepared_payload=_payload(), export_path=tmp_path / "requested.xlsx",
+        cancel_check=cancelled.is_set,
+    )
+    assert result["status"] == "cancelled"
+    assert result["exported"] is False
+    assert result["numeric_exported"] is True
+    assert result["export_path"] == str(actual)
+    assert result["frames"] == result["export_frames"] == {}
+    assert pd.read_excel(result["export_path"]).value.tolist() == [1.25]
+
+
 def test_report_worker_reports_fallback_failure_and_import_error(
     monkeypatch,
     tmp_path,

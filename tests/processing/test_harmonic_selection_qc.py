@@ -940,7 +940,7 @@ def test_processing_record_persists_and_loads_every_profile(
 def test_processing_report_matches_persisted_metadata_for_strict_full_audit_export(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, profile_id: str,
 ) -> None:
-    from Main_App.exports import analysis_ready_workbook
+    from Main_App.exports import released_harmonics
     from Tools.Stats.analysis.dv_policy_group_significant import clear_group_significant_selection_cache
 
     project_root = tmp_path / profile_id
@@ -1002,8 +1002,8 @@ def test_processing_report_matches_persisted_metadata_for_strict_full_audit_expo
                 assert accepted["selection_z_by_harmonic"]["8.4"] is None
             raw = adaptive_metadata[-1]
             normalized = harmonic_selection_qc._json_safe(raw)
-            raw_frames = analysis_ready_workbook.build_harmonic_selection_frames(raw)
-            normalized_frames = analysis_ready_workbook.build_harmonic_selection_frames(normalized)
+            raw_frames = released_harmonics.build_harmonic_selection_frames(raw)
+            normalized_frames = released_harmonics.build_harmonic_selection_frames(normalized)
             assert raw_frames.keys() == normalized_frames.keys()
             for sheet in raw_frames:
                 pd.testing.assert_frame_equal(raw_frames[sheet], normalized_frames[sheet])
@@ -1012,13 +1012,13 @@ def test_processing_report_matches_persisted_metadata_for_strict_full_audit_expo
             )
         # Exercise the actual caller/persisted comparison, without replacing
         # either the public loader or the strict export guard.
-        frames, source = analysis_ready_workbook._load_selection_frames(
+        frames, source = released_harmonics.load_selection_frames(
             project_root, selection_metadata=report.selection_metadata,
             expected_release_fingerprint="test-final-release",
         )
         assert frames and source == "processing-time metadata"
-        assert analysis_ready_workbook._semantic_metadata_json(report.selection_metadata) == (
-            analysis_ready_workbook._semantic_metadata_json(accepted)
+        assert released_harmonics._semantic_metadata_json(report.selection_metadata) == (
+            released_harmonics._semantic_metadata_json(accepted)
         )
         assert report.selection_metadata == accepted
         for change in ("harmonics", "source", "release"):
@@ -1030,7 +1030,7 @@ def test_processing_report_matches_persisted_metadata_for_strict_full_audit_expo
             else:
                 tampered["final_release_receipt_fingerprint"] = "stale-release"
             with pytest.raises(RuntimeError, match="differs from the current persisted"):
-                analysis_ready_workbook._load_selection_frames(
+                released_harmonics.load_selection_frames(
                     project_root, selection_metadata=tampered,
                     expected_release_fingerprint="test-final-release",
                 )

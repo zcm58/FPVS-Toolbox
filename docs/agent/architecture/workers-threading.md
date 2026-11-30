@@ -301,7 +301,9 @@ Common long-running work:
   policy without changing it. Cache identities distinguish native library and
   thread-count changes between calls.
 - After a successful Main App processing run, `PostProcessingPipelineWorker`
-  orchestrates downstream analysis prep in a background `QThread`. The full
+  runs `processing.post_processing_pipeline.PostProcessingPipeline` in a background
+  `QThread`. The operation takes ordinary progress callbacks, closes its read
+  caches, and returns its result. The Qt adapter emits that result once. The full
   order is frequency-domain QC acceptance, neutral FullFFT provenance,
   harmonic selection, the standard Stats-ready Summed BCA export, the additive
   full-audit analysis-ready export. This worker is orchestration only. Harmonic
@@ -381,7 +383,7 @@ Common long-running work:
   progress, structured phase progress, and thread-finished signals must pass
   through the main-thread `_SettingsWorkerUiBridge` before updating GUI state,
   opening review or result dialogs, or releasing controls. The harmonic worker
-  emits selection milestones and forwards the nested post-processing worker's
+  emits selection milestones and forwards the synchronous post-processing operation's
   `(phase_id, completed_units, total_units, user_message)` events; numeric
   progress must not be inferred from its free-form status messages. After
   selection is accepted, the worker resumes publication with the exact

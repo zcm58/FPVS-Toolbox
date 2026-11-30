@@ -86,11 +86,21 @@ from Tools.Stats.data.group_harmonic_cache import (
 )
 
 
+from Tools.Stats.workers.report_worker import run_report_bundle_step
+from Tools.Stats.workers.step_callbacks import (
+    CancelCheck,
+    ProgressCallback,
+    copy_frames as _copy_frames,
+    emit_progress as _emit_progress,
+    is_cancelled as _is_cancelled,
+    require_payload as _require_payload,
+    worker_progress_adapter as _worker_progress_adapter,
+)
+
+
 PREPARED_WORKER_SCHEMA_VERSION = 2
 MAX_SENSITIVITY_RESAMPLES = 100_000
 MAX_ROBUST_CELLS = 512
-ProgressCallback = Callable[[int, int], None]
-CancelCheck = Callable[[], bool]
 STRICT_OMNIBUS_FAMILY_ID = "omnibus_effects_strict"
 SINGLE_FOLLOWUP_FAMILY_ID = "planned_contrasts"
 GROUP_CELL_FAMILY_ID = "group_core_cells"
@@ -467,23 +477,6 @@ class SensitivityConfig:
         )
 
 
-def _require_payload(
-    prepared_payload: PreparedAnalysisPayload,
-) -> PreparedAnalysisPayload:
-    if not isinstance(prepared_payload, PreparedAnalysisPayload):
-        raise TypeError(
-            "prepared_payload must be a PreparedAnalysisPayload produced by "
-            "run_prepare_analysis."
-        )
-    return prepared_payload
-
-
-def _copy_frames(
-    frames: Mapping[str, pd.DataFrame],
-) -> dict[str, pd.DataFrame]:
-    return {str(name): frame.copy(deep=True) for name, frame in frames.items()}
-
-
 def _step_status_frame(
     *,
     payload: PreparedAnalysisPayload,
@@ -577,24 +570,6 @@ def _mode_blocked_response(
     )
 
 
-def _is_cancelled(
-    cancel_check: CancelCheck | None = None,
-    cancel_token: object | None = None,
-) -> bool:
-    if cancel_check is not None and bool(cancel_check()):
-        return True
-    if cancel_token is None:
-        return False
-    if callable(cancel_token):
-        return bool(cancel_token())
-    for attribute in ("is_cancelled", "is_set", "cancelled"):
-        if not hasattr(cancel_token, attribute):
-            continue
-        value = getattr(cancel_token, attribute)
-        return bool(value() if callable(value) else value)
-    return False
-
-
 class _PreparationCancelled(RuntimeError):
     """Internal cooperative-cancellation sentinel for preparation."""
 
@@ -629,15 +604,6 @@ def _preparation_cancelled_response(stage: str) -> dict[str, object]:
     }
 
 
-def _emit_progress(
-    callback: ProgressCallback | None,
-    completed: int,
-    total: int,
-) -> None:
-    if callback is not None:
-        callback(int(completed), int(total))
-
-
 def _merged_frames(
     payload: PreparedAnalysisPayload,
     result_frames: Mapping[str, pd.DataFrame],
@@ -645,20 +611,6 @@ def _merged_frames(
     frames = payload.to_frames()
     frames.update(_copy_frames(result_frames))
     return frames
-
-
-def _worker_progress_adapter(
-    progress_emit: Callable[[int], None] | None,
-) -> ProgressCallback | None:
-    if progress_emit is None:
-        return None
-
-    def adapted(completed: int, total: int) -> None:
-        denominator = max(1, int(total))
-        percent = int(round(100 * int(completed) / denominator))
-        progress_emit(max(0, min(100, percent)))
-
-    return adapted
 
 
 def _resolve_step_invocation(
@@ -2464,291 +2416,6 @@ def run_baseline_step(
 
 # Backward-compatible callable retained for tests and external integrations.
 run_single_baseline_step = run_baseline_step
-
-
-def run_report_bundle_step(
-    progress_or_config: object | None = None,
-    message_emit: Callable[[str], None] | None = None,
-    *,
-    config: Mapping[str, object] | None = None,
-    prepared_payload: PreparedAnalysisPayload | None = None,
-    cancel_token: object | None = None,
-    cancel_check: CancelCheck | None = None,
-    progress_callback: ProgressCallback | None = None,
-    export_path: str | Path | None = None,
-    prior_results: Mapping[object, object] | None = None,
-    step_results: Mapping[object, object] | None = None,
-    **_ignored: object,
-) -> dict[str, object]:
-    """Build the reporting bundle, using a lazy import to avoid Qt coupling."""
-
-    if isinstance(progress_or_config, Mapping) and config is None:
-        config = progress_or_config
-        if message_emit is not None and cancel_token is None:
-            cancel_token = message_emit
-            message_emit = None
-    elif callable(progress_or_config) and progress_callback is None:
-        progress_callback = _worker_progress_adapter(progress_or_config)
-    message_callback = (
-        message_emit if callable(message_emit) else lambda _text: None
-    )
-    resolved_config = dict(config or {})
-    if export_path is not None:
-        resolved_config["export_path"] = export_path
-    if prepared_payload is not None:
-        payload = _require_payload(prepared_payload)
-        resolved_config.setdefault("prepared_payload", payload)
-        resolved_config.setdefault("mode", payload.mode.value)
-        resolved_config.setdefault("alpha", payload.run_spec.alpha)
-    if prior_results is not None and step_results is not None:
-        raise ValueError("Supply prior_results or step_results, not both.")
-    results = prior_results if prior_results is not None else step_results
-    effective_results = (
-        results
-        or resolved_config.get("prior_results")
-        or resolved_config.get("step_payloads")
-        or {}
-    )
-    if not isinstance(effective_results, Mapping):
-        raise TypeError("prior_results/step_results must be a mapping.")
-    identity_payload = prepared_payload
-    configured_payload = resolved_config.get("prepared_payload")
-    if identity_payload is None and isinstance(
-        configured_payload,
-        PreparedAnalysisPayload,
-    ):
-        identity_payload = configured_payload
-    requested_export_path = resolved_config.get("export_path")
-    identity = (
-        None
-        if identity_payload is None
-        else identity_payload.preparation_id
-    )
-    if _is_cancelled(cancel_check, cancel_token):
-        return {
-            "status": "cancelled",
-            "status_code": "cancelled_before_report_bundle",
-            "message": "Report assembly was cancelled before it started.",
-            "config": resolved_config,
-            "prior_results": dict(effective_results),
-            "export_frames": {},
-            "frames": {},
-            "prepared_payload": identity_payload,
-            "preparation_id": identity,
-            "exported": False,
-            "numeric_exported": False,
-            "export_path": "",
-        }
-    total_progress = 2 if requested_export_path else 1
-    _emit_progress(progress_callback, 0, total_progress)
-    message_callback("Assembling the native inference report bundle.")
-    try:
-        from Tools.Stats.reporting.inference_report import (
-            build_native_inference_report,
-        )
-
-        bundle = build_native_inference_report(
-            mode=str(resolved_config.get("mode", "multi")),
-            prepared_payload=resolved_config.get("prepared_payload"),
-            prior_results=effective_results,
-            alpha=float(resolved_config.get("alpha", 0.05)),
-            export_path=requested_export_path,
-        )
-        to_frames = getattr(bundle, "to_frames", None)
-        if not callable(to_frames):
-            raise TypeError(
-                "build_native_inference_report did not return an exportable "
-                "report bundle."
-            )
-        bundle_frames = to_frames(
-            export_path=requested_export_path
-        )
-    except Exception as report_exc:
-        report_error = f"{type(report_exc).__name__}: {report_exc}"
-        fallback_path = ""
-        numeric_exported = False
-        fallback_error = ""
-        if requested_export_path and not _is_cancelled(
-            cancel_check,
-            cancel_token,
-        ):
-            message_callback(
-                "Report assembly failed; attempting numeric-only workbook export."
-            )
-            try:
-                from Tools.Stats.reporting.inference_report import (
-                    write_native_numeric_workbook,
-                )
-
-                actual_fallback_path = write_native_numeric_workbook(
-                    identity_payload,
-                    effective_results,
-                    requested_export_path,
-                    report_error=report_error,
-                )
-                fallback_path = str(actual_fallback_path)
-                numeric_exported = True
-            except Exception as fallback_exc:
-                fallback_error = (
-                    f"{type(fallback_exc).__name__}: {fallback_exc}"
-                )
-        if _is_cancelled(cancel_check, cancel_token):
-            return {
-                "status": "cancelled",
-                "status_code": "cancelled_during_report_bundle",
-                "message": "Report assembly was cancelled.",
-                "config": resolved_config,
-                "prior_results": dict(effective_results),
-                "export_frames": {},
-                "frames": {},
-                "prepared_payload": identity_payload,
-                "preparation_id": identity,
-                "exported": False,
-                "numeric_exported": False,
-                "export_path": "",
-            }
-        message = f"Native report assembly failed: {report_error}"
-        if numeric_exported:
-            message += (
-                "; a numeric-only workbook was exported successfully."
-            )
-        elif requested_export_path:
-            message += (
-                "; numeric-only workbook export also failed"
-                + (f": {fallback_error}" if fallback_error else ".")
-            )
-        return {
-            "status": "failed",
-            "status_code": "reporting_failed",
-            "message": message,
-            "report_error": report_error,
-            "fallback_error": fallback_error,
-            "config": resolved_config,
-            "prior_results": dict(effective_results),
-            "export_frames": {},
-            "frames": {},
-            "prepared_payload": identity_payload,
-            "preparation_id": identity,
-            "exported": False,
-            "numeric_exported": numeric_exported,
-            "export_path": fallback_path,
-        }
-
-    if _is_cancelled(cancel_check, cancel_token):
-        return {
-            "status": "cancelled",
-            "status_code": "cancelled_after_report_assembly",
-            "message": "Report export was cancelled after report assembly.",
-            "config": resolved_config,
-            "prior_results": dict(effective_results),
-            "export_frames": {},
-            "frames": {},
-            "prepared_payload": identity_payload,
-            "preparation_id": identity,
-            "exported": False,
-            "numeric_exported": False,
-            "export_path": "",
-        }
-
-    actual_export_path = ""
-    exported = False
-    if requested_export_path:
-        message_callback("Writing the native inference workbook.")
-        try:
-            from Tools.Stats.reporting.inference_report import (
-                write_native_inference_workbook,
-            )
-
-            actual_export_path = str(
-                write_native_inference_workbook(
-                    bundle,
-                    requested_export_path,
-                )
-            )
-            exported = True
-        except Exception as export_exc:
-            export_error = f"{type(export_exc).__name__}: {export_exc}"
-            fallback_path = ""
-            numeric_exported = False
-            fallback_error = ""
-            if not _is_cancelled(cancel_check, cancel_token):
-                message_callback(
-                    "Full report workbook export failed; attempting "
-                    "numeric-only workbook export."
-                )
-                try:
-                    from Tools.Stats.reporting.inference_report import (
-                        write_native_numeric_workbook,
-                    )
-
-                    actual_fallback_path = write_native_numeric_workbook(
-                        identity_payload,
-                        effective_results,
-                        requested_export_path,
-                        report_error=export_error,
-                    )
-                    fallback_path = str(actual_fallback_path)
-                    numeric_exported = True
-                except Exception as fallback_exc:
-                    fallback_error = (
-                        f"{type(fallback_exc).__name__}: {fallback_exc}"
-                    )
-            message = (
-                "Native report assembly succeeded, but workbook export "
-                f"failed: {export_error}"
-            )
-            if numeric_exported:
-                message += (
-                    "; a numeric-only workbook was exported successfully."
-                )
-            elif fallback_error:
-                message += (
-                    "; numeric-only workbook export also failed: "
-                    f"{fallback_error}"
-                )
-            return {
-                "status": "failed",
-                "status_code": "reporting_failed",
-                "message": message,
-                "report_error": export_error,
-                "fallback_error": fallback_error,
-                "config": resolved_config,
-                "prior_results": dict(effective_results),
-                "primary_object": bundle,
-                "result": bundle,
-                "report_bundle": bundle,
-                "export_frames": _copy_frames(bundle_frames),
-                "frames": _copy_frames(bundle_frames),
-                "prepared_payload": identity_payload,
-                "preparation_id": identity,
-                "exported": False,
-                "numeric_exported": numeric_exported,
-                "export_path": fallback_path,
-            }
-    _emit_progress(progress_callback, total_progress, total_progress)
-    return {
-        "status": "ok",
-        "status_code": "report_bundle_ok",
-        "message": (
-            "Report bundle assembled and workbook exported."
-            if exported
-            else "Report bundle assembled."
-        ),
-        "config": resolved_config,
-        "prior_results": dict(effective_results),
-        "primary_object": bundle,
-        "result": bundle,
-        "report_bundle": bundle,
-        "report_text": str(getattr(bundle, "at_a_glance", "")),
-        "detailed_methods": str(getattr(bundle, "detailed_methods", "")),
-        "export_frames": _copy_frames(bundle_frames),
-        "frames": _copy_frames(bundle_frames),
-        "prepared_payload": identity_payload,
-        "preparation_id": identity,
-        "exported": exported,
-        "numeric_exported": exported,
-        "export_path": actual_export_path,
-    }
 
 
 run_multigroup_model = run_multigroup_model_step

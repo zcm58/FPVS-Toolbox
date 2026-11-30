@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
 from fractions import Fraction
 import hashlib
 import json
@@ -16,6 +15,8 @@ from Main_App.processing.analysis_spans import (
     AnalysisSpanPlanError,
     read_source_analysis_span_plan,
 )
+from Main_App.processing.ledger_store import load_ledger, save_ledger, utc_timestamp
+from Main_App.processing.processing_fingerprint import PROCESSING_FINGERPRINT_VERSION
 from Main_App.processing.marker_integrity import (
     MARKER_DECISION_EXCLUDE,
     MARKER_DECISION_RETAIN_FULL,
@@ -99,10 +100,6 @@ _PLANNED_MARKER_DISPOSITIONS = frozenset(
 )
 
 
-def _now_iso() -> str:
-    return datetime.now(UTC).replace(microsecond=0).isoformat().replace("+00:00", "Z")
-
-
 def _canonical_json(data: Any) -> str:
     return json.dumps(data, sort_keys=True, separators=(",", ":"), default=str)
 
@@ -131,24 +128,6 @@ def _recording_identity_payload(info: Any) -> dict[str, Any]:
     if info.days_from_baseline is not None:
         payload["days_from_baseline"] = float(info.days_from_baseline)
     return payload
-
-
-def _load_ledger(project_root: Path) -> dict[str, Any]:
-    from Main_App.processing.processing_ledger import load_ledger
-
-    return load_ledger(project_root)
-
-
-def _save_ledger(project_root: Path, ledger: Mapping[str, Any]) -> None:
-    from Main_App.processing.processing_ledger import save_ledger
-
-    save_ledger(project_root, ledger)
-
-
-def _current_processing_fingerprint_version() -> str:
-    from Main_App.processing.processing_ledger import PROCESSING_FINGERPRINT_VERSION
-
-    return PROCESSING_FINGERPRINT_VERSION
 
 
 class ExpectedRecordingConditionPlanError(ValueError):
@@ -1035,10 +1014,7 @@ class ExpectedRecordingConditionPlan:
             self.processing_fingerprint_version,
             field_name="processing_fingerprint_version",
         )
-        if (
-            self.processing_fingerprint_version
-            != _current_processing_fingerprint_version()
-        ):
+        if self.processing_fingerprint_version != PROCESSING_FINGERPRINT_VERSION:
             raise ExpectedRecordingConditionPlanError(
                 "Expected plan processing fingerprint version is stale."
             )
@@ -1820,8 +1796,6 @@ def build_expected_recording_condition_plan(
     ``legacy_unknown``, even when an older ledger called them complete or partial.
     """
 
-    from Main_App.processing.processing_ledger import PROCESSING_FINGERPRINT_VERSION
-
     try:
         protocol = normalize_frequency_protocol(frequency_protocol)
     except FrequencyProtocolError as exc:
@@ -1855,7 +1829,7 @@ def build_expected_recording_condition_plan(
     plan_created_at = (
         _required_plan_text(created_at, field_name="created_at")
         if created_at is not None
-        else _now_iso()
+        else utc_timestamp()
     )
     exclusions = _normalized_planning_exclusions(planning_settings)
     run_paths = {Path(path).resolve(strict=False) for path in processing_plan.run_files}
@@ -2069,9 +2043,9 @@ def save_expected_recording_condition_plan(
         raise ExpectedRecordingConditionPlanError(
             "expected_plan must be an ExpectedRecordingConditionPlan."
         )
-    ledger = _load_ledger(Path(project_root))
+    ledger = load_ledger(Path(project_root))
     ledger[EXPECTED_RECORDING_CONDITION_PLAN_LEDGER_KEY] = expected_plan.to_payload()
-    _save_ledger(Path(project_root), ledger)
+    save_ledger(Path(project_root), ledger)
 
 
 def load_expected_recording_condition_plan(
@@ -2085,7 +2059,7 @@ def load_expected_recording_condition_plan(
     current-run receipt.
     """
 
-    ledger = _load_ledger(Path(project_root))
+    ledger = load_ledger(Path(project_root))
     payload = ledger.get(EXPECTED_RECORDING_CONDITION_PLAN_LEDGER_KEY)
     if payload is None:
         return None

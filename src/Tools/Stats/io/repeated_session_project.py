@@ -10,7 +10,7 @@ from typing import Iterable, Mapping, Sequence
 
 import pandas as pd
 
-from Main_App.exports.analysis_ready_workbook import (
+from Main_App.exports.analysis_ready_schema import (
     ROI_LONG_SHEET,
     default_analysis_ready_workbook_path,
 )

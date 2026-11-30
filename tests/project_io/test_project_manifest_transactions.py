@@ -200,6 +200,33 @@ def test_project_save_failure_preserves_manifest_and_releases_transaction(tmp_pa
     assert json.loads(path.read_bytes())["name"] == "Pending local edit"
 
 
+def test_failed_save_leaves_first_group_lock_and_protocol_uncommitted(tmp_path, monkeypatch):
+    from Main_App.projects import FrequencyProtocol
+
+    path = tmp_path / "project.json"
+    path.write_text('{"groups":{"control":{"label":"Control","folder_name":"Control","raw_input_folder":"Raw"}}}')
+    project = Project.load(tmp_path)
+    before = path.read_bytes()
+    project.groups_locked = True
+    project.frequency_protocol = FrequencyProtocol.from_recurrence(8, 2)
+    with monkeypatch.context() as patch:
+        def deny(*_args):
+            raise OSError("denied")
+        patch.setattr(manifest_store, "_replace_manifest", deny)
+        with pytest.raises(OSError, match="denied"):
+            project.save()
+    assert path.read_bytes() == before
+    assert project._groups_lock_fingerprint is None
+    assert not project._frequency_protocol_was_persisted
+    project.groups["control"]["label"] = "Revised"
+    project.save()
+    reopened = Project.load(tmp_path)
+    assert reopened.groups["control"]["label"] == "Revised"
+    assert reopened.groups_locked
+    assert project._groups_lock_fingerprint == reopened._groups_lock_fingerprint
+    assert reopened.frequency_protocol == project.frequency_protocol
+
+
 def test_manifest_stream_open_failure_closes_descriptor_and_allows_retry(tmp_path, monkeypatch):
     path = tmp_path / "project.json"
     before = b'{"preserved": true}'

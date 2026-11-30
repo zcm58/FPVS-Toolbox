@@ -161,7 +161,7 @@ def load_processing_history(
     if type(max_bytes) is not int or max_bytes < 1 or type(max_records) is not int or max_records < 1:
         raise ValueError("Processing history limits must be positive integers")
     from Main_App.processing.preflight_qc_pruning import safe_cache_directory
-    from Main_App.processing.processing_ledger import runs_path
+    from Main_App.processing.ledger_store import runs_path
 
     root = Path(project_root)
     path = runs_path(root)

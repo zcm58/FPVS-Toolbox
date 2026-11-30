@@ -2,14 +2,36 @@ from __future__ import annotations
 
 from datetime import UTC, datetime
 import json
+import subprocess
+import sys
 
 import pytest
 
+from tests import repo_root
 from Main_App.processing.processing_history import (
     latest_completed_processing_run,
     load_processing_history,
 )
 from Main_App.processing.processing_ledger import runs_path
+
+
+def test_history_and_expected_plan_readers_do_not_load_the_processing_planner(tmp_path):
+    script = """
+from pathlib import Path
+import sys
+from Main_App.processing.ledger_store import append_run_log, load_ledger
+from Main_App.processing.processing_history import load_processing_history
+
+root = Path(sys.argv[1])
+append_run_log(root, {"status": "new"})
+assert load_ledger(root)["entries"] == {}
+load_processing_history(root)
+assert "mne" not in sys.modules
+from Main_App.processing.expected_processing_ledger import load_expected_recording_condition_plan
+assert load_expected_recording_condition_plan(root) is None
+assert "Main_App.processing.processing_ledger" not in sys.modules
+"""
+    subprocess.run([sys.executable, "-c", script, str(tmp_path)], cwd=repo_root() / "src", check=True, timeout=30)
 
 
 def _run(timestamp="2026-11-04T14:30:24Z", **changes):

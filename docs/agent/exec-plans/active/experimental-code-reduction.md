@@ -53,6 +53,13 @@ registration, a project change during review, and a failed FHC report before
 publication. A later save must preserve only accepted decisions and membership.
 Canceled or failed exports must clean up their staging directories.
 
+The save and reader ownership pass starts at `9270c00a`. Compare matched
+recordings, workbook order, duplicate diagnostics and overlapping QC exclusions
+for a repeated-session project. Compare the returned result, messages and phase
+order when a current harmonic selection resumes. Failure tests exercise denied
+manifest writes and retries, a cancellation during Stats export, invalid fixed
+scalp-map ranges, and the number of header reads when processing one recording.
+
 The command exits with a failure if the
 outputs differ or a required stage fails. A matching result
 qualifies the exercised cases. When trimming another workflow, add an input

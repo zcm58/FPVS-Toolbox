@@ -373,7 +373,7 @@ def test_contexts_do_not_inherit_parent_mutable_validation_caches(tmp_path, monk
 
     _host(monkeypatch)
     _plan, _receipts = _fixture(tmp_path)
-    xlsx = spectral_data._xlsx._ACTIVE_XLSX_READ_CACHE
+    xlsx = spectral_data._xlsx.ACTIVE_READ_CACHE
     post = post_processing_context._ACTIVE_READS
     tokens = xlsx.set(object()), post.set(object())
     try:

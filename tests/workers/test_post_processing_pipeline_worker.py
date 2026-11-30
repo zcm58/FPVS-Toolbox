@@ -21,8 +21,8 @@ from Main_App.processing.artifact_freshness import (
     load_artifact_freshness_registry,
     mark_artifact_current,
 )
-from Main_App.workers.post_processing_pipeline_worker import (
-    PostProcessingPipelineWorker,
+from Main_App.processing.post_processing_pipeline import (
+    PostProcessingPipeline,
     PostProcessingStepResult,
 )
 
@@ -46,7 +46,7 @@ def _repeated_project(project_root: Path) -> SimpleNamespace:
     )
 
 
-class _RecordingWorker(PostProcessingPipelineWorker):
+class _RecordingWorker(PostProcessingPipeline):
     def __init__(self, project: _Project) -> None:
         super().__init__(project)
         self.calls: list[str] = []
@@ -143,19 +143,17 @@ def test_condition_repair_restarts_qc_instead_of_reusing_accepted_selection(tmp_
     worker = _ReviewRequiredWorker(_Project(tmp_path))
     worker._resume_from_selection = True
     worker._harmonic_selection_metadata = {"selection_fingerprint": "before-repair"}
-    results = []
-    worker.finished.connect(results.append)
-    worker.run()
+    result = worker.run()
     assert worker.calls == ["qc"]
     assert worker._resume_from_selection is False
     assert worker._harmonic_selection_metadata is None
-    assert results[-1]["requires_frequency_domain_qc_review"] is True
+    assert result["requires_frequency_domain_qc_review"] is True
 
 
 class _RepeatedSessionRecordingWorker(_RecordingWorker):
     def _run_stats_ready_export(self, project_root: Path) -> PostProcessingStepResult:
         self.calls.append(f"stats:{project_root.name}")
-        return PostProcessingPipelineWorker._run_stats_ready_export(
+        return PostProcessingPipeline._run_stats_ready_export(
             self,
             project_root,
         )
@@ -167,19 +165,13 @@ def test_repeated_session_pipeline_releases_recording_aware_workbook(
     worker = _RepeatedSessionRecordingWorker(_repeated_project(tmp_path))
     progress: list[str] = []
     phase_progress: list[tuple[str, int, int, str]] = []
-    finished: list[dict] = []
-    worker.progress.connect(progress.append)
-    worker.phase_progress.connect(
-        lambda phase_id, completed, total, message: phase_progress.append(
-            (phase_id, completed, total, message)
-        )
-    )
-    worker.finished.connect(finished.append)
+    worker._on_progress = progress.append
+    worker._on_phase = lambda *args: phase_progress.append(args)
 
-    worker.run()
+    result = worker.run()
 
-    assert finished[0]["ok"] is True
-    assert finished[0]["has_warnings"] is False
+    assert result["ok"] is True
+    assert result["has_warnings"] is False
     assert worker.calls == [
         "qc",
         f"sync:{tmp_path.name}",
@@ -188,7 +180,7 @@ def test_repeated_session_pipeline_releases_recording_aware_workbook(
         f"stats:{tmp_path.name}",
         f"audit:{tmp_path.name}",
     ]
-    steps = {step["name"]: step for step in finished[0]["steps"]}
+    steps = {step["name"]: step for step in result["steps"]}
     assert steps["stats_ready_summed_bca"]["ok"] is True
     assert "Skipped the legacy LORETA Stats-ready workbook" in steps[
         "stats_ready_summed_bca"
@@ -207,7 +199,7 @@ def test_repeated_session_skip_preserves_existing_stats_ready_workbook(
 ) -> None:
     from Tools.LORETA_Visualizer import stats_ready_workbook
 
-    worker = PostProcessingPipelineWorker(_repeated_project(tmp_path))
+    worker = PostProcessingPipeline(_repeated_project(tmp_path))
     stats_target = canonical_artifact_path(tmp_path, "stats_ready_summed_bca")
     stats_target.parent.mkdir(parents=True)
     stats_target.write_text("legacy stats", encoding="utf-8")
@@ -236,15 +228,11 @@ def test_post_processing_pipeline_runs_steps_in_order(tmp_path) -> None:
     progress: list[str] = []
     phase_progress: list[tuple[str, int, int, str]] = []
     logs: list[tuple[str, int]] = []
-    finished: list[dict] = []
-    worker.progress.connect(progress.append)
-    worker.phase_progress.connect(
-        lambda phase_id, completed, total, message: phase_progress.append((phase_id, completed, total, message))
-    )
-    worker.log_message.connect(lambda message, level: logs.append((message, level)))
-    worker.finished.connect(finished.append)
+    worker._on_progress = progress.append
+    worker._on_phase = lambda *args: phase_progress.append(args)
+    worker._on_log = lambda message, level: logs.append((message, level))
 
-    worker.run()
+    result = worker.run()
 
     assert worker.calls == [
         "qc",
@@ -271,9 +259,9 @@ def test_post_processing_pipeline_runs_steps_in_order(tmp_path) -> None:
         ("post_processing_complete", 3, 3),
     ]
     assert all(message for _phase_id, _completed, _total, message in phase_progress)
-    assert finished and finished[0]["ok"] is True
-    assert finished[0]["has_warnings"] is False
-    assert [step["name"] for step in finished[0]["steps"]] == [
+    assert result["ok"] is True
+    assert result["has_warnings"] is False
+    assert [step["name"] for step in result["steps"]] == [
         "frequency_domain_qc",
         "full_fft_provenance",
         "harmonic_selection",
@@ -409,11 +397,9 @@ def test_base_post_processing_steps_reuse_one_dataset_index(
     )
     monkeypatch.setattr(exports_module, "write_analysis_ready_workbook", write_audit)
 
-    worker = PostProcessingPipelineWorker(_Project(root), provisional_cache=sentinel_cache)
+    worker = PostProcessingPipeline(_Project(root), provisional_cache=sentinel_cache)
     phase_updates = []
-    worker.phase_progress.connect(
-        lambda *args: phase_updates.append(args)
-    )
+    worker._on_phase = lambda *args: phase_updates.append(args)
     with caplog.at_level(logging.INFO, logger=worker_module.__name__):
         qc_report = worker._run_frequency_domain_qc_review()
     harmonic_result = worker._run_harmonic_selection()
@@ -451,7 +437,7 @@ def test_base_post_processing_steps_reuse_one_dataset_index(
 
 
 def test_qc_stage_logs_elapsed_time_and_preserves_failure(tmp_path, caplog):
-    worker = PostProcessingPipelineWorker(_Project(tmp_path))
+    worker = PostProcessingPipeline(_Project(tmp_path))
     with caplog.at_level(logging.INFO, logger=worker_module.__name__):
         with pytest.raises(ValueError, match="invalid source"):
             with worker._frequency_qc_stage("roi_coverage", "Checking coverage..."):
@@ -464,13 +450,9 @@ def test_qc_stage_logs_elapsed_time_and_preserves_failure(tmp_path, caplog):
 def test_post_processing_pipeline_runs_full_audit_when_stats_ready_fails(tmp_path) -> None:
     worker = _StatsFailureWorker(_Project(tmp_path))
     phase_progress: list[tuple[str, int, int]] = []
-    finished: list[dict] = []
-    worker.phase_progress.connect(
-        lambda phase_id, completed, total, _message: phase_progress.append((phase_id, completed, total))
-    )
-    worker.finished.connect(finished.append)
+    worker._on_phase = lambda phase_id, completed, total, _message: phase_progress.append((phase_id, completed, total))
 
-    worker.run()
+    result = worker.run()
 
     assert worker.calls == [
         "qc",
@@ -480,9 +462,9 @@ def test_post_processing_pipeline_runs_full_audit_when_stats_ready_fails(tmp_pat
         f"stats:{tmp_path.name}",
         f"audit:{tmp_path.name}",
     ]
-    assert finished and finished[0]["ok"] is False
-    assert finished[0]["failure_reason"] == "stats failed"
-    assert [step["name"] for step in finished[0]["steps"]] == [
+    assert result["ok"] is False
+    assert result["failure_reason"] == "stats failed"
+    assert [step["name"] for step in result["steps"]] == [
         "frequency_domain_qc",
         "full_fft_provenance",
         "harmonic_selection",
@@ -499,10 +481,8 @@ def test_post_processing_pipeline_retains_stats_ready_when_full_audit_fails(
     tmp_path,
 ) -> None:
     worker = _AuditFailureWorker(_Project(tmp_path))
-    finished: list[dict] = []
-    worker.finished.connect(finished.append)
 
-    worker.run()
+    result = worker.run()
 
     assert worker.calls == [
         "qc",
@@ -512,8 +492,8 @@ def test_post_processing_pipeline_retains_stats_ready_when_full_audit_fails(
         f"stats:{tmp_path.name}",
         f"audit:{tmp_path.name}",
     ]
-    assert finished and finished[0]["ok"] is False
-    assert [step["name"] for step in finished[0]["steps"]] == [
+    assert result["ok"] is False
+    assert [step["name"] for step in result["steps"]] == [
         "frequency_domain_qc",
         "full_fft_provenance",
         "harmonic_selection",
@@ -525,24 +505,20 @@ def test_post_processing_pipeline_retains_stats_ready_when_full_audit_fails(
 def test_post_processing_pipeline_reports_qc_progress_before_review_pause(tmp_path) -> None:
     worker = _ReviewRequiredWorker(_Project(tmp_path))
     phase_progress: list[tuple[str, int, int]] = []
-    finished: list[dict] = []
-    worker.phase_progress.connect(
-        lambda phase_id, completed, total, _message: phase_progress.append((phase_id, completed, total))
-    )
-    worker.finished.connect(finished.append)
+    worker._on_phase = lambda phase_id, completed, total, _message: phase_progress.append((phase_id, completed, total))
 
-    worker.run()
+    result = worker.run()
 
     assert worker.calls == ["qc"]
     assert phase_progress == [
         ("frequency_domain_qc", 0, 3),
         ("frequency_domain_qc", 1, 3),
     ]
-    assert finished[0]["requires_frequency_domain_qc_review"] is True
+    assert result["requires_frequency_domain_qc_review"] is True
 
 
 def test_post_processing_pipeline_removes_stale_workbook_inside_project(tmp_path) -> None:
-    worker = PostProcessingPipelineWorker(_Project(tmp_path))
+    worker = PostProcessingPipeline(_Project(tmp_path))
     stats_ready = tmp_path / "3 - Statistical Analysis Results" / "Stats_Ready_Summed_BCA.xlsx"
     stats_ready.parent.mkdir(parents=True)
     stats_ready.write_text("stale stats", encoding="utf-8")
@@ -556,7 +532,7 @@ def test_post_processing_pipeline_removes_stale_workbook_inside_project(tmp_path
 
 
 def test_post_processing_pipeline_refuses_to_touch_outputs_outside_project(tmp_path) -> None:
-    worker = PostProcessingPipelineWorker(_Project(tmp_path / "project"))
+    worker = PostProcessingPipeline(_Project(tmp_path / "project"))
     outside = tmp_path / "outside" / "Stats_Ready_Summed_BCA.xlsx"
     outside.parent.mkdir()
     outside.write_text("outside", encoding="utf-8")
@@ -574,7 +550,7 @@ def test_post_processing_pipeline_refuses_to_touch_outputs_outside_project(tmp_p
     assert outside.exists()
 
 
-class _SelectionResumeWorker(PostProcessingPipelineWorker):
+class _SelectionResumeWorker(PostProcessingPipeline):
     def __init__(self, project: _Project, **kwargs) -> None:
         super().__init__(project, **kwargs)
         self.calls: list[str] = []
@@ -650,15 +626,13 @@ def test_selection_resume_rebuilds_workbooks_and_invalidates_preserved_source_ma
         },
         previous_selection_fingerprint="old-selection",
     )
-    finished: list[dict] = []
-    worker.finished.connect(finished.append)
 
-    worker.run()
+    result = worker.run()
 
     workbook_ids = [STATS_READY_SUMMED_BCA_ARTIFACT, ANALYSIS_READY_FULL_AUDIT_ARTIFACT]
     assert worker.calls == workbook_ids
-    assert finished[-1]["ok"] is True
-    assert finished[-1]["selection_changed"] is True
+    assert result["ok"] is True
+    assert result["selection_changed"] is True
     registry = load_artifact_freshness_registry(tmp_path)
     assert registry.selection_fingerprint == "new-selection"
     assert all(
@@ -719,14 +693,12 @@ def test_selection_resume_skips_rebuild_with_current_workbooks_and_unbuilt_maps(
         selection_metadata=metadata,
         previous_selection_fingerprint="same-selection",
     )
-    finished: list[dict] = []
-    worker.finished.connect(finished.append)
 
-    worker.run()
+    result = worker.run()
 
     assert worker.calls == []
-    assert finished[-1]["ok"] is True
-    assert finished[-1]["rebuild_skipped"] is True
+    assert result["ok"] is True
+    assert result["rebuild_skipped"] is True
 
 
 def test_selection_resume_marks_outputs_stale_before_dataset_reload(
@@ -760,7 +732,7 @@ def test_selection_resume_marks_outputs_stale_before_dataset_reload(
         "load_project_dataset_index",
         lambda _root: (_ for _ in ()).throw(RuntimeError("index failed")),
     )
-    worker = PostProcessingPipelineWorker(
+    worker = PostProcessingPipeline(
         _Project(tmp_path),
         resume_from_selection=True,
         selection_metadata={
@@ -769,13 +741,11 @@ def test_selection_resume_marks_outputs_stale_before_dataset_reload(
         },
         previous_selection_fingerprint="old-selection",
     )
-    finished: list[dict] = []
-    worker.finished.connect(finished.append)
 
-    worker.run()
+    result = worker.run()
 
-    assert finished[-1]["ok"] is False
-    assert "index failed" in finished[-1]["steps"][-1]["message"]
+    assert result["ok"] is False
+    assert "index failed" in result["steps"][-1]["message"]
     registry = load_artifact_freshness_registry(tmp_path)
     assert all(
         registry.artifacts[artifact_id].status == ARTIFACT_STATUS_STALE
@@ -785,3 +755,24 @@ def test_selection_resume_marks_outputs_stale_before_dataset_reload(
         tmp_path,
         STATS_READY_SUMMED_BCA_ARTIFACT,
     ).read_text(encoding="utf-8") == "old"
+
+
+def test_qt_worker_forwards_progress_and_emits_one_returned_result(tmp_path, monkeypatch):
+    worker = worker_module.PostProcessingPipelineWorker(_Project(tmp_path))
+    progress, phases, logs, finished = [], [], [], []
+    worker.progress.connect(progress.append)
+    worker.phase_progress.connect(lambda *args: phases.append(args))
+    worker.log_message.connect(lambda *args: logs.append(args))
+    worker.finished.connect(finished.append)
+
+    def run():
+        worker._pipeline._emit_progress("Checking outputs")
+        worker._pipeline._emit_phase_progress("frequency_domain_qc", 1, "Checked outputs")
+        return {"ok": True, "steps": []}
+
+    monkeypatch.setattr(worker._pipeline, "run", run)
+    worker.run()
+    assert progress == ["Checking outputs"]
+    assert phases == [("frequency_domain_qc", 1, 3, "Checked outputs")]
+    assert logs == [("Checking outputs", logging.DEBUG)]
+    assert finished == [{"ok": True, "steps": []}]

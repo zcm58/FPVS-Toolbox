@@ -17,11 +17,9 @@ from Main_App.exports.figure_style import (
     figure_text_kwargs,
 )
 
+_SCHEMA_NAMES = {"ANALYSIS_READY_RELATIVE_PATH", "ANALYSIS_READY_WORKBOOK_NAME", "default_analysis_ready_workbook_path"}
 _ANALYSIS_READY_NAMES = {
-    "ANALYSIS_READY_RELATIVE_PATH",
-    "ANALYSIS_READY_WORKBOOK_NAME",
     "AnalysisReadyWorkbookResult",
-    "default_analysis_ready_workbook_path",
     "export_analysis_ready_workbook",
     "write_analysis_ready_workbook",
 }
@@ -51,6 +49,8 @@ __all__ = [
 def __getattr__(name: str) -> Any:
     """Load heavy processing exports only when callers request them."""
 
+    if name in _SCHEMA_NAMES:
+        return getattr(importlib.import_module("Main_App.exports.analysis_ready_schema"), name)
     if name in _ANALYSIS_READY_NAMES:
         module = importlib.import_module(
             "Main_App.exports.analysis_ready_workbook"

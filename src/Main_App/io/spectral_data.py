@@ -19,7 +19,7 @@ import zipfile
 import numpy as np
 import pandas as pd
 
-from Main_App.io import xlsx_selected_reader as _xlsx
+from Main_App.io import xlsx_worksheet as _xlsx
 from Main_App.io.companion_schema import (
     SPECTRAL_COMPANION_VERSION, SPECTRAL_SHEET_NAMES, SpectralDataError, spectral_descriptor as _descriptor,
 )
@@ -162,8 +162,8 @@ def _companion_location(workbook: Path, descriptor: Mapping) -> tuple:
     path = parent / identity["path"]
     if path.resolve().parent != parent:
         raise SpectralDataError("Spectral companion resolves outside its workbook directory.")
-    workbook_signature = _xlsx._workbook_signature_or_none(workbook)
-    signature = _xlsx._workbook_signature_or_none(path)
+    workbook_signature = _xlsx.workbook_signature(workbook)
+    signature = _xlsx.workbook_signature(path)
     if signature is None or signature.size_bytes != identity["size_bytes"]:
         raise SpectralDataError(f"Spectral companion is missing or has changed: {path.name}")
     key = (workbook_signature, signature, _json_text(identity))
@@ -189,7 +189,7 @@ def _dense_shape(container: zipfile.ZipFile, key: str) -> tuple[int, ...]:
 
 def _companion_payload(workbook: Path, descriptor: Mapping) -> _SpectralPayload:
     identity, path, workbook_signature, signature, key = _companion_location(workbook, descriptor)
-    cache = _xlsx._ACTIVE_XLSX_READ_CACHE.get()
+    cache = _xlsx.ACTIVE_READ_CACHE.get()
     if cache is not None and key in cache.spectral_payloads:
         cache.spectral_payloads.move_to_end(key)
         return cache.spectral_payloads[key]
@@ -235,7 +235,7 @@ def _companion_payload(workbook: Path, descriptor: Mapping) -> _SpectralPayload:
         if isinstance(exc, SpectralDataError):
             raise
         raise SpectralDataError(f"Cannot read spectral companion {path.name}: {exc}") from exc
-    if _xlsx._workbook_signature_or_none(path) != signature or _xlsx._workbook_signature_or_none(workbook) != workbook_signature:
+    if _xlsx.workbook_signature(path) != signature or _xlsx.workbook_signature(workbook) != workbook_signature:
         raise SpectralDataError("Spectral data changed while it was being read; retry the operation.")
     payload = _SpectralPayload(identity, columns, electrodes, {}, metadata, workbook_signature, signature)
     if cache is not None:
@@ -268,8 +268,8 @@ def _sheet_values(workbook: Path, payload: _SpectralPayload, sheet_name: str) ->
     path = workbook.parent.resolve() / payload.descriptor["path"]
 
     def check_signatures() -> None:
-        if (_xlsx._workbook_signature_or_none(path) != payload.companion_signature
-                or _xlsx._workbook_signature_or_none(workbook) != payload.workbook_signature):
+        if (_xlsx.workbook_signature(path) != payload.companion_signature
+                or _xlsx.workbook_signature(workbook) != payload.workbook_signature):
             raise SpectralDataError("Spectral data changed while it was being read; retry the operation.")
 
     check_signatures()
@@ -296,7 +296,7 @@ def _verified_headers(workbook: Path, descriptor: Mapping) -> dict[str, tuple[st
     # The key rechecks both current file signatures and the exact declaration.
     # Only a completed full checksum/schema/grid validation populates this map.
     _identity, _path, _workbook_signature, _signature, key = _companion_location(workbook, descriptor)
-    cache = _xlsx._ACTIVE_XLSX_READ_CACHE.get()
+    cache = _xlsx.ACTIVE_READ_CACHE.get()
     if cache is not None and key in cache.spectral_verified_headers:
         cache.spectral_verified_headers.move_to_end(key)
         return cache.spectral_verified_headers[key]
@@ -327,7 +327,7 @@ def read_spectral_sheet_header(workbook_path: str | Path, *, sheet_name: str = S
     workbook = Path(workbook_path)
     descriptor = _read_manifest(workbook)
     if descriptor is None:
-        return _xlsx._read_xlsx_sheet_header_raw(workbook, sheet_name=sheet_name)
+        return _xlsx.read_worksheet_header(workbook, sheet_name=sheet_name)
     columns = _verified_headers(workbook, descriptor)
     if sheet_name not in columns:
         raise SpectralDataError(f"Spectral companion has no sheet named {sheet_name!r}.")
@@ -348,7 +348,7 @@ def read_spectral_sheet_selected_columns(
     workbook = Path(workbook_path)
     descriptor = _read_manifest(workbook)
     if descriptor is None:
-        return _xlsx._read_xlsx_sheet_selected_columns_raw(
+        return _xlsx.read_worksheet_selected_columns(
             workbook, sheet_name=sheet_name, required_columns=required_columns, require_all=require_all,
             included_electrodes_upper=included_electrodes_upper, electrode_column=electrode_column, timing_details=timing_details,
         )
@@ -356,7 +356,7 @@ def read_spectral_sheet_selected_columns(
     if sheet_name not in payload.columns:
         raise SpectralDataError(f"Spectral companion has no sheet named {sheet_name!r}.")
     columns = payload.columns[sheet_name]
-    requested = _xlsx._unique_requested_columns(required_columns)
+    requested = _xlsx.unique_requested_columns(required_columns)
     rows = payload.electrodes[sheet_name]
     if included_electrodes_upper is None and tuple(requested) == columns:
         # Detach the complete float64 block once and keep each column contiguous.
@@ -392,14 +392,14 @@ def read_spectral_sheet_selected_columns(
         if "Electrode" in selected:
             frame.insert(selected.index("Electrode"), "Electrode", rows[mask])
     frame.attrs["spectral_metadata"] = deepcopy(payload.metadata)
-    _xlsx._add_timing_detail(timing_details, "spectral_companion", started)
+    _xlsx.add_timing_detail(timing_details, "spectral_companion", started)
     return frame
 
 
 def read_spectral_sheet(workbook_path: str | Path, *, sheet_name: str = SPECTRAL_SHEET_NAMES[0]) -> pd.DataFrame:
     """Read the complete stored sheet without recomputing any spectral values."""
 
-    if _xlsx._ACTIVE_XLSX_READ_CACHE.get() is None:
+    if _xlsx.ACTIVE_READ_CACHE.get() is None:
         with _xlsx.xlsx_read_cache_scope():
             return read_spectral_sheet(workbook_path, sheet_name=sheet_name)
     return read_spectral_sheet_selected_columns(

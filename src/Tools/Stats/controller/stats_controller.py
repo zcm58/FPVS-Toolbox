@@ -482,7 +482,7 @@ class StatsController:
             return
         if state.cancellation_requested:
             if self._is_cancellation_acknowledgement(state, run_generation):
-                self._finish_cancelled(pipeline_id)
+                self._finish_cancelled(pipeline_id, step_id, payload)
             return
         if run_generation is not None and run_generation != state.run_generation:
             return
@@ -538,7 +538,7 @@ class StatsController:
             )
             return
         if status in {"cancelled", "canceled"}:
-            self._finish_cancelled(pipeline_id)
+            self._finish_cancelled(pipeline_id, step_id, payload)
             return
 
         try:
@@ -860,10 +860,34 @@ class StatsController:
                 level="warning",
             )
 
-    def _finish_cancelled(self, pipeline_id: PipelineId) -> None:
+    def _finish_cancelled(
+        self,
+        pipeline_id: PipelineId,
+        step_id: StepId | None = None,
+        payload: object = None,
+    ) -> None:
         state = self._states[pipeline_id]
         if not state.running:
             return
+        exports_ran = False
+        if (
+            step_id is StepId.REPORT_BUNDLE
+            and state.current_step_index < len(state.steps)
+            and state.steps[state.current_step_index].id is step_id
+            and state.cancellation_generation in (None, state.run_generation)
+            and isinstance(payload, dict)
+            and payload.get("export_path")
+            and self._report_exports_ran(payload)
+        ):
+            # Retain only the workbook receipt for this project, even if Cancel
+            # was clicked before the worker's completion reached the desktop.
+            receipt = {key: payload.get(key) for key in ("export_path", "exported", "numeric_exported")}
+            exports_ran = True
+            try:
+                state.steps[state.current_step_index].handler(receipt)
+            except (AttributeError, KeyError, OSError, RuntimeError, TypeError, ValueError):
+                logger.exception("stats_cancelled_export_handler_failed")
+                self._view.append_log(self._section_label(pipeline_id), f"Workbook saved: {receipt['export_path']}")
         state.cancelled = True
         self._view.append_log(
             self._section_label(pipeline_id),
@@ -874,7 +898,7 @@ class StatsController:
             pipeline_id,
             success=False,
             error_message=None,
-            exports_ran=False,
+            exports_ran=exports_ran,
             outcome="cancelled",
         )
 

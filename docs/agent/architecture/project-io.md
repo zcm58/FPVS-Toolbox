@@ -520,6 +520,10 @@ Only the manifest's parent is resolved; linked, hard-linked, reparse, and
 nonregular manifest leaves are rejected. `Main_App.io.safe_file` opens the
 sidecar exclusively when absent and checks both the path and descriptor identity
 before lock initialization. Processing run-log appends use the same guard.
+`processing.ledger_store` owns the processing ledger and run-history writes.
+Run planning, receipt verification and history readers share that storage owner.
+`processing.processing_fingerprint` builds the versioned settings identity
+used by run planning and historical recording receipts.
 The stable `.project.json.lock` sidecar is retained after release, and OS
 locks are released on process exit. The owner publishes via a unique temporary
 file in the manifest directory, flushes and fsyncs it, then atomically replaces
@@ -543,7 +547,12 @@ permission failures still abort publication; this does not change import cache
 identity or payload bytes.
 
 `Project.save` reconciles newer disk geometry and worker-authored tool metadata
-inside this transaction. Its existing explicit tool-namespace update policy
+inside this transaction. `projects.manifest_roster` prepares group, participant,
+session and recording fields. A successful write establishes the saved
+baselines for the live project. Reviewed SNR exclusions and the downstream
+stale flag share one write. If saving an exclusion, first group lock or legacy
+detector choice fails, retry starts from the last accepted decision.
+Its existing explicit tool-namespace update policy
 is unchanged. Dataset exclusion revisions still reject stale edits instead of
 merging them. Dataset discovery builds all group, participant, session, and
 recording identity from its single captured manifest using the pure
@@ -1093,6 +1102,11 @@ Full index scans skip descendants of `.FIF Files` and `LORETA Results`
 subtrees are outside the scan. An explicitly selected file or scan root keeps
 its normal eligibility, and the public `list_result_files` listing stays unfiltered
 by folder name.
+
+After discovery and duplicate resolution, `projects.dataset_selection` restricts
+recordings and their metadata to the matched Studio roster, then partitions
+workbooks by saved QC decisions. Matching exclusions retain participant-condition,
+whole-recording and recording-condition precedence in that order.
 
 For managed project scans, the shared index applies
 `manual_excluded_participant_conditions` only after canonical participant/group

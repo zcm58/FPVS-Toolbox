@@ -354,7 +354,7 @@ def test_workbook_manifest_replacement_invalidates_cached_identity(tmp_path: Pat
 
 
 def test_verified_headers_survive_dense_eviction_without_reloading_arrays(tmp_path, monkeypatch):
-    from Main_App.io import spectral_data, xlsx_selected_reader as xlsx
+    from Main_App.io import spectral_data, xlsx_worksheet as xlsx
 
     paths = [tmp_path / f"recording{index}.xlsx" for index in range(6)]
     descriptors = [_write(path) for path in paths]
@@ -362,7 +362,7 @@ def test_verified_headers_survive_dense_eviction_without_reloading_arrays(tmp_pa
     with xlsx_read_cache_scope():
         for path, descriptor in zip(paths, descriptors, strict=True):
             assert spectral_companion_identity(path) == descriptor
-        cache = xlsx._ACTIVE_XLSX_READ_CACHE.get()
+        cache = xlsx.ACTIVE_READ_CACHE.get()
         assert len(cache.spectral_payloads) == 4
         headers = list(cache.spectral_verified_headers.values())
         assert headers[0][FFT] is headers[-1][FFT]
@@ -441,14 +441,14 @@ def test_npz_validation_reads_small_archive_once_with_streaming_fallbacks(tmp_pa
 
 def test_evicted_numeric_read_rehashes_valid_inplace_archive_with_identical_signature(tmp_path, monkeypatch):
     """Windows creation-time stats cannot certify new body reads after eviction."""
-    from Main_App.io import xlsx_selected_reader as xlsx
+    from Main_App.io import xlsx_worksheet as xlsx
 
     paths = [tmp_path / f"recording{index}.xlsx" for index in range(6)]
     descriptors = [_write(path) for path in paths]
     companion = tmp_path / descriptors[0]["path"]
     before = companion.stat()
-    frozen_signature = xlsx._workbook_signature_or_none(companion)
-    original_signature = xlsx._workbook_signature_or_none
+    frozen_signature = xlsx.workbook_signature(companion)
+    original_signature = xlsx.workbook_signature
     digest_calls = []
     original_digest = hashlib.file_digest
 
@@ -461,7 +461,7 @@ def test_evicted_numeric_read_rehashes_valid_inplace_archive_with_identical_sign
     with xlsx_read_cache_scope():
         for path in paths:
             spectral_companion_identity(path)
-        cache = xlsx._ACTIVE_XLSX_READ_CACHE.get()
+        cache = xlsx.ACTIVE_READ_CACHE.get()
         assert len(cache.spectral_payloads) == 4
         assert len(cache.spectral_verified_headers) == 6
         assert len(digest_calls) == 6
@@ -484,7 +484,7 @@ def test_evicted_numeric_read_rehashes_valid_inplace_archive_with_identical_sign
         # Model Windows st_ctime-as-creation-time on every test platform. The
         # real NTFS signature also stayed identical in local characterization.
         monkeypatch.setattr(
-            xlsx, "_workbook_signature_or_none",
+            xlsx, "workbook_signature",
             lambda path: frozen_signature if Path(path).resolve() == companion.resolve()
             else original_signature(path),
         )
@@ -498,7 +498,7 @@ def test_evicted_numeric_read_rehashes_valid_inplace_archive_with_identical_sign
 
 
 def test_evicted_spectral_verification_rejects_changed_companion_and_is_bounded(tmp_path, monkeypatch):
-    from Main_App.io import spectral_data, xlsx_selected_reader as xlsx
+    from Main_App.io import spectral_data, xlsx_worksheet as xlsx
 
     monkeypatch.setattr(spectral_data, "_MAX_CACHED_VERIFICATIONS", 5)
     paths = [tmp_path / f"recording{index}.xlsx" for index in range(6)]
@@ -506,7 +506,7 @@ def test_evicted_spectral_verification_rejects_changed_companion_and_is_bounded(
     with xlsx_read_cache_scope():
         for path in paths:
             spectral_companion_identity(path)
-        cache = xlsx._ACTIVE_XLSX_READ_CACHE.get()
+        cache = xlsx.ACTIVE_READ_CACHE.get()
         assert len(cache.spectral_verified_headers) == 5
         # The second workbook retains metadata but has no dense payload.
         companion = tmp_path / descriptors[1]["path"]
@@ -549,7 +549,7 @@ def test_cohort_header_pass_reuses_checks_after_dense_payload_eviction(tmp_path,
 
 
 def test_verified_header_budget_counts_shared_grids_once_and_limits_distinct_grids(tmp_path, monkeypatch):
-    from Main_App.io import spectral_data, xlsx_selected_reader as xlsx
+    from Main_App.io import spectral_data, xlsx_worksheet as xlsx
 
     monkeypatch.setattr(spectral_data, "_MAX_CACHED_HEADER_LABELS", 8)
     shared_paths = [tmp_path / f"shared{index}.xlsx" for index in range(3)]
@@ -558,7 +558,7 @@ def test_verified_header_budget_counts_shared_grids_once_and_limits_distinct_gri
     with xlsx_read_cache_scope():
         for path in shared_paths:
             spectral_companion_identity(path)
-        cache = xlsx._ACTIVE_XLSX_READ_CACHE.get()
+        cache = xlsx.ACTIVE_READ_CACHE.get()
         assert len(cache.spectral_verified_headers) == 3  # 4 FFT + 3 SNR labels
         changed = _frames()
         changed[FFT] = changed[FFT].rename(columns={"1.0000_Hz": "1.1000_Hz"})

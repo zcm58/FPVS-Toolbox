@@ -66,6 +66,7 @@ from Main_App.projects.preprocessing_settings import (
 )
 from Main_App.projects.hardware import HARDWARE_SETTINGS_KEYS
 from Main_App.projects import FrequencyProtocolError, validate_protocol_condition_codes
+from Main_App.projects.project_publication import staged_project_edit
 from Main_App.projects.recordings import project_recording_context
 from Main_App.processing.removed_electrode_detection import (
     REMOVED_ELECTRODE_DETECTION_MODE_AUTO,
@@ -123,8 +124,10 @@ def _ensure_removed_electrode_detection_choice_ready(host: Any) -> bool:
         else REMOVED_ELECTRODE_DETECTION_MODE_OFF
     )
     try:
-        project.confirm_removed_electrode_detection_choice(mode)
-        project.save()
+        if host.currentProject is not project:
+            raise ValueError("The active project changed. Start processing again in the intended project.")
+        with staged_project_edit(project) as staged:
+            staged.confirm_removed_electrode_detection_choice(mode)
     except (OSError, ValueError) as exc:
         logger.exception("Failed to save the removed-electrode detector choice.")
         QMessageBox.critical(host, "Project Save Error", str(exc))
@@ -622,11 +625,11 @@ def _resolve_analysis_window_for_processing(host: Any, source_infos: Any, params
         # Keep previously verified grids when processing a subset. A short
         # recording's sample count/marker span is deliberately never consulted.
         rates = set(protocol.analysis_window.source_sampling_rates_hz)
-        for info in source_infos:
-            header = inspect_bdf_header(info.path)
+        for path in dict.fromkeys(info.path for info in source_infos):
+            header = inspect_bdf_header(path)
             if header is not None and header.recording_not_started:
                 continue  # Existing explicit no-recording exclusion policy.
-            rates.add(read_bdf_sampling_rate_hz(info.path, stim_channel=params["stim_channel"]))
+            rates.add(read_bdf_sampling_rate_hz(path, stim_channel=params["stim_channel"]))
         for rate in rates:
             if Fraction(str(float(rate))) != rate:
                 raise FrequencyProtocolError(

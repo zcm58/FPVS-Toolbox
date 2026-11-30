@@ -51,7 +51,7 @@ class ProcessingHarmonicSelectionWorker(QObject):
                 if project_root
                 else None
             )
-            from Main_App.workers.post_processing_pipeline_worker import (
+            from Main_App.processing.post_processing_pipeline import (
                 POST_PROCESSING_PHASE_COUNT,
                 run_postprocessing_from_selection,
             )

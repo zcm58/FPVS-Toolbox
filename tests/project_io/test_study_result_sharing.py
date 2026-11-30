@@ -12,7 +12,8 @@ from uuid import uuid4
 import pandas as pd
 import pytest
 
-from Main_App.exports import analysis_ready_workbook as audit
+from Main_App.exports import released_harmonics
+from Main_App.exports.analysis_ready_schema import ROI_LONG_SHEET
 from Main_App.exports.reporting_csv import export_reporting_csv
 from Main_App.processing import artifact_freshness, expected_processing_ledger, processing_ledger, roi_coverage
 from Main_App.projects.project import Project
@@ -48,7 +49,7 @@ def released(tmp_path, monkeypatch):
             "Current Toolbox Exclusion": "No",
         }
     ]
-    pd.DataFrame(rows).to_excel(target, sheet_name=audit.ROI_LONG_SHEET, index=False)
+    pd.DataFrame(rows).to_excel(target, sheet_name=ROI_LONG_SHEET, index=False)
     revision, fingerprint = "1" * 64, "5" * 64
     cohort = {
         "study_id": source,
@@ -125,13 +126,12 @@ def released(tmp_path, monkeypatch):
         "require_current_artifact",
         lambda *_args: SimpleNamespace(built_from_selection_fingerprint="6" * 64),
     )
-    monkeypatch.setattr(audit, "_load_current_processing_selection_metadata", lambda _root: {})
     monkeypatch.setattr(
-        audit,
-        "_load_selection_frames",
+        released_harmonics,
+        "load_selection_frames",
         lambda *_args, **_kwargs: ({"Harmonic_Selection": pd.DataFrame({"requested_harmonic_hz": [1.2]})}, "saved"),
     )
-    monkeypatch.setattr(audit, "_selected_harmonics_from_frames", lambda _: [1.2])
+    monkeypatch.setattr(released_harmonics, "selected_harmonics_from_frames", lambda _: [1.2])
     return tmp_path, project, cohort, execution, target
 
 

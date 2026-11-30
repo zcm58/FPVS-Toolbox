@@ -1003,7 +1003,7 @@ class StatsWindowActionsMixin:
     def _scan_button_clicked(self) -> None:
         """Handle the scan button clicked step for the Stats workflow."""
         if self._is_repeated_session_project():
-            from Main_App.exports.analysis_ready_workbook import (
+            from Main_App.exports.analysis_ready_schema import (
                 default_analysis_ready_workbook_path,
             )
 
@@ -1085,7 +1085,7 @@ class StatsWindowActionsMixin:
         do nothing (user can Browse).
         """
         if self._is_repeated_session_project():
-            from Main_App.exports.analysis_ready_workbook import (
+            from Main_App.exports.analysis_ready_schema import (
                 default_analysis_ready_workbook_path,
             )
 

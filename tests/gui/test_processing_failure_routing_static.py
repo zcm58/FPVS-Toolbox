@@ -187,7 +187,7 @@ def _build_params_for_project(project):
 
 @pytest.mark.parametrize("mapping", ["anatomical_labels", "biosemi64_1020_ab_v1"])
 def test_processing_params_preserve_project_geometry_in_run_plan(mapping):
-    from Main_App.processing.processing_ledger import _configured_geometry_identity
+    from Main_App.io.geometry_metadata import configured_geometry_identity
 
     settings = {"electrode_montage": "biosemi64", "electrode_mapping_profile": mapping}
     project = SimpleNamespace(
@@ -201,7 +201,7 @@ def test_processing_params_preserve_project_geometry_in_run_plan(mapping):
     params, messages = _build_params_for_project(project)
 
     assert params is not None
-    assert _configured_geometry_identity(params) == _configured_geometry_identity(settings)
+    assert configured_geometry_identity(params) == configured_geometry_identity(settings)
     assert params["electrode_montage"] == "biosemi64"
     assert params["electrode_mapping_profile"] == mapping
     messages.warning.assert_not_called()

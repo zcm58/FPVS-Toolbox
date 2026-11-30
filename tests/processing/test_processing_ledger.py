@@ -7,6 +7,7 @@ from types import SimpleNamespace
 import pytest
 
 import Main_App.processing.processing_ledger as processing_ledger_module
+from Main_App.processing import ledger_store
 from Main_App.Shared.post_process import _create_output_subfolder
 from Main_App.io.eeg_geometry import BIOSEMI64_CHANNELS, biosemi64_geometry_identity
 from Main_App.processing.processing_controller import RawFileInfo
@@ -332,7 +333,7 @@ def test_save_ledger_retries_transient_permission_error(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    actual_replace = processing_ledger_module.os.replace
+    actual_replace = ledger_store.os.replace
     attempts: list[tuple[object, object]] = []
     delays: list[float] = []
 
@@ -342,8 +343,8 @@ def test_save_ledger_retries_transient_permission_error(
             raise PermissionError("transient scanner lock")
         actual_replace(source, target)
 
-    monkeypatch.setattr(processing_ledger_module.os, "replace", _replace_after_two_locks)
-    monkeypatch.setattr(processing_ledger_module.time, "sleep", delays.append)
+    monkeypatch.setattr(ledger_store.os, "replace", _replace_after_two_locks)
+    monkeypatch.setattr(ledger_store.time, "sleep", delays.append)
 
     save_ledger(tmp_path, {"schema_version": 1, "entries": {"P01": {}}})
 
@@ -372,8 +373,8 @@ def test_save_ledger_reraises_persistent_permission_error_without_replacing(
         attempts += 1
         raise PermissionError("persistent scanner lock")
 
-    monkeypatch.setattr(processing_ledger_module.os, "replace", _deny_replace)
-    monkeypatch.setattr(processing_ledger_module.time, "sleep", delays.append)
+    monkeypatch.setattr(ledger_store.os, "replace", _deny_replace)
+    monkeypatch.setattr(ledger_store.time, "sleep", delays.append)
 
     with pytest.raises(PermissionError, match="persistent scanner lock"):
         save_ledger(tmp_path, {"schema_version": 1, "entries": {"after": {}}})
@@ -1367,7 +1368,7 @@ def test_classify_missing_or_tampered_geometry_is_stale(tmp_path) -> None:
     assert plan.states[0].reason == "Electrode geometry identity changed or is missing."
 
 
-def test_record_results_locks_multigroup_project_after_success(tmp_path) -> None:
+def test_record_results_locks_multigroup_project_after_success(tmp_path, monkeypatch) -> None:
     project, info = _project_with_raw(tmp_path)
     project.groups = {
         "control": {
@@ -1381,14 +1382,40 @@ def test_record_results_locks_multigroup_project_after_success(tmp_path) -> None
     plan = classify_processing_inputs(project, [grouped_info], _settings(), project.event_map)
     _write_expected_outputs(plan)
 
-    record_processing_results(
-        project,
-        plan,
-        [{"status": "ok", "geometry": biosemi64_geometry_identity(), "file": str(info.path)}],
-        run_mode="Batch",
-        user_choice="incremental",
-        cancelled=False,
-    )
+    def record():
+        record_processing_results(
+            project,
+            plan,
+            [{"status": "ok", "geometry": biosemi64_geometry_identity(), "file": str(info.path)}],
+            run_mode="Batch",
+            user_choice="incremental",
+            cancelled=False,
+        )
+
+    with monkeypatch.context() as blocked:
+        def deny(*_args):
+            raise OSError("lock save denied")
+        blocked.setattr("Main_App.projects.manifest_store._replace_manifest", deny)
+        with pytest.raises(OSError, match="lock save denied"):
+            record()
+    assert not project.groups_locked
+    assert project.groups_locked_at is None
+    assert project._groups_lock_fingerprint is None
+    retry_plan = classify_processing_inputs(project, [grouped_info], _settings(), project.event_map)
+    assert retry_plan.states[0].should_run_incremental
+    with monkeypatch.context() as blocked:
+        def deny_ledger(*_args):
+            raise OSError("ledger save denied")
+        blocked.setattr("Main_App.processing.processing_ledger.save_ledger", deny_ledger)
+        with pytest.raises(OSError, match="ledger save denied"):
+            record()
+    assert project.groups_locked
+    assert all(path.is_file() for path in plan.states[0].expected_outputs)
+    project = Project.load(project.project_root)
+    assert project.groups_locked
+    plan = classify_processing_inputs(project, [grouped_info], _settings(), project.event_map)
+    assert plan.states[0].should_run_incremental
+    record()
     saved = json.loads((project.project_root / "project.json").read_text(encoding="utf-8"))
 
     assert saved["groups_locked"] is True
@@ -1442,6 +1469,8 @@ def test_partial_current_run_output_locks_group_layout(tmp_path, cancelled) -> N
         pytest.param("error", False, id="worker-error"),
         pytest.param("excluded", False, id="excluded"),
         pytest.param("ok_without_outputs", False, id="ok-status-without-output"),
+        pytest.param("no_conditions", False, id="ok-status-empty-output-plan"),
+        pytest.param("directory", False, id="directory-at-result-path"),
         pytest.param("cancelled", True, id="cancelled"),
     ],
 )
@@ -1459,6 +1488,8 @@ def test_record_results_does_not_lock_multigroup_without_successful_output(
         }
     }
     grouped_info = RawFileInfo(info.path, info.subject_id, "control")
+    if outcome == "no_conditions":
+        project.event_map = {}
     project.save()
     plan = classify_processing_inputs(project, [grouped_info], _settings(), project.event_map)
 
@@ -1473,7 +1504,10 @@ def test_record_results_does_not_lock_multigroup_without_successful_output(
                 "geometry": biosemi64_geometry_identity(),
             }
         ]
-    elif outcome == "ok_without_outputs":
+    elif outcome in {"ok_without_outputs", "no_conditions", "directory"}:
+        if outcome == "directory":
+            for expected_output in plan.states[0].expected_outputs:
+                expected_output.mkdir(parents=True)
         results = [{"status": "ok", "geometry": biosemi64_geometry_identity(), "file": str(info.path)}]
     else:
         results = []

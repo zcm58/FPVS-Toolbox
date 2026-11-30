@@ -20,7 +20,7 @@ import zipfile
 import numpy as np
 import pandas as pd
 
-from Main_App.io import xlsx_selected_reader as _xlsx
+from Main_App.io import xlsx_worksheet as _xlsx
 from Main_App.io.companion_schema import (
     CONDITION_COMPANION_VERSION, CONDITION_DATA_SHEET_NAMES, ConditionDataError, condition_descriptor as _descriptor,
 )
@@ -179,12 +179,12 @@ def _companion_payload(workbook: Path, descriptor: Mapping) -> _ConditionPayload
     path = parent / identity["path"]
     if path.resolve().parent != parent:
         raise ConditionDataError("Condition companion resolves outside its workbook directory.")
-    workbook_signature = _xlsx._workbook_signature_or_none(workbook)
-    signature = _xlsx._workbook_signature_or_none(path)
+    workbook_signature = _xlsx.workbook_signature(workbook)
+    signature = _xlsx.workbook_signature(path)
     if signature is None or signature.size_bytes != identity["size_bytes"]:
         raise ConditionDataError(f"Condition companion is missing or has changed: {path.name}")
     key = (workbook_signature, signature, json_text(identity))
-    cache = _xlsx._ACTIVE_XLSX_READ_CACHE.get()
+    cache = _xlsx.ACTIVE_READ_CACHE.get()
     if cache is not None and key in cache.condition_payloads:
         cache.condition_payloads.move_to_end(key)
         return cache.condition_payloads[key]
@@ -207,7 +207,7 @@ def _companion_payload(workbook: Path, descriptor: Mapping) -> _ConditionPayload
         if isinstance(exc, ConditionDataError):
             raise
         raise ConditionDataError(f"Cannot read condition companion {path.name}: {exc}") from exc
-    if _xlsx._workbook_signature_or_none(path) != signature or _xlsx._workbook_signature_or_none(workbook) != workbook_signature:
+    if _xlsx.workbook_signature(path) != signature or _xlsx.workbook_signature(workbook) != workbook_signature:
         raise ConditionDataError("Condition data changed while it was being read; retry the operation.")
     payload = _ConditionPayload(identity, specifications, {}, workbook_signature, signature)
     if cache is not None:
@@ -231,7 +231,7 @@ def _read_payload_columns(
     if needed:
         path = workbook.parent.resolve() / payload.descriptor["path"]
         try:
-            if _xlsx._workbook_signature_or_none(path) != payload.companion_signature:
+            if _xlsx.workbook_signature(path) != payload.companion_signature:
                 raise ConditionDataError("Condition data changed before its columns were read; retry the operation.")
             encodings = dict(zip(specification["columns"], specification["encodings"], strict=True))
             with ExitStack() as handles:
@@ -254,8 +254,8 @@ def _read_payload_columns(
                     if not validate_only:
                         decoded[column] = value
             if (
-                _xlsx._workbook_signature_or_none(path) != payload.companion_signature
-                or _xlsx._workbook_signature_or_none(workbook) != payload.workbook_signature
+                _xlsx.workbook_signature(path) != payload.companion_signature
+                or _xlsx.workbook_signature(workbook) != payload.workbook_signature
             ):
                 raise ConditionDataError("Condition data changed while its columns were read; retry the operation.")
             if not validate_only:
@@ -302,7 +302,7 @@ def validate_condition_companion(
                if len(payload.columns.get(name, {})) != len(sheet["columns"])]
     if pending:
         # Scoped readers keep the decoded columns and their defensive-copy contract.
-        validate_only = _xlsx._ACTIVE_XLSX_READ_CACHE.get() is None
+        validate_only = _xlsx.ACTIVE_READ_CACHE.get() is None
         with (_live_column_stream(workbook, payload) if for_publication else nullcontext()) as stream:
             for name, columns in pending:
                 # Reparse the live ZIP directory for each sheet: an in-place edit
@@ -334,7 +334,7 @@ def read_condition_sheet_header(workbook_path: str | Path, *, sheet_name: str) -
     workbook = Path(workbook_path)
     descriptor = _read_manifest(workbook)
     if descriptor is None or sheet_name not in descriptor["sheets"]:
-        return _xlsx._read_xlsx_sheet_header_raw(workbook, sheet_name=sheet_name)
+        return _xlsx.read_worksheet_header(workbook, sheet_name=sheet_name)
     return list(_companion_payload(workbook, descriptor).specifications[sheet_name]["columns"])
 
 
@@ -347,13 +347,13 @@ def read_condition_sheet_selected_columns(
     workbook = Path(workbook_path)
     descriptor = _read_manifest(workbook)
     if descriptor is None or sheet_name not in descriptor["sheets"]:
-        return _xlsx._read_xlsx_sheet_selected_columns_raw(
+        return _xlsx.read_worksheet_selected_columns(
             workbook, sheet_name=sheet_name, required_columns=required_columns, require_all=require_all,
             included_electrodes_upper=included_electrodes_upper, electrode_column=electrode_column, timing_details=timing_details,
         )
     payload = _companion_payload(workbook, descriptor)
     available = payload.specifications[sheet_name]["columns"]
-    requested = _xlsx._unique_requested_columns(required_columns)
+    requested = _xlsx.unique_requested_columns(required_columns)
     missing = [column for column in requested if column not in available]
     if require_all and missing:
         raise _xlsx.MissingXlsxColumnsError(sheet_name, missing)
@@ -375,7 +375,7 @@ def read_condition_sheet_selected_columns(
             values = cached[column]
             selected[column] = (values.array if isinstance(values, pd.Series) else values)[mask]
         result = pd.DataFrame(selected)
-    _xlsx._add_timing_detail(timing_details, "condition_companion", started)
+    _xlsx.add_timing_detail(timing_details, "condition_companion", started)
     return result
 
 
@@ -385,7 +385,7 @@ def read_condition_sheet(workbook_path: str | Path, *, sheet_name: str) -> pd.Da
     workbook = Path(workbook_path)
     descriptor = _read_manifest(workbook)
     if descriptor is None or sheet_name not in descriptor["sheets"]:
-        _xlsx._reject_native_excel_fallback(workbook, sheet_name)
+        _xlsx.reject_native_excel_fallback(workbook, sheet_name)
         return pd.read_excel(workbook, sheet_name=sheet_name)
     payload = _companion_payload(workbook, descriptor)
     return _payload_columns(workbook, payload, sheet_name, payload.specifications[sheet_name]["columns"])

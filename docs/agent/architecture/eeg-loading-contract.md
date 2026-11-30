@@ -445,6 +445,8 @@ one BioSemi-style edge.
 signal headers for automatic analysis-window setup. It returns an exact rate,
 validates BDF structure and a common non-annotation data/stim grid, and reads no
 EEG samples or MNE Raw. Malformed headers and file-access errors propagate.
+When the Process action checks a project-wide analysis window, it probes each
+unique source once, including the selected file in single-file mode.
 Existing not-started recordings retain their explicit exclusion policy. The
 processing setup rejects nonterminating fractional rates that cannot retain
 their exact identity through the current runtime's decimal float grid.
@@ -464,6 +466,11 @@ preload_path=None, preload_in_memory=False, acquisition_settings=None)` expects:
 
 The canonical active import path is
 `Main_App.io.load_utils.load_eeg_file`.
+
+Preflight QC and full loading select the hardware adapter through
+`io.hardware_loader.project_hardware_reader`. The ActiveTwo 64 route applies
+the same full-header channel validation and montage setup in both modes. The
+preflight context owns its lazy reader. Processing owns its completed preload.
 
 Condition-aware preflight QC has a separate opt-in entry point:
 

@@ -1323,6 +1323,13 @@ def sync_frequency_domain_qc_automatic_state(
         return state
 
 
+def apply_frequency_domain_outputs_stale(manifest: dict, *, reason: str) -> None:
+    """Invalidate derivatives inside the caller's manifest transaction."""
+    state = _metadata_from_manifest(manifest)
+    state.update(downstream_outputs_stale=True, stale_reason=str(reason), stale_at=_now_utc_iso())
+    _set_metadata_in_manifest(manifest, state)
+
+
 def mark_frequency_domain_outputs_stale(
     project_root: str | Path,
     *,
@@ -1332,11 +1339,7 @@ def mark_frequency_domain_outputs_stale(
     manifest_path = root / "project.json"
     with project_manifest_transaction(manifest_path):
         manifest = _read_manifest(manifest_path)
-        state = _metadata_from_manifest(manifest)
-        state["downstream_outputs_stale"] = True
-        state["stale_reason"] = str(reason)
-        state["stale_at"] = _now_utc_iso()
-        _set_metadata_in_manifest(manifest, state)
+        apply_frequency_domain_outputs_stale(manifest, reason=reason)
         _write_manifest_if_changed(manifest_path, manifest)
 
 
@@ -4468,6 +4471,7 @@ __all__ = [
     "load_frequency_domain_qc_state",
     "load_current_frequency_qc_review_evidence",
     "mark_frequency_domain_outputs_current",
+    "apply_frequency_domain_outputs_stale",
     "mark_frequency_domain_outputs_stale",
     "require_frequency_domain_qc_complete",
     "resolve_frequency_qc_coverage_decisions",

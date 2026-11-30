@@ -31,7 +31,7 @@ def _worker_without_qt(monkeypatch, tmp_path):
     namespace = {"Path": Path, "logger": logging.getLogger(__name__),
                  "run_processing_harmonic_selection_qc": select}
     exec(compile(ast.Module(body=[run], type_ignores=[]), str(WORKER_PATH), "exec"), namespace)
-    downstream = ModuleType("Main_App.workers.post_processing_pipeline_worker")
+    downstream = ModuleType("Main_App.processing.post_processing_pipeline")
     downstream.POST_PROCESSING_PHASE_COUNT = 3
     downstream.run_postprocessing_from_selection = Mock()
     monkeypatch.setitem(sys.modules, downstream.__name__, downstream)
@@ -82,8 +82,7 @@ def test_recalculation_reports_full_audit_failure_by_project_type(monkeypatch, t
 
     pipeline = _pipeline_without_qt(tmp_path, failed_step="analysis_ready_full_audit", repeated_session=repeated_session)
     pipeline._resume_from_selection = True
-    pipeline.run()
-    export_result = pipeline.finished.emit.call_args.args[0]
+    export_result = pipeline.run()
     worker, _, _, downstream, report = _worker_without_qt(monkeypatch, tmp_path)
     downstream.run_postprocessing_from_selection.return_value = export_result
 

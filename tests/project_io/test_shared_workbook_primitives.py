@@ -9,7 +9,7 @@ import zipfile
 import pandas as pd
 import pytest
 
-from Main_App.io import spectral_workbook, xlsx_selected_reader, xlsx_xml
+from Main_App.io import spectral_workbook, xlsx_selected_reader, xlsx_worksheet, xlsx_xml
 from Tools.Plot_Generator import full_snr_reader
 
 
@@ -79,7 +79,7 @@ def test_readers_use_one_decoder_and_legacy_module_is_same_object(monkeypatch):
     assert full_snr_reader._read_full_snr_sheet_read_only is spectral_workbook.read_full_snr_sheet
     for name in ('_cell_text', '_cell_number', '_row_values_by_column', '_load_shared_strings'):
         assert getattr(spectral_workbook, name) is getattr(xlsx_xml, name)
-        assert getattr(xlsx_selected_reader, name) is getattr(xlsx_xml, name)
+        assert getattr(xlsx_worksheet, name) is getattr(xlsx_xml, name)
     marker = object()
     monkeypatch.setattr(full_snr_reader, '_load_shared_strings', marker)
     assert spectral_workbook._load_shared_strings is marker
@@ -154,5 +154,5 @@ def test_duplicate_sheet_resolution_retains_each_readers_existing_policy():
             '<Relationship Id="r2" Target="/xl/worksheets/last.xml"/>'
             '</Relationships>'
         ))
-        assert xlsx_selected_reader._worksheet_member(archive, 'same') == 'xl/worksheets/first.xml'
+        assert xlsx_worksheet._worksheet_member(archive, 'same') == 'xl/worksheets/first.xml'
         assert spectral_workbook._worksheet_members(archive)['same'] == 'xl/worksheets/last.xml'

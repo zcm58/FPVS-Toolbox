@@ -11,7 +11,7 @@ import pandas as pd
 import pytest
 
 import Main_App
-import Main_App.io.xlsx_selected_reader as selected_reader
+from Main_App.io import xlsx_worksheet as selected_reader
 from Main_App.io import (
     MissingXlsxColumnsError,
     read_xlsx_sheet_header,
@@ -320,7 +320,7 @@ def test_workbook_signature_detects_same_size_mtime_replacement(
     replacement = tmp_path / "replacement.xlsx"
     workbook.write_bytes(b"original")
     original_stat = workbook.stat()
-    original_signature = selected_reader._workbook_signature_or_none(workbook)
+    original_signature = selected_reader.workbook_signature(workbook)
 
     replacement.write_bytes(b"replaced")
     os.utime(
@@ -333,7 +333,7 @@ def test_workbook_signature_detects_same_size_mtime_replacement(
         ns=(original_stat.st_atime_ns, original_stat.st_mtime_ns),
     )
     replacement_stat = workbook.stat()
-    replacement_signature = selected_reader._workbook_signature_or_none(workbook)
+    replacement_signature = selected_reader.workbook_signature(workbook)
 
     assert replacement_stat.st_size == original_stat.st_size
     assert replacement_stat.st_mtime_ns == original_stat.st_mtime_ns
@@ -345,7 +345,7 @@ def test_run_scoped_cache_does_not_store_a_read_changed_in_flight(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     workbook = _write_metric_workbook(tmp_path)
-    original_signature = selected_reader._workbook_signature_or_none(workbook)
+    original_signature = selected_reader.workbook_signature(workbook)
     assert original_signature is not None
     changed_signature = replace(
         original_signature,
@@ -358,7 +358,7 @@ def test_run_scoped_cache_does_not_store_a_read_changed_in_flight(
 
     monkeypatch.setattr(
         selected_reader,
-        "_workbook_signature_or_none",
+        "workbook_signature",
         changing_signature,
     )
     read_count = 0

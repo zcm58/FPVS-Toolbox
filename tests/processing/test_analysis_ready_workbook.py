@@ -15,6 +15,7 @@ from openpyxl.styles import Alignment, Font, PatternFill
 from openpyxl.utils import get_column_letter
 
 import Main_App.exports.analysis_ready_workbook as export_module
+from Main_App.exports import released_harmonics
 from Main_App.exports.analysis_ready_workbook import (
     ANALYSIS_READY_WORKBOOK_NAME,
     write_analysis_ready_workbook,
@@ -242,7 +243,7 @@ def _selection_metadata() -> dict[str, object]:
 @pytest.fixture(autouse=True)
 def _accepted_harmonic_selection(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(
-        export_module,
+        released_harmonics,
         "_load_current_processing_selection_metadata",
         lambda _root: _selection_metadata(),
     )
@@ -827,7 +828,7 @@ def test_full_audit_rejects_semantically_modified_harmonic_metadata(
     tampered = _selection_metadata()
     tampered["included_harmonics_hz"] = [1.2]
 
-    frames, source = export_module._load_selection_frames(
+    frames, source = released_harmonics.load_selection_frames(
         tmp_path,
         selection_metadata=accepted,
         expected_release_fingerprint="test-final-release",
@@ -836,7 +837,7 @@ def test_full_audit_rejects_semantically_modified_harmonic_metadata(
     assert source == "processing-time metadata"
 
     with pytest.raises(RuntimeError, match="differs from the current persisted"):
-        export_module._load_selection_frames(
+        released_harmonics.load_selection_frames(
             tmp_path,
             selection_metadata=tampered,
             expected_release_fingerprint="test-final-release",

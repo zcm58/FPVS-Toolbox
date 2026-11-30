@@ -3,10 +3,11 @@
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
-import hashlib
 import json
 from pathlib import Path
 from typing import Any, TYPE_CHECKING
+
+from Main_App.processing.processing_fingerprint import fingerprint_digest, processing_fingerprint_payload
 
 if TYPE_CHECKING:
     from Main_App.processing.recording_discovery import RawFileInfo
@@ -40,11 +41,6 @@ _AFTER_PLAN_FIELDS = {
 }
 
 
-def _digest(value: Any) -> str:
-    encoded = json.dumps(value, sort_keys=True, separators=(",", ":"), default=str).encode("utf-8")
-    return hashlib.sha256(encoded).hexdigest()
-
-
 def _select(value: Any, owners: set[str]) -> Any:
     if isinstance(value, Mapping):
         return {key: item for key, item in value.items() if str(key).casefold() in owners}
@@ -69,7 +65,7 @@ def recording_settings_receipts(payload: Mapping, files: Sequence[RawFileInfo]) 
         common[section] = local
     # A different acquisition design or condition schema is deliberately included
     # in the common identity until the per-record interpretation can be proven.
-    shared_digest = _digest(common)
+    shared_digest = fingerprint_digest(common)
     receipts = {}
     for info in files:
         participant = {info.subject_id.casefold()}
@@ -89,10 +85,10 @@ def recording_settings_receipts(payload: Mapping, files: Sequence[RawFileInfo]) 
         for key, value in review.items():
             selected = _select(value, owners[_REVIEW_OWNERS[key]])
             if selected:
-                review_digests[key] = _digest(selected)
+                review_digests[key] = fingerprint_digest(selected)
         receipts[info.processing_id] = {
             "version": 1,
-            "settings": _digest([shared_digest, selections, info.subject_id, info.processing_id, info.group]),
+            "settings": fingerprint_digest([shared_digest, selections, info.subject_id, info.processing_id, info.group]),
             "review": review_digests,
         }
     return receipts
@@ -115,7 +111,6 @@ def recover_recording_settings(project: Any, ledger: Mapping, files: Sequence[Ra
     from Main_App.processing.expected_processing_ledger import (
         EXPECTED_RECORDING_CONDITION_PLAN_LEDGER_KEY, ExpectedRecordingConditionPlan,
     )
-    from Main_App.processing.processing_ledger import _processing_fingerprint_payload
     from Main_App.processing.recording_condition_outcomes import CELL_BLOCKED, load_recording_condition_outcomes
 
     root = Path(project.project_root)
@@ -130,14 +125,14 @@ def recover_recording_settings(project: Any, ledger: Mapping, files: Sequence[Ra
             or stored["settings"]["_fpvs_expected_plan_run_id"] != expected.run_id
         ):
             return {}
-        historical = _processing_fingerprint_payload(project, settings, stored["event_map"])
+        historical = processing_fingerprint_payload(project, settings, stored["event_map"])
         # Current project-wide inputs either reproduce the original hash, or only
         # per-owner settings have changed. The run snapshot carries their old values.
-        if _digest(historical) != expected.processing_fingerprint:
+        if fingerprint_digest(historical) != expected.processing_fingerprint:
             for key in _PARTICIPANT_SETTINGS | _RECORDING_SETTINGS:
                 if key in settings and key in historical["project_preprocessing"]:
                     historical["project_preprocessing"][key] = settings[key]
-            if _digest(historical) != expected.processing_fingerprint:
+            if fingerprint_digest(historical) != expected.processing_fingerprint:
                 return {}
         outcomes = load_recording_condition_outcomes(ledger)
         if not outcomes or outcomes.expected_plan_fingerprint != expected.fingerprint or outcomes.expected_plan_run_id != expected.run_id:
@@ -173,11 +168,11 @@ def restore_retained_reviews(settings: dict, previous_settings: Mapping, record:
         owner = owners[_REVIEW_OWNERS[key]]
         current = _select(settings.get(key), owner)
         if current:
-            if _digest(current) != digest:
+            if fingerprint_digest(current) != digest:
                 missing.append(key)
             continue
         selected = _select(previous_settings.get(key), owner)
-        if not selected or _digest(selected) != digest:
+        if not selected or fingerprint_digest(selected) != digest:
             missing.append(key)
             continue
         if isinstance(selected, dict):

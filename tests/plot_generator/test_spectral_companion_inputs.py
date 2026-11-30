@@ -81,7 +81,7 @@ def _add_condition_companion(workbook: Path) -> dict:
 def test_snapshot_reuses_payload_but_keeps_two_fresh_integrity_boundaries(
     tmp_path, monkeypatch,
 ):
-    from Main_App.io import xlsx_read_cache_scope, xlsx_selected_reader
+    from Main_App.io import xlsx_read_cache_scope, xlsx_worksheet
     from Main_App.io.condition_data import condition_companion_identity
     from Main_App.io.spectral_data import spectral_companion_identity
 
@@ -110,11 +110,11 @@ def test_snapshot_reuses_payload_but_keeps_two_fresh_integrity_boundaries(
     with xlsx_read_cache_scope():
         spectral_companion_identity(workbook)
         condition_companion_identity(workbook)
-        ambient = xlsx_selected_reader._ACTIVE_XLSX_READ_CACHE.get()
+        ambient = xlsx_worksheet.ACTIVE_READ_CACHE.get()
         monkeypatch.setattr(hashlib, "file_digest", digest)
         monkeypatch.setattr(np.lib.npyio.NpzFile, "__getitem__", read_array)
         snapshot = capture_stable_source_snapshot(workbook)
-        assert xlsx_selected_reader._ACTIVE_XLSX_READ_CACHE.get() is ambient
+        assert xlsx_worksheet.ACTIVE_READ_CACHE.get() is ambient
         expected = Counter({spectral["path"]: 2, condition["path"]: 2})
         assert hashes == expected
         assert dense_spectral_reads == Counter({"sheet0_values": 1, "sheet1_values": 1})
@@ -125,7 +125,7 @@ def test_snapshot_reuses_payload_but_keeps_two_fresh_integrity_boundaries(
         assert verify_source_snapshot_after_read(workbook, snapshot=snapshot) == snapshot.identity
         assert hashes == Counter({spectral["path"]: 1, condition["path"]: 1})
         assert not dense_spectral_reads
-        assert xlsx_selected_reader._ACTIVE_XLSX_READ_CACHE.get() is ambient
+        assert xlsx_worksheet.ACTIVE_READ_CACHE.get() is ambient
 
 
 def test_snapshot_preserves_numeric_bits_metadata_and_detached_frames(tmp_path):
@@ -161,7 +161,7 @@ def test_snapshot_preserves_numeric_bits_metadata_and_detached_frames(tmp_path):
 def test_fresh_snapshot_boundaries_reject_same_signature_corruption_with_warm_caller(
     tmp_path, monkeypatch, companion_kind, boundary,
 ):
-    from Main_App.io import xlsx_read_cache_scope, xlsx_selected_reader
+    from Main_App.io import xlsx_read_cache_scope, xlsx_worksheet
     from Main_App.io.condition_data import condition_companion_identity
     from Main_App.io.spectral_data import spectral_companion_identity
 
@@ -173,7 +173,7 @@ def test_fresh_snapshot_boundaries_reject_same_signature_corruption_with_warm_ca
         spectral_companion_identity(workbook)
         condition_companion_identity(workbook)
         snapshot = capture_stable_source_snapshot(workbook)
-        original_signature = xlsx_selected_reader._workbook_signature_or_none
+        original_signature = xlsx_worksheet.workbook_signature
         frozen_signature = original_signature(damaged)
         before = damaged.stat()
         content = bytearray(damaged.read_bytes())
@@ -186,7 +186,7 @@ def test_fresh_snapshot_boundaries_reject_same_signature_corruption_with_warm_ca
         def signature(path):
             return frozen_signature if Path(path) == damaged else original_signature(path)
 
-        monkeypatch.setattr(xlsx_selected_reader, "_workbook_signature_or_none", signature)
+        monkeypatch.setattr(xlsx_worksheet, "workbook_signature", signature)
         with pytest.raises(SNRPublicationError, match="[Cc]ompanion"):
             if boundary == "capture":
                 capture_stable_source_snapshot(workbook)
@@ -198,14 +198,14 @@ def test_fresh_snapshot_boundaries_reject_same_signature_corruption_with_warm_ca
 def test_snapshot_rejects_companion_corruption_after_last_sheet_read(
     tmp_path, monkeypatch, companion_kind,
 ):
-    from Main_App.io import spectral_data, xlsx_selected_reader
+    from Main_App.io import spectral_data, xlsx_worksheet
 
     workbook = tmp_path / "P01.xlsx"
     spectral, _frames = _spectral_workbook(workbook)
     condition = _add_condition_companion(workbook)
     damaged = workbook.with_name((spectral if companion_kind == "spectral" else condition)["path"])
     original_read = spectral_data.read_spectral_sheet
-    original_signature = xlsx_selected_reader._workbook_signature_or_none
+    original_signature = xlsx_worksheet.workbook_signature
     frozen_signature = original_signature(damaged)
 
     def read_and_corrupt(path, *, sheet_name):
@@ -218,7 +218,7 @@ def test_snapshot_rejects_companion_corruption_after_last_sheet_read(
 
     monkeypatch.setattr(spectral_data, "read_spectral_sheet", read_and_corrupt)
     monkeypatch.setattr(
-        xlsx_selected_reader, "_workbook_signature_or_none",
+        xlsx_worksheet, "workbook_signature",
         lambda path: frozen_signature if Path(path) == damaged else original_signature(path),
     )
     with pytest.raises(SNRPublicationError, match="[Cc]ompanion"):
@@ -270,16 +270,16 @@ def test_malformed_native_manifest_is_not_treated_as_legacy_placeholder(tmp_path
 
 
 def test_snapshot_cancellation_restores_callers_read_scope(tmp_path):
-    from Main_App.io import xlsx_read_cache_scope, xlsx_selected_reader
+    from Main_App.io import xlsx_read_cache_scope, xlsx_worksheet
     from Tools.Plot_Generator.source_identity import SNRPublicationCancelled
 
     workbook = tmp_path / "P01.xlsx"
     _spectral_workbook(workbook)
     with xlsx_read_cache_scope():
-        ambient = xlsx_selected_reader._ACTIVE_XLSX_READ_CACHE.get()
+        ambient = xlsx_worksheet.ACTIVE_READ_CACHE.get()
         with pytest.raises(SNRPublicationCancelled):
             capture_stable_source_snapshot(workbook, cancellation_checkpoint=lambda: True)
-        assert xlsx_selected_reader._ACTIVE_XLSX_READ_CACHE.get() is ambient
+        assert xlsx_worksheet.ACTIVE_READ_CACHE.get() is ambient
 
 
 @pytest.mark.parametrize("sheet,reader", [

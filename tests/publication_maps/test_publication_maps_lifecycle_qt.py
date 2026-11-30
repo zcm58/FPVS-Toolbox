@@ -640,6 +640,35 @@ def test_fixed_bca_range_is_opt_in(
 
 
 @pytest.mark.qt
+@pytest.mark.parametrize("metric", ["bca", "snr"])
+def test_fixed_range_controls_block_and_restore_preview_and_export(qtbot, monkeypatch, tmp_path, metric):
+    _host, page = _build_page(qtbot, monkeypatch, tmp_path)
+    getattr(page, f"metric_{metric}_check").setChecked(True)
+    fixed = getattr(page, f"fixed_{metric}_range_check")
+    lower = getattr(page, f"{metric}_vmin_spin")
+    upper = getattr(page, f"{metric}_vmax_spin")
+    fixed.setChecked(True)
+    previous_upper = upper.value()
+    upper.setValue(lower.value())
+
+    assert not page.view_3d_btn.isEnabled()
+    assert not page.run_btn.isEnabled()
+    assert f"upper {metric.upper()} range limit" in page.status_label.text()
+    errors = []
+    monkeypatch.setattr(page, "_show_validation_error", errors.append)
+    page._start_run(preview_only=True)
+    page._start_run()
+    assert errors == [page.status_label.text()] * 2
+
+    fixed.setChecked(False)
+    assert page.view_3d_btn.isEnabled() and page.run_btn.isEnabled()
+    fixed.setChecked(True)
+    assert not page.view_3d_btn.isEnabled()
+    upper.setValue(previous_upper)
+    assert page.view_3d_btn.isEnabled() and page.run_btn.isEnabled()
+
+
+@pytest.mark.qt
 def test_single_group_profile_hides_only_two_group_layout_option(
     qtbot,
     monkeypatch,

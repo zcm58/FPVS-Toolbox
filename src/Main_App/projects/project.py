@@ -11,6 +11,10 @@ from copy import deepcopy
 from pathlib import Path
 from typing import Any, Dict, Mapping
 
+from .manifest_roster import (
+    PROJECT_SCHEMA_VERSION, REPEATED_SESSION_PROJECT_SCHEMA_VERSION as REPEATED_SESSION_PROJECT_SCHEMA_VERSION,
+    _group_lock_fingerprint, _recordings_lock_fingerprint, _relativize, prepare_manifest_roster,
+)
 from .manifest_store import manifest_file_path, project_manifest_transaction
 from .hardware import (
     HARDWARE_SETTINGS_KEYS, brain_products_qc_defaults, hardware_supports_calibrated_qc,
@@ -59,8 +63,6 @@ from .recordings import (
 EXCEL_SUBFOLDER_NAME = "1 - Excel Data Files"
 SNR_SUBFOLDER_NAME = "2 - SNR Plots"
 STATS_SUBFOLDER_NAME = "3 - Statistical Analysis Results"
-PROJECT_SCHEMA_VERSION = "2.1.0"
-REPEATED_SESSION_PROJECT_SCHEMA_VERSION = "2.2.0"
 _LEGACY_BANDPASS_WARNED: set[Path] = set()
 logger = logging.getLogger(__name__)
 
@@ -127,103 +129,6 @@ def _resolve_subpath(project_root: Path, value: str) -> Path:
     """Manifest -> absolute path. Relative values resolve against project_root."""
     p = Path(value)
     return p if p.is_absolute() else (project_root / p).resolve()
-
-
-def _relativize(project_root: Path, p: Path) -> str:
-    """
-    Absolute runtime path -> manifest-safe string.
-    If inside project_root, store as relative. Else keep absolute.
-    """
-    try:
-        pr = project_root.resolve()
-        pp = Path(p).resolve()
-        if pr == pp or pr in pp.parents:
-            return os.fspath(pp.relative_to(pr))
-    except Exception:
-        pass
-    return os.fspath(p)
-
-
-def _group_lock_fingerprint(groups: Mapping[str, Mapping[str, Any]]) -> str:
-    """Return a stable fingerprint for the complete locked group definition."""
-
-    payload = [
-        {
-            "group_id": group_id,
-            "label": str(info.get("label") or ""),
-            "folder_name": str(info.get("folder_name") or ""),
-            "raw_input_folder": os.path.normcase(
-                os.fspath(Path(info["raw_input_folder"]).resolve(strict=False))
-            ),
-            "description": str(info.get("description") or ""),
-        }
-        for group_id, info in sorted(groups.items())
-    ]
-    encoded = json.dumps(
-        payload,
-        separators=(",", ":"),
-        sort_keys=True,
-        ensure_ascii=False,
-    ).encode("utf-8")
-    return hashlib.sha256(encoded).hexdigest()
-
-
-def _recordings_lock_fingerprint(
-    sessions: Mapping[str, Mapping[str, Any]],
-    sources: Mapping[str, Mapping[str, Any]],
-    recordings: Mapping[str, Mapping[str, Any]],
-) -> str:
-    """Return a stable fingerprint for locked repeated-session assignments."""
-
-    payload = {
-        "sessions": [
-            {
-                "session_id": session_id,
-                "label": str(info.get("label") or ""),
-                "visit_index": int(info["visit_index"]),
-            }
-            for session_id, info in sorted(sessions.items())
-        ],
-        "recording_sources": [
-            {
-                **({"reviewed_files_only": True} if info.get("reviewed_files_only") else {}),
-                "source_id": source_id,
-                "group_id": str(info["group_id"]),
-                "session_id": str(info["session_id"]),
-                "raw_input_folder": os.path.normcase(
-                    os.fspath(
-                        Path(info["raw_input_folder"]).resolve(strict=False)
-                    )
-                ),
-            }
-            for source_id, info in sorted(sources.items())
-        ],
-        "recordings": [
-            {
-                "recording_id": recording_id,
-                "participant_id": str(info["participant_id"]),
-                "session_id": str(info["session_id"]),
-                "source_id": str(info["source_id"]),
-                "raw_file": os.path.normcase(
-                    os.fspath(Path(info["raw_file"]).resolve(strict=False))
-                ),
-                "visit_index": int(info["visit_index"]),
-                "days_from_baseline": (
-                    float(info["days_from_baseline"])
-                    if info.get("days_from_baseline") is not None
-                    else None
-                ),
-            }
-            for recording_id, info in sorted(recordings.items())
-        ],
-    }
-    encoded = json.dumps(
-        payload,
-        separators=(",", ":"),
-        sort_keys=True,
-        ensure_ascii=False,
-    ).encode("utf-8")
-    return hashlib.sha256(encoded).hexdigest()
 
 
 def _write_manifest_if_changed(manifest_path: Path, data: Dict[str, Any]) -> bool:
@@ -1043,7 +948,6 @@ class Project:
                 "Project options.mode must be either 'single' or 'batch'."
             )
         normalized_opts["mode"] = mode
-        self.options = normalized_opts
         data["options"] = normalized_opts
 
         # Preprocessing: ensure dict type
@@ -1079,7 +983,6 @@ class Project:
         normalized_frequency_protocol = normalize_frequency_protocol(
             live_frequency_protocol
         )
-        self.frequency_protocol = normalized_frequency_protocol
         if (
             normalized_frequency_protocol.status
             == FREQUENCY_PROTOCOL_STATUS_CONFIRMATION_REQUIRED
@@ -1090,12 +993,10 @@ class Project:
             data.pop("frequency_protocol", None)
         else:
             data["frequency_protocol"] = normalized_frequency_protocol.to_manifest()
-            self._frequency_protocol_was_persisted = True
 
         normalized_experimental_qc = normalize_experimental_qc_settings(
             getattr(self, "experimental_qc_settings", None)
         )
-        self.experimental_qc_settings = normalized_experimental_qc
         data["experimental_qc"] = normalized_experimental_qc.to_manifest()
 
         # Persist the live event map from runtime state, normalized to {str: int}
@@ -1127,194 +1028,7 @@ class Project:
         merged_sub = DEFAULTS["subfolders"].copy()
         merged_sub.update(sub_out)
         data["subfolders"] = merged_sub
-        if getattr(self, "groups_locked", False):
-            data["groups_locked"] = True
-            if getattr(self, "groups_locked_at", None):
-                data["groups_locked_at"] = str(self.groups_locked_at)
-        else:
-            data.pop("groups_locked", None)
-            data.pop("groups_locked_at", None)
-            data.pop("groups_lock_fingerprint", None)
-
-        # Groups metadata persisted with stable relative paths when possible
-        groups_out: Dict[str, Dict[str, Any]] = {}
-        groups_live = getattr(self, "groups", {}) or {}
-        normalized_groups, group_aliases = normalize_project_groups(
-            self.project_root,
-            groups_live,
-        )
-        current_group_fingerprint = _group_lock_fingerprint(normalized_groups)
-        if getattr(self, "groups_locked", False):
-            locked_fingerprint = getattr(
-                self,
-                "_groups_lock_fingerprint",
-                None,
-            )
-            if (
-                locked_fingerprint is not None
-                and locked_fingerprint != current_group_fingerprint
-            ):
-                raise ValueError(
-                    "Locked project group definitions cannot be changed. Restore "
-                    "the registered group layout or create a new project."
-                )
-            self._groups_lock_fingerprint = current_group_fingerprint
-            data["groups_lock_fingerprint"] = current_group_fingerprint
-        self.groups = normalized_groups
-        for group_id, info in normalized_groups.items():
-            group_out: Dict[str, Any] = {
-                "label": str(info["label"]),
-                "folder_name": str(info["folder_name"]),
-                "raw_input_folder": _relativize(
-                    self.project_root,
-                    Path(info["raw_input_folder"]),
-                ),
-            }
-            if info.get("description"):
-                group_out["description"] = str(info["description"])
-            groups_out[group_id] = group_out
-        if groups_out:
-            data["groups"] = groups_out
-            data.pop("input_folder", None)
-        else:
-            data.pop("groups", None)
-            data["input_folder"] = _relativize(self.project_root, current_input)
-
-        # Participants metadata
-        participants_out: Dict[str, Dict[str, Any]] = {}
-        participants_live = getattr(self, "participants", {}) or {}
-        normalized_participants = normalize_project_participants(
-            self.project_root,
-            participants_live,
-            normalized_groups,
-            group_aliases,
-        )
-        self.participants = normalized_participants
-        normalized_studies = normalize_source_studies(getattr(self, "source_studies", {}))
-        validate_source_participants(normalized_participants, normalized_studies)
-        if normalized_studies:
-            data["source_studies"] = normalized_studies
-        else:
-            data.pop("source_studies", None)
-        for participant_id, info in normalized_participants.items():
-            participant_out: Dict[str, Any] = {}
-            for key in ("source_study_id", "source_participant_id", "display_label"):
-                if key in info:
-                    participant_out[key] = info[key]
-            if info.get("group_id"):
-                participant_out["group_id"] = str(info["group_id"])
-            if info.get("raw_file"):
-                participant_out["raw_file"] = _relativize(
-                    self.project_root,
-                    Path(info["raw_file"]),
-                )
-            if participant_out:
-                participants_out[participant_id] = participant_out
-        if participants_out:
-            data["participants"] = participants_out
-        else:
-            data.pop("participants", None)
-
-        # Optional v2.2 repeated-session metadata. Legacy projects retain the
-        # exact v2.1 persisted shape until at least one of these mappings is used.
-        normalized_sessions = normalize_project_sessions(
-            getattr(self, "sessions", {}) or {}
-        )
-        normalized_sources = normalize_project_recording_sources(
-            self.project_root,
-            getattr(self, "recording_sources", {}) or {},
-            normalized_groups,
-            normalized_sessions,
-        )
-        normalized_recordings = normalize_project_recordings(
-            self.project_root,
-            getattr(self, "recordings", {}) or {},
-            normalized_groups,
-            normalized_participants,
-            normalized_sessions,
-            normalized_sources,
-        )
-        self.sessions = normalized_sessions
-        self.recording_sources = normalized_sources
-        self.recordings = normalized_recordings
-        has_recording_metadata = bool(
-            normalized_sessions or normalized_sources or normalized_recordings
-        )
-        current_recordings_fingerprint = _recordings_lock_fingerprint(
-            normalized_sessions,
-            normalized_sources,
-            normalized_recordings,
-        )
-        locked_recordings_fingerprint = getattr(
-            self,
-            "_recordings_lock_fingerprint",
-            None,
-        )
-        if (
-            getattr(self, "groups_locked", False)
-            and locked_recordings_fingerprint is not None
-            and locked_recordings_fingerprint != current_recordings_fingerprint
-        ):
-            raise ValueError(
-                "Locked project session, recording-source, and recording assignments "
-                "cannot be changed. Restore the registered repeated-session layout "
-                "or create a new project."
-            )
-        if has_recording_metadata:
-            data["schema_version"] = REPEATED_SESSION_PROJECT_SCHEMA_VERSION
-            data["sessions"] = {
-                session_id: {
-                    "label": str(info["label"]),
-                    "visit_index": int(info["visit_index"]),
-                }
-                for session_id, info in normalized_sessions.items()
-            }
-            data["recording_sources"] = {
-                source_id: {
-                    **({"reviewed_files_only": True} if info.get("reviewed_files_only") else {}),
-                    "group_id": str(info["group_id"]),
-                    "session_id": str(info["session_id"]),
-                    "raw_input_folder": _relativize(
-                        self.project_root,
-                        Path(info["raw_input_folder"]),
-                    ),
-                }
-                for source_id, info in normalized_sources.items()
-            }
-            recordings_out: Dict[str, Dict[str, Any]] = {}
-            for recording_id, info in normalized_recordings.items():
-                recording_out: Dict[str, Any] = {
-                    "participant_id": str(info["participant_id"]),
-                    "session_id": str(info["session_id"]),
-                    "source_id": str(info["source_id"]),
-                    "raw_file": _relativize(
-                        self.project_root,
-                        Path(info["raw_file"]),
-                    ),
-                    "visit_index": int(info["visit_index"]),
-                }
-                if info.get("days_from_baseline") is not None:
-                    recording_out["days_from_baseline"] = float(
-                        info["days_from_baseline"]
-                    )
-                recordings_out[recording_id] = recording_out
-            data["recordings"] = recordings_out
-
-            if getattr(self, "groups_locked", False):
-                self._recordings_lock_fingerprint = current_recordings_fingerprint
-                data["recordings_lock_fingerprint"] = (
-                    current_recordings_fingerprint
-                )
-            else:
-                self._recordings_lock_fingerprint = None
-                data.pop("recordings_lock_fingerprint", None)
-        else:
-            data["schema_version"] = PROJECT_SCHEMA_VERSION
-            data.pop("sessions", None)
-            data.pop("recording_sources", None)
-            data.pop("recordings", None)
-            data.pop("recordings_lock_fingerprint", None)
-            self._recordings_lock_fingerprint = None
+        roster = prepare_manifest_roster(self, data, current_input)
 
         # Use one validated, late disk snapshot for geometry, worker metadata,
         # and change detection. Unreadable or invalid manifests must not be
@@ -1378,9 +1092,13 @@ class Project:
 
             # Rebase only after a successful write or verified no-op. A failed save
             # must leave local geometry edits available for a later retry.
+            roster.publish(self, data)
+            self.options = normalized_opts
+            self.frequency_protocol = normalized_frequency_protocol
+            self._frequency_protocol_was_persisted = "frequency_protocol" in data
+            self.experimental_qc_settings = normalized_experimental_qc
             self.manifest = data
             self.preprocessing = normalized_pp
-            self.experimental_qc_settings = normalized_experimental_qc
             self._electrode_geometry_baseline = geometry
             self._processing_pipeline_baseline = deepcopy(pipeline)
             self._trigger_configuration_baseline = deepcopy({

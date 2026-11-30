@@ -9,6 +9,7 @@ from PySide6.QtCore import QThread
 from PySide6.QtWidgets import QMessageBox
 
 from Main_App.gui.open_paths import open_path_in_file_manager
+from Main_App.projects.preprocessing_review import save_reviewed_participant_exclusions
 from Main_App.projects.preprocessing_settings import (
     normalize_manual_excluded_participants,
 )
@@ -162,12 +163,13 @@ class PlotGeneratorWorkflowMixin(PlotGeneratorLifecycleMixin):
 
     def _offer_spectral_qc_participant_exclusions(self) -> None:
         candidates = whole_participant_exclusion_candidates(self._spectral_qc_flags)
-        if not candidates or self._project is None:
+        project = self._project
+        if not candidates or project is None:
             return
         identities = tuple(
             getattr(self, "_spectral_qc_analysis_identities", ())
         )
-        active_project_root = getattr(self._project, "project_root", None)
+        active_project_root = getattr(project, "project_root", None)
         if not identities or not all(
             managed_analysis_matches_active_project(
                 analysis_source_kind=source_kind,
@@ -193,7 +195,7 @@ class PlotGeneratorWorkflowMixin(PlotGeneratorLifecycleMixin):
             return
         candidate_pids = [str(item["pid"]) for item in candidates if item.get("pid")]
         current = normalize_manual_excluded_participants(
-            (self._project.preprocessing or {}).get("manual_excluded_participants", [])
+            (project.preprocessing or {}).get("manual_excluded_participants", [])
         )
         current_lookup = {pid.casefold() for pid in current}
         new_pids = [
@@ -218,13 +220,11 @@ class PlotGeneratorWorkflowMixin(PlotGeneratorLifecycleMixin):
         )
         if response != QMessageBox.Yes:
             return
-        updated = normalize_manual_excluded_participants([*current, *new_pids])
-        payload = dict(self._project.preprocessing or {})
-        payload["manual_excluded_participants"] = updated
         try:
-            self._project.update_preprocessing(payload)
-            self._project.save()
-        except Exception as exc:  # pragma: no cover - disk I/O error path
+            if self._project is not project:
+                raise ValueError("The active project changed. Review the exclusions in the intended project.")
+            reason = save_reviewed_participant_exclusions(project, new_pids)
+        except Exception as exc:
             logger.exception("Failed to save unexpected SNR peak participant exclusions.")
             QMessageBox.critical(
                 self,
@@ -232,30 +232,12 @@ class PlotGeneratorWorkflowMixin(PlotGeneratorLifecycleMixin):
                 f"Could not save participant exclusions: {exc}",
             )
             return
-        reason = (
-            "Manual participant exclusions changed after the current "
-            "frequency-domain outputs were created."
-        )
-        try:
-            from Main_App.processing.frequency_domain_qc import (
-                mark_frequency_domain_outputs_stale,
-            )
-
-            mark_frequency_domain_outputs_stale(
-                self._project.project_root,
-                reason=reason,
-            )
-        except Exception:  # pragma: no cover - defensive stale-marker path
-            logger.exception(
-                "Saved SNR participant exclusions but could not mark "
-                "frequency-domain outputs stale."
-            )
         self._append_log(
             "Added manual participant exclusion(s): " + ", ".join(new_pids)
         )
         self._post_processing_required_request = (
             reason,
-            str(self._project.project_root),
+            str(project.project_root),
         )
 
     def _generate(self) -> None:

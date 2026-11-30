@@ -15,6 +15,37 @@ from Main_App.io.pipeline_events import canonical_recording_events
 from tests.project_io.test_unicorn_raw import _fixture, _settings
 
 
+@pytest.mark.parametrize("platform", ["brain_products", "unicorn", "biosemi_active_three"])
+def test_public_preview_and_processing_agree_on_recording_and_channels(tmp_path, platform):
+    from Main_App.io.load_utils import load_eeg_file, open_preflight_eeg_file
+    from tests.bdf_factory import write_bdf
+    from tests.test_brain_products_reader import _write_bvcdf
+
+    settings = dict(project_root=str(tmp_path), hardware_platform=platform,
+                    hardware_confirmed=True, electrode_montage="recorded")
+    if platform == "brain_products":
+        source, _ = _write_bvcdf(tmp_path)
+    elif platform == "unicorn":
+        source = _fixture(tmp_path / "input.bdf")
+        settings = _project_settings(tmp_path)
+    else:
+        source = write_bdf(tmp_path / "input.bdf", variant="BDF", eeg_names=("Fz", "Cz", "EXG1"))
+        settings["channel_types"] = {"EXG1": "eog"}
+
+    host = SimpleNamespace(log=lambda *_args: None)
+    full = load_eeg_file(host, str(source), acquisition_settings=settings, preload_in_memory=True, raise_on_error=True)
+    try:
+        with open_preflight_eeg_file(host, str(source), acquisition_settings=settings) as preview:
+            assert full.preload and not preview.preload
+            assert full.ch_names == preview.ch_names
+            assert full.get_channel_types() == preview.get_channel_types()
+            assert full._fpvs_recording_contract == preview._fpvs_recording_contract
+            np.testing.assert_array_equal(full.get_data(), preview.get_data())
+            np.testing.assert_array_equal(canonical_recording_events(full), canonical_recording_events(preview))
+    finally:
+        close_brain_products_raw(full)
+
+
 def _project_settings(root, *, annotations=False):
     settings = _settings(annotations=annotations)
     settings.update(project_root=str(root), hardware_platform="unicorn",

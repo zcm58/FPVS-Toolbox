@@ -422,7 +422,7 @@ class PublicationMapsWindow(QWidget):
         )
         self.fixed_bca_range_check.setChecked(False)
         self.fixed_bca_range_check.stateChanged.connect(
-            lambda _state: self._toggle_metric_range_controls()
+            lambda _state: self._on_metric_selection_changed()
         )
 
         self.bca_vmin_spin = QDoubleSpinBox(section)
@@ -448,7 +448,7 @@ class PublicationMapsWindow(QWidget):
         )
         self.fixed_snr_range_check.setChecked(True)
         self.fixed_snr_range_check.stateChanged.connect(
-            lambda _state: self._toggle_metric_range_controls()
+            lambda _state: self._on_metric_selection_changed()
         )
 
         self.snr_vmin_spin = QDoubleSpinBox(section)
@@ -526,6 +526,7 @@ class PublicationMapsWindow(QWidget):
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setHorizontalSpacing(8)
         for spin in (lower_spin, upper_spin):
+            spin.valueChanged.connect(self._refresh_ready_state)
             spin.setMinimumWidth(104)
             spin.setMaximumWidth(132)
             spin.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Fixed)
@@ -982,8 +983,7 @@ class PublicationMapsWindow(QWidget):
         self._populate_group_combo()
         self._refresh_session_controls(dataset_index)
         self._populate_conditions_from_index()
-        self._set_ready_status()
-        self._update_run_state()
+        self._refresh_ready_state()
 
     def _refresh_session_controls(
         self,
@@ -1135,9 +1135,8 @@ class PublicationMapsWindow(QWidget):
         self._apply_ui_profile()
         if refresh_data and self._dataset_index is not None:
             self._populate_conditions_from_index()
-            self._set_ready_status()
         if refresh_data:
-            self._update_run_state()
+            self._refresh_ready_state()
 
     def _select_single_session_condition_on_mode_entry(self) -> None:
         if not self._session_comparison_active() or self.conditions_list.count() == 0:
@@ -1163,9 +1162,7 @@ class PublicationMapsWindow(QWidget):
     def _refresh_ready_state(self) -> None:
         """Refresh readiness and any first-tab summary affected by selection."""
 
-        self._update_run_state()
-        if self._dataset_index is not None and not self._busy:
-            self._set_ready_status()
+        self._update_run_state(refresh_status=True)
 
     def _session_selection_valid(self) -> bool:
         if self._session_control_error:
@@ -1212,34 +1209,17 @@ class PublicationMapsWindow(QWidget):
             for session_id in session_ids
         )
 
-    def _set_ready_status(self) -> None:
+    def _display_ready_status(self, selection_error: str | None, output_root_error: str | None) -> None:
         self.status_label.setVisible(True)
-        output_root_error = self._output_root_validation_error()
         if output_root_error is not None:
             self.status_label.set_text(output_root_error)
             self.status_label.set_variant("error")
             return
-        if self._session_control_error:
-            self.status_label.set_text(self._session_control_error)
-            self.status_label.set_variant("error")
+        if selection_error:
+            self.status_label.set_text(selection_error)
+            self.status_label.set_variant("error" if self._session_control_error else "warning")
             return
-        if not self._selected_conditions():
-            self.status_label.set_text("Select at least one condition.")
-            self.status_label.set_variant("warning")
-            return
-        if not self._selected_metrics():
-            self.status_label.set_text("Select at least one map type.")
-            self.status_label.set_variant("warning")
-            return
-        if self._session_state.repeated and not self._session_selection_valid():
-            self.status_label.set_text(
-                "Choose a valid canonical session selection. Session grids require "
-                "at least one condition and data in every selected condition × "
-                "group × session cell."
-            )
-            self.status_label.set_variant("warning")
-            return
-        if self._session_comparison_active() and self._session_selection_valid():
+        if self._session_comparison_active():
             self.status_label.set_text("")
             self.status_label.setVisible(False)
             return
@@ -1326,8 +1306,7 @@ class PublicationMapsWindow(QWidget):
                 self.group_combo.setCurrentIndex(all_index)
                 return
         self._populate_conditions_from_index()
-        self._set_ready_status()
-        self._update_run_state()
+        self._refresh_ready_state()
 
     def _request_groups(self) -> tuple[GroupInfo | None, ...]:
         dataset_index = self._dataset_index
@@ -1453,31 +1432,61 @@ class PublicationMapsWindow(QWidget):
         if hasattr(self, "group_comparison_check"):
             self._update_group_comparison_controls_state()
 
-    def _update_run_state(self) -> None:
+    def _update_run_state(self, *, refresh_status: bool = False) -> None:
         self._update_condition_summary()
-        ready = bool(self.input_root_edit.text().strip())
-        ready = ready and self._dataset_index is not None
-        ready = ready and bool(self._request_groups())
-        ready = ready and bool(self._selected_conditions())
-        ready = ready and bool(self._selected_metrics())
-        ready = ready and self._paired_conditions_valid()
-        ready = ready and self._group_comparison_valid()
-        ready = ready and self._session_selection_valid()
-        ready = ready and self._thread is None and not self._busy
-        self.view_3d_btn.setEnabled(ready)
-        self.run_btn.setEnabled(
-            ready and bool(self.output_root_edit.text().strip()) and self._output_root_validation_error() is None
-        )
+        idle = not self._busy and self._thread is None
+        selection_error = self._selection_error() if idle else None
+        preview_ready = idle and selection_error is None
+        show_status = refresh_status and idle and self._dataset_index is not None
+        destination_error = self._export_destination_error() if preview_ready or show_status else None
+        self.view_3d_btn.setEnabled(preview_ready)
+        self.run_btn.setEnabled(preview_ready and destination_error is None)
+        if show_status:
+            self._display_ready_status(selection_error, destination_error)
+
+    def _selection_error(self) -> str | None:
+        if not self.input_root_edit.text().strip() or self._dataset_index is None or not self._request_groups():
+            return "Refresh project data and select a canonical group before running."
+        if self._session_control_error:
+            return self._session_control_error
+        if not self._selected_conditions():
+            return "Select at least one condition."
+        metrics = self._selected_metrics()
+        if not metrics:
+            return "Select at least one map type."
+        if (
+            PublicationMetric.BCA in metrics
+            and self.fixed_bca_range_check.isChecked()
+            and not self._fixed_bca_range_is_valid()
+        ):
+            return "The upper BCA range limit must be greater than the lower limit."
+        if (
+            PublicationMetric.SNR in metrics
+            and self.fixed_snr_range_check.isChecked()
+            and not self._fixed_snr_range_is_valid()
+        ):
+            return "The upper SNR range limit must be greater than the lower limit."
+        if not self._paired_conditions_valid():
+            return "Select two different checked conditions for the paired scalp-map figure."
+        if not self._group_comparison_valid():
+            return (
+                "A two-group comparison requires All groups, exactly two canonical "
+                "groups, and exactly one checked condition with active workbooks in both groups."
+            )
+        if not self._session_selection_valid():
+            return (
+                "Choose a valid canonical session selection. Session grids require "
+                "at least one condition and data in every selected condition × group × session cell."
+            )
+        return None
+
+    def _export_destination_error(self) -> str | None:
+        if not self.output_root_edit.text().strip():
+            return "Select an output folder to export scalp maps."
+        return self._output_root_validation_error()
 
     def _on_output_root_changed(self, _text: str) -> None:
-        validation_error = self._output_root_validation_error()
-        if validation_error is not None:
-            self.status_label.setVisible(True)
-            self.status_label.set_text(validation_error)
-            self.status_label.set_variant("error")
-        elif self._dataset_index is not None:
-            self._set_ready_status()
-        self._update_run_state()
+        self._refresh_ready_state()
 
     def _output_root_validation_error(self) -> str | None:
         input_text = self.input_root_edit.text().strip()
@@ -1685,10 +1694,8 @@ class PublicationMapsWindow(QWidget):
             self.paired_figures_check.setChecked(False)
         self._update_all_groups_display_label()
         self.group_comparison_widget.setVisible(checked)
-        if self._dataset_index is not None:
-            self._set_ready_status()
         self._update_paired_controls_state()
-        self._update_run_state()
+        self._refresh_ready_state()
 
     def _group_comparison_valid(self) -> bool:
         if not hasattr(self, "group_comparison_check"):
@@ -1949,65 +1956,11 @@ class PublicationMapsWindow(QWidget):
     def _start_run(self, *, preview_only: bool = False) -> None:
         if self.has_active_generation():
             return
-        if not self._selected_conditions():
-            self._show_validation_error("Select at least one condition.")
-            return
-        selected_metrics = self._selected_metrics()
-        if not selected_metrics:
-            self._show_validation_error("Select at least one metric.")
-            return
-        if (
-            PublicationMetric.BCA in selected_metrics
-            and self.fixed_bca_range_check.isChecked()
-            and not self._fixed_bca_range_is_valid()
-        ):
-            self._show_validation_error(
-                "The upper BCA range limit must be greater than the lower limit.",
-            )
-            return
-        if (
-            PublicationMetric.SNR in selected_metrics
-            and self.fixed_snr_range_check.isChecked()
-            and not self._fixed_snr_range_is_valid()
-        ):
-            self._show_validation_error(
-                "The upper SNR range limit must be greater than the lower limit.",
-            )
-            return
-        if self.paired_figures_check.isChecked() and not self._paired_conditions_valid():
-            self._show_validation_error(
-                "Select two different checked conditions for the paired scalp-map figure.",
-            )
-            return
-        if (
-            self.group_comparison_check.isChecked()
-            and not self._group_comparison_valid()
-        ):
-            self._show_validation_error(
-                "A two-group comparison requires All groups, exactly two canonical "
-                "groups, and exactly one checked condition with active workbooks "
-                "in both groups."
-            )
-            return
-        if not self._session_selection_valid():
-            message = self._session_control_error or (
-                "Session comparison requires at least one condition, two distinct "
-                "canonical sessions, exactly two stable groups, and data in every "
-                "selected condition × group × session cell."
-            )
-            self._show_validation_error(message)
+        error = self._selection_error() or (None if preview_only else self._export_destination_error())
+        if error:
+            self._show_validation_error(error)
             return
         requests = self._collect_requests(preview_only=preview_only)
-        if not requests:
-            self._show_validation_error(
-                "Refresh project data and select a canonical group before running."
-            )
-            return
-        if not preview_only:
-            output_root_error = self._output_root_validation_error()
-            if output_root_error is not None:
-                self._show_validation_error(output_root_error)
-                return
         try:
             worker = PublicationMapsWorker(requests, preview_only=preview_only)
         except (OSError, RuntimeError, ValueError) as exc:

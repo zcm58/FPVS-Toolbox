@@ -78,3 +78,20 @@ def test_stats_focus_async(qtbot, monkeypatch):
     assert errors == []
     assert win._progress_updates
     assert win._focus_calls >= 1
+
+
+def test_cancelled_screening_keeps_completed_workbook_accessible(qtbot, tmp_path):
+    import pandas as pd
+
+    win = StatsWindow(project_dir=str(tmp_path))
+    qtbot.addWidget(win)
+    win.show()
+    saved = tmp_path / "numeric.xlsx"
+    pd.DataFrame({"value": [1.25]}).to_excel(saved, index=False)
+    win._store_native_step_payload(PipelineId.SINGLE, StepId.REPORT_BUNDLE, {
+        "numeric_exported": True, "exported": False, "export_path": str(saved),
+    })
+    win.on_analysis_finished(PipelineId.SINGLE, False, None, exports_ran=True, cancelled=True)
+    assert str(saved) in win.lbl_status.text()
+    assert win._last_export_path == str(saved)
+    assert win.export_copy_btn.isEnabled()

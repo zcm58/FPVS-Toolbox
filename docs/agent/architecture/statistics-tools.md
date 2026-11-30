@@ -57,6 +57,8 @@ Primary paths:
   The 3D option displays those same electrode aggregates on a bundled generic
   MakeHuman head aligned to the head-coordinate landmarks. The mesh
   is a display template. Its skin, ears and face provide anatomical context.
+  Preview and Export share the same settings checks, including the upper and
+  lower limits for each selected metric. Only Export requires an output folder.
   Front and back views share a color scale. The default 3D magnitude palette
   draws on the appearance of Figure 5A of Feuerriegel et al. (2018). The
   article does not specify the surface interpolation used for that figure.
@@ -168,7 +170,9 @@ Stats grouping:
   Data preparation verifies the processing-owned sources when it consumes them.
 - `workers/`: Qt worker wrappers and GUI-agnostic statistical job execution.
   `multigroup_workers.py` owns the prepared-data worker boundary used by both
-  native modes despite its historical filename.
+  native modes despite its historical filename. `report_worker.py` records the
+  actual path when the full or numeric-only report reaches disk. Cancellation
+  after publication keeps that path available to the controller and user.
 - `data/`: Stats-facing project scan adapters, project-root context, subject
   IDs, and missing input detection. Processed-workbook discovery, manifest
   group identity, and participant/group matching are owned by

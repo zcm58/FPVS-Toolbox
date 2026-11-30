@@ -40,11 +40,7 @@ from .dataset_scan import (
     workbook_location,
 )
 from .grouping import GroupInfo, ParticipantInfo, condition_output_folder_name
-from .preprocessing_settings import (
-    normalize_manual_excluded_participant_conditions,
-    normalize_manual_excluded_recording_conditions,
-    normalize_manual_excluded_recordings,
-)
+from .dataset_selection import WorkbookExclusions, matched_cohort
 from .recordings import (
     RecordingInfo,
     RecordingSourceInfo,
@@ -853,151 +849,39 @@ def load_project_dataset_index(dataset_path: str | Path) -> ProjectDatasetIndex:
             ),
         )
     )
-    excluded_pairs: set[tuple[str, str]] = set()
-    excluded_recording_ids: set[str] = set()
-    excluded_recording_pairs: set[tuple[str, str]] = set()
-    if manifest_view is not None:
-        preprocessing = manifest_view.get("preprocessing")
-        raw_exclusions = None
-        exclusion_key = "manual_excluded_participant_conditions"
-        if isinstance(preprocessing, Mapping):
-            for candidate_key in (
-                "manual_excluded_participant_conditions",
-                "excluded_participant_conditions",
-                "participant_condition_exclusions",
-            ):
-                if candidate_key in preprocessing:
-                    exclusion_key = candidate_key
-                    raw_exclusions = preprocessing[candidate_key]
-                    break
-        try:
-            normalized_exclusions = (
-                normalize_manual_excluded_participant_conditions(raw_exclusions)
-            )
-        except ValueError as exc:
-            raise DatasetIndexError(
-                "Invalid project.json preprocessing setting "
-                f"'{exclusion_key}' for {project_root}: {exc}"
-            ) from exc
-        excluded_pairs = {
-            (participant_id.casefold(), condition.casefold())
-            for participant_id, conditions in normalized_exclusions.items()
-            for condition in conditions
-        }
-        if isinstance(preprocessing, Mapping):
-            try:
-                excluded_recording_ids = {
-                    recording_id.casefold()
-                    for recording_id in normalize_manual_excluded_recordings(
-                        preprocessing.get("manual_excluded_recordings")
-                    )
-                }
-                normalized_recording_conditions = (
-                    normalize_manual_excluded_recording_conditions(
-                        preprocessing.get(
-                            "manual_excluded_recording_conditions"
-                        )
-                    )
-                )
-            except ValueError as exc:
-                raise DatasetIndexError(
-                    "Invalid recording-scoped preprocessing exclusion in "
-                    f"project.json for {project_root}: {exc}"
-                ) from exc
-            excluded_recording_pairs = {
-                (recording_id.casefold(), condition.casefold())
-                for recording_id, conditions in normalized_recording_conditions.items()
-                for condition in conditions
-            }
-
-    def _record_is_excluded(record: WorkbookRecord) -> bool:
-        participant_condition = (
-            record.participant_id.casefold(),
-            record.condition.casefold(),
-        )
-        if participant_condition in excluded_pairs:
-            return True
-        if record.recording_id is None:
-            return False
-        recording_key = record.recording_id.casefold()
-        return recording_key in excluded_recording_ids or (
-            recording_key,
-            record.condition.casefold(),
-        ) in excluded_recording_pairs
-
-    from Main_App.projects.studio_cohort import selected_recording_ids
-    selected = selected_recording_ids(manifest_view)
-    if selected is not None:
-        all_records = tuple(record for record in all_records if record.recording_id in selected)
-        recordings = {key: item for key, item in recordings.items() if key in selected}
-        people = {item.participant_id for item in recordings.values()}
-        visits = {item.session_id for item in recordings.values()}
-        source_ids = {item.source_id for item in recordings.values()}
-        participants = {key: item for key, item in participants.items() if key in people}
-        sessions = {key: item for key, item in sessions.items() if key in visits}
-        recording_sources = {key: item for key, item in recording_sources.items() if key in source_ids}
-    records = tuple(
-        record
-        for record in all_records
-        if not _record_is_excluded(record)
-    )
-    excluded_records = tuple(
-        record
-        for record in all_records
-        if _record_is_excluded(record)
-    )
-    for record in excluded_records:
+    exclusions = WorkbookExclusions.from_manifest(manifest_view, project_root)
+    cohort = matched_cohort(manifest_view, participants, sessions, recording_sources, recordings)
+    records = []
+    excluded_records = []
+    for record in all_records:
+        if cohort.recording_ids is not None and record.recording_id not in cohort.recording_ids:
+            continue
+        exclusion = exclusions.reason(record)
+        if exclusion is None:
+            records.append(record)
+            continue
+        excluded_records.append(record)
         identity = record.recording_id or record.participant_id
         key = (identity.casefold(), record.condition.casefold())
-        paths = duplicate_paths.get(key, [record.path])
-        unique_paths = tuple(
-            dict.fromkeys(Path(path).resolve(strict=False) for path in paths)
+        paths = duplicate_paths.get(key)
+        unique_paths = (record.path,) if paths is None else tuple(
+            dict.fromkeys(path.resolve(strict=False) for path in paths)
         )
-        participant_condition = (
-            record.participant_id.casefold(),
-            record.condition.casefold(),
-        )
-        recording_key = (
-            record.recording_id.casefold() if record.recording_id else None
-        )
-        if participant_condition in excluded_pairs:
-            code = "excluded_participant_condition"
-            message = (
-                f"Excluded {record.participant_id} / {record.condition} from "
-                "downstream workbook analyses by project QC decision."
-            )
-        elif recording_key in excluded_recording_ids:
-            code = "excluded_recording"
-            message = (
-                f"Excluded recording {record.recording_id} from downstream "
-                "workbook analyses by project QC decision."
-            )
-        else:
-            code = "excluded_recording_condition"
-            message = (
-                f"Excluded {record.recording_id} / {record.condition} from "
-                "downstream workbook analyses by project QC decision."
-            )
-        diagnostics.append(
-            DatasetDiagnostic(
-                code=code,
-                message=message,
-                paths=unique_paths,
-            )
-        )
+        code, message = exclusion
+        diagnostics.append(DatasetDiagnostic(code=code, message=message, paths=unique_paths))
     return ProjectDatasetIndex(
         project_root=project_root,
         excel_root=excel_root,
         scan_root=scan_root,
         manifest=manifest_view,
         groups=MappingProxyType(groups),
-        participants=MappingProxyType(participants),
-        workbooks=records,
-        excluded_workbooks=excluded_records,
+        participants=MappingProxyType(cohort.participants),
+        workbooks=tuple(records),
+        excluded_workbooks=tuple(excluded_records),
         diagnostics=tuple(diagnostics),
-        sessions=MappingProxyType(sessions),
-        recording_sources=MappingProxyType(recording_sources),
-        recordings=MappingProxyType(recordings),
+        sessions=MappingProxyType(cohort.sessions),
+        recording_sources=MappingProxyType(cohort.sources),
+        recordings=MappingProxyType(cohort.recordings),
     )
 
 

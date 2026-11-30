@@ -24,7 +24,11 @@ def __getattr__(name: str) -> Any:
         from Main_App.workers.processing_worker import PostProcessWorker
 
         return PostProcessWorker
-    if name in {"PostProcessingPipelineWorker", "run_postprocessing_from_selection"}:
+    if name == "run_postprocessing_from_selection":
+        from Main_App.processing.post_processing_pipeline import run_postprocessing_from_selection
+
+        return run_postprocessing_from_selection
+    if name == "PostProcessingPipelineWorker":
         from Main_App.workers import post_processing_pipeline_worker
 
         return getattr(post_processing_pipeline_worker, name)

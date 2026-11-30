@@ -79,6 +79,8 @@ def project_parity_outputs(work: Path) -> dict[str, str]:
             result = (type(exc).__name__, str(exc))
         digest.update(json.dumps(result).encode())
     outputs["repeated-session-selection"] = digest.hexdigest()
+    outputs.update(cohort_selection_outputs(project_root, excel_root))
+    outputs.update(selection_resume_outputs(work / "current-exports"))
     outputs.update(recording_registration_outputs(work / "registration"))
     outputs.update(preprocessing_review_outputs(work / "review"))
     return outputs
@@ -151,3 +153,68 @@ def preprocessing_review_outputs(root: Path) -> dict:
         results[f"review/{label}/settings"] = params
         results[f"review/{label}/stale"] = saved.manifest["tools"]["frequency_domain_qc"]["downstream_outputs_stale"]
     return results
+
+
+def cohort_selection_outputs(root: Path, excel_root: Path) -> dict:
+    from Main_App.projects import load_project_dataset_index
+    from tests.project_io.test_project_recording_dataset_index import _workbook
+
+    # Include a stale flat duplicate, two overlapping QC reasons and an unmatched visit.
+    rows = [("rec_p01_luteal", None), ("rec_p01_follicular", "Birth Control"), ("rec_p02_luteal", "Control")]
+    for recording, group in rows:
+        _workbook(excel_root, condition="Faces", group_folder=group, recording_id=recording)
+    path = root / "project.json"
+    manifest = json.loads(path.read_bytes())
+    manifest["preprocessing"] = {
+        "manual_excluded_participant_conditions": {"P01": ["Faces"]},
+        "manual_excluded_recordings": ["rec_p01_luteal"],
+    }
+    manifest["tools"] = {"studio_cohort": {
+        "versions": ["v1"],
+        "visits": {recording: {"decision": "matched", "recording_id": recording,
+                               "protocol_version_id": "v0" if "follicular" in recording else "v1"}
+                   for recording, _ in rows},
+    }}
+    path.write_text(json.dumps(manifest), encoding="utf-8")
+    index = load_project_dataset_index(root)
+    def portable(paths):
+        return [p.relative_to(root).as_posix() for p in paths]
+    assert [row.recording_id for row in index.workbooks] == ["rec_p02_luteal"]
+    assert [row.recording_id for row in index.excluded_workbooks] == ["rec_p01_luteal"]
+    return {
+        "matched-recordings": list(index.recordings),
+        "matched-sessions": list(index.sessions),
+        "accepted-workbooks": portable(row.path for row in index.workbooks),
+        "excluded-workbooks": portable(row.path for row in index.excluded_workbooks),
+        "diagnostics": [(d.code, d.message, portable(d.paths)) for d in index.diagnostics],
+    }
+
+
+def selection_resume_outputs(root: Path) -> dict:
+    from types import SimpleNamespace
+    from Main_App.processing.artifact_freshness import (
+        ANALYSIS_READY_FULL_AUDIT_ARTIFACT, STATS_READY_SUMMED_BCA_ARTIFACT,
+        activate_selection_freshness, canonical_artifact_path, mark_artifact_current,
+    )
+    from Main_App.workers import run_postprocessing_from_selection
+
+    root.mkdir()
+    (root / "project.json").write_text('{"schema_version":"2.1.0"}', encoding="utf-8")
+    metadata = {"selection_fingerprint": "current", "included_harmonics_hz": [1.2, 2.4]}
+    summary = root / "Quality Check" / "Harmonic_Selection_Summary.xlsx"
+    summary.parent.mkdir()
+    summary.write_bytes(b"accepted selection")
+    activate_selection_freshness(root, metadata, selection_summary_path=summary)
+    for artifact in (STATS_READY_SUMMED_BCA_ARTIFACT, ANALYSIS_READY_FULL_AUDIT_ARTIFACT):
+        target = canonical_artifact_path(root, artifact)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(b"current")
+        mark_artifact_current(root, artifact, target, "current")
+    messages, phases = [], []
+    result = run_postprocessing_from_selection(
+        SimpleNamespace(project_root=root), metadata,
+        previous_selection_fingerprint="current", progress_callback=messages.append,
+        phase_progress_callback=lambda *args: phases.append(args),
+    )
+    assert result["rebuild_skipped"] and phases[-1][:3] == ("post_processing_complete", 3, 3)
+    return {"resume-result": result, "resume-messages": messages, "resume-phases": phases}

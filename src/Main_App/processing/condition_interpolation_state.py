@@ -70,7 +70,7 @@ def queue_condition_interpolation_decisions(
     from Main_App.io.geometry_metadata import condition_repair_channel_order
 
     state = _state_from_manifest(manifest)
-    from Main_App.processing.processing_ledger import load_ledger
+    from Main_App.processing.ledger_store import load_ledger
 
     root_text = str(report.get("project_root") or "")
     entries = load_ledger(Path(root_text)).get("entries", {}) if root_text else {}
@@ -264,7 +264,7 @@ def active_condition_requests(expected, identity: str, requests: Mapping) -> dic
 def project_processing_identity(project_root: str | Path) -> str:
     """Track processing-affecting project settings separately from review metadata."""
     from Main_App.processing.pipeline_plan import fingerprint_settings
-    from Main_App.processing.processing_ledger import _DOWNSTREAM_ONLY_PREPROCESSING_KEYS
+    from Main_App.processing.processing_fingerprint import DOWNSTREAM_ONLY_PREPROCESSING_KEYS
     from Main_App.projects.experimental_qc_settings import normalize_experimental_qc_settings
 
     manifest = json.loads((Path(project_root) / "project.json").read_text(encoding="utf-8"))
@@ -278,7 +278,7 @@ def project_processing_identity(project_root: str | Path) -> str:
         if protocol.condition_trigger_maps is not None:
             payload["frequency_protocol"] = protocol.canonical_payload()
     payload["preprocessing"] = {key: value for key, value in preprocessing.items()
-                                if key not in _DOWNSTREAM_ONLY_PREPROCESSING_KEYS}
+                                if key not in DOWNSTREAM_ONLY_PREPROCESSING_KEYS}
     experimental = normalize_experimental_qc_settings(manifest.get("experimental_qc"))
     disabled_processing_screens = {
         key: False for key in ("raw_signal_screening_enabled", "kurtosis_screening_enabled")
@@ -306,7 +306,7 @@ def completion_is_current(project_root: str | Path, identity: str, state: Mappin
         return False
     from Main_App.io.condition_data import condition_companion_identity
     from Main_App.io.spectral_data import spectral_companion_identity
-    from Main_App.processing.processing_ledger import load_ledger
+    from Main_App.processing.ledger_store import load_ledger
     from Main_App.processing.expected_processing_ledger import load_expected_recording_condition_plan
 
     entries = load_ledger(Path(project_root)).get("entries", {})

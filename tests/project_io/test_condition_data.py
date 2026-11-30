@@ -238,7 +238,7 @@ def test_cache_hashes_once_and_detects_replacement(tmp_path: Path, monkeypatch: 
 
 
 def test_cache_is_bounded_and_workbook_replacement_invalidates_identity(tmp_path: Path) -> None:
-    from Main_App.io import xlsx_selected_reader as xlsx
+    from Main_App.io import xlsx_worksheet as xlsx
 
     path = tmp_path / "recording.xlsx"
     first = _write(path)
@@ -253,18 +253,18 @@ def test_cache_is_bounded_and_workbook_replacement_invalidates_identity(tmp_path
             other = tmp_path / f"recording{index}.xlsx"
             _write(other)
             condition_companion_identity(other)
-        assert len(xlsx._ACTIVE_XLSX_READ_CACHE.get().condition_payloads) == 4
+        assert len(xlsx.ACTIVE_READ_CACHE.get().condition_payloads) == 4
 
 
 def test_verified_condition_schema_survives_payload_eviction_and_preserves_values(tmp_path, monkeypatch):
-    from Main_App.io import condition_data, xlsx_selected_reader as xlsx
+    from Main_App.io import condition_data, xlsx_worksheet as xlsx
 
     paths = [tmp_path / f"recording{index}.xlsx" for index in range(6)]
     descriptors = [_write(path) for path in paths]
     with xlsx_read_cache_scope():
         for path, descriptor in zip(paths, descriptors, strict=True):
             assert condition_companion_identity(path) == descriptor
-        assert len(xlsx._ACTIVE_XLSX_READ_CACHE.get().condition_payloads) == 4
+        assert len(xlsx.ACTIVE_READ_CACHE.get().condition_payloads) == 4
 
         def unexpected_schema(*args, **kwargs):
             pytest.fail("Unchanged verified condition schema was revalidated after eviction")
@@ -282,7 +282,7 @@ def test_verified_condition_schema_survives_payload_eviction_and_preserves_value
 
 
 def test_evicted_condition_verification_rejects_changed_companion_and_is_bounded(tmp_path, monkeypatch):
-    from Main_App.io import condition_data, xlsx_selected_reader as xlsx
+    from Main_App.io import condition_data, xlsx_worksheet as xlsx
 
     monkeypatch.setattr(condition_data, "_MAX_CACHED_VERIFICATIONS", 5)
     paths = [tmp_path / f"recording{index}.xlsx" for index in range(6)]
@@ -290,7 +290,7 @@ def test_evicted_condition_verification_rejects_changed_companion_and_is_bounded
     with xlsx_read_cache_scope():
         for path in paths:
             condition_companion_identity(path)
-        assert len(xlsx._ACTIVE_XLSX_READ_CACHE.get().condition_verified_schemas) == 5
+        assert len(xlsx.ACTIVE_READ_CACHE.get().condition_verified_schemas) == 5
         companion = tmp_path / descriptors[1]["path"]
         previous = companion.stat()
         replacement = tmp_path / "changed.npz"
@@ -480,7 +480,7 @@ def test_full_validation_has_bounded_archives_and_skips_discarded_frames(tmp_pat
 
 
 def test_scoped_full_validation_retains_exact_detached_columns_after_same_stat_edit(tmp_path, monkeypatch):
-    from Main_App.io import condition_data, xlsx_selected_reader as xlsx
+    from Main_App.io import condition_data, xlsx_worksheet as xlsx
 
     workbook = tmp_path / "recording.xlsx"
     frames = _frames()
@@ -488,11 +488,11 @@ def test_scoped_full_validation_retains_exact_detached_columns_after_same_stat_e
     companion = tmp_path / descriptor["path"]
     with xlsx_read_cache_scope():
         assert validate_condition_companion(workbook, descriptor, for_publication=True) == descriptor
-        payload, = xlsx._ACTIVE_XLSX_READ_CACHE.get().condition_payloads.values()
+        payload, = xlsx.ACTIVE_READ_CACHE.get().condition_payloads.values()
         for name, frame in frames.items():
             assert list(payload.columns[name]) == list(frame.columns)
-        existing_signature = xlsx._workbook_signature_or_none
-        monkeypatch.setattr(xlsx, "_workbook_signature_or_none", lambda path: (
+        existing_signature = xlsx.workbook_signature
+        monkeypatch.setattr(xlsx, "workbook_signature", lambda path: (
             payload.companion_signature if path == companion else existing_signature(path)
         ))
         with companion.open("r+b") as stream:
@@ -509,14 +509,14 @@ def test_scoped_full_validation_retains_exact_detached_columns_after_same_stat_e
 
 @pytest.mark.parametrize("damage", ["data", "directory"])
 def test_full_validation_rechecks_restored_stat_corruption_with_live_column_error(tmp_path, monkeypatch, damage):
-    from Main_App.io import condition_data, xlsx_selected_reader as xlsx
+    from Main_App.io import condition_data, xlsx_worksheet as xlsx
 
     workbook = tmp_path / "recording.fpvs"
     descriptor = write_condition_companion(workbook, _frames())
     companion = tmp_path / descriptor["path"]
-    signature = xlsx._workbook_signature_or_none(companion)
-    existing_signature = xlsx._workbook_signature_or_none
-    monkeypatch.setattr(xlsx, "_workbook_signature_or_none", lambda path: (
+    signature = xlsx.workbook_signature(companion)
+    existing_signature = xlsx.workbook_signature
+    monkeypatch.setattr(xlsx, "workbook_signature", lambda path: (
         signature if path == companion else existing_signature(path)
     ))
     data = bytearray(companion.read_bytes())

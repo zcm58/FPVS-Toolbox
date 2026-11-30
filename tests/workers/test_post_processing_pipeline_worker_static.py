@@ -1,30 +1,36 @@
 from __future__ import annotations
 
 import ast
-from contextlib import ExitStack
-from dataclasses import dataclass
 import json
-import logging
 from pathlib import Path
+import subprocess
 import sys
-from types import MethodType, SimpleNamespace
+from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
 
+from Main_App.processing import post_processing_pipeline
+from Main_App.processing.post_processing_pipeline import PostProcessingPipeline, PostProcessingStepResult
 
-WORKER_PATH = (
-    Path(__file__).resolve().parents[2] / "src" / "Main_App" / "workers" / "post_processing_pipeline_worker.py"
+
+@pytest.fixture(autouse=True)
+def _capture_expected_failures(monkeypatch):
+    monkeypatch.setattr(post_processing_pipeline, "report_failure", Mock())
+
+
+PIPELINE_PATH = (
+    Path(__file__).resolve().parents[2] / "src" / "Main_App" / "processing" / "post_processing_pipeline.py"
 )
 
 
 def _worker_tree() -> ast.Module:
-    return ast.parse(WORKER_PATH.read_text(encoding="utf-8"))
+    return ast.parse(PIPELINE_PATH.read_text(encoding="utf-8"))
 
 
 def _class_method(tree: ast.Module, method_name: str) -> ast.FunctionDef:
     worker_class = next(
-        node for node in tree.body if isinstance(node, ast.ClassDef) and node.name == "PostProcessingPipelineWorker"
+        node for node in tree.body if isinstance(node, ast.ClassDef) and node.name == "PostProcessingPipeline"
     )
     return next(node for node in worker_class.body if isinstance(node, ast.FunctionDef) and node.name == method_name)
 
@@ -180,11 +186,6 @@ def test_geometry_mismatch_stops_before_coverage_or_frequency_review(tmp_path, m
         recording_condition_outcomes, roi_coverage,
     )
 
-    method = _class_method(_worker_tree(), "_run_frequency_domain_qc_review")
-    method.decorator_list = []
-    module = ast.Module(body=[method], type_ignores=[])
-    namespace = {"Path": Path}
-    exec(compile(ast.fix_missing_locations(module), str(WORKER_PATH), "exec"), namespace)
     dataset_index = object()
     outcomes = object()
     monkeypatch.setattr(projects, "load_project_dataset_index", Mock(return_value=dataset_index))
@@ -204,7 +205,7 @@ def test_geometry_mismatch_stops_before_coverage_or_frequency_review(tmp_path, m
     )
 
     with pytest.raises(ValueError, match="Processed geometry mismatch"):
-        namespace[method.name](worker)
+        PostProcessingPipeline._run_frequency_domain_qc_review(worker)
 
     geometry.assert_called_once_with(tmp_path.resolve(), dataset_index=dataset_index)
     coverage.assert_not_called()
@@ -240,46 +241,14 @@ def _is_named_method_call(
 
 
 def _pipeline_without_qt(tmp_path, *, failed_step="", review_error="", repeated_session=False):
-    """Run the production orchestration with exporter/signal doubles and no Qt."""
-
-    from Main_App.processing.pipeline_plan import PipelineCancelled
-
-    tree = _worker_tree()
-    methods = (
-        "run", "_record_failed_frequency_outputs", "_emit_phase_progress",
-        "_is_repeated_session_project", "_run_from_accepted_selection",
-    )
-    extracted = [_class_method(tree, name) for name in methods]
-    for method in extracted:
-        method.decorator_list = []
-    definitions = [
-        node for node in tree.body
-        if isinstance(node, ast.Assign)
-        or (isinstance(node, ast.ClassDef) and node.name == "PostProcessingStepResult")
-        or (isinstance(node, ast.FunctionDef) and node.name == "_required_output_failure_reason")
-    ]
-    module = ast.Module(
-        body=[
-            ast.ImportFrom(module="__future__", names=[ast.alias(name="annotations")], level=0),
-            *definitions,
-            *extracted,
-        ],
-        type_ignores=[],
-    )
-    namespace = {
-        "__name__": __name__, "Path": Path, "ExitStack": ExitStack,
-        "dataclass": dataclass, "logging": logging,
-        "PipelineCancelled": PipelineCancelled, "report_failure": Mock(),
-    }
-    exec(compile(ast.fix_missing_locations(module), str(WORKER_PATH), "exec"), namespace)
-    step_result = namespace["PostProcessingStepResult"]
+    """Use the same operation as the desktop with inexpensive stand-in exporters."""
     (tmp_path / "project.json").write_text(
         json.dumps({"tools": {"processing": {"full_fft_provenance": {"status": "current"}}}}),
         encoding="utf-8",
     )
 
     def result(name):
-        return step_result(name, name != failed_step, f"{name} failed" if name == failed_step else "OK")
+        return PostProcessingStepResult(name, name != failed_step, f"{name} failed" if name == failed_step else "OK")
 
     def review():
         if review_error:
@@ -290,34 +259,22 @@ def _pipeline_without_qt(tmp_path, *, failed_step="", review_error="", repeated_
         "visit_1": {"label": "Visit 1", "visit_index": 1},
         "visit_2": {"label": "Visit 2", "visit_index": 2},
     } if repeated_session else {}
-    worker = SimpleNamespace(
-        _project=SimpleNamespace(project_root=tmp_path, sessions=sessions),
-        _resume_from_selection=False,
-        _requires_recording_aware_export=False,
-        _harmonic_selection_metadata={"selection_fingerprint": "accepted"},
-        _selection_fingerprint=None,
-        _selection_changed=True,
-        _emit_progress=Mock(),
-        _capture_previous_selection_fingerprint=Mock(),
-        _run_frequency_domain_qc_review=review,
-        _sync_frequency_domain_qc_automatic_state=Mock(),
-        _finalize_frequency_qc_release=Mock(),
-        _run_full_fft_provenance=lambda *_: result("full_fft_provenance"),
-        _run_harmonic_selection=lambda: result("harmonic_selection"),
-        _run_stats_ready_export=lambda *_: result("stats_ready_summed_bca"),
-        _run_analysis_ready_export=lambda *_: result("analysis_ready_full_audit"),
-        _activate_artifact_freshness=Mock(),
-        _record_artifact_freshness=lambda step: step,
-        _artifact_targets={},
-        _artifact_archives={},
-        _project_manifest_exists=lambda root: (root / "project.json").is_file(),
-        phase_progress=Mock(),
-        progress=Mock(),
-        finished=Mock(),
+    worker = PostProcessingPipeline(
+        SimpleNamespace(project_root=tmp_path, sessions=sessions),
+        selection_metadata={"selection_fingerprint": "accepted"},
+        phase_progress_callback=Mock(),
     )
-    for name in methods:
-        setattr(worker, name, MethodType(namespace[name], worker))
-
+    worker._selection_changed = True
+    worker._capture_previous_selection_fingerprint = Mock()
+    worker._run_frequency_domain_qc_review = review
+    worker._sync_frequency_domain_qc_automatic_state = Mock()
+    worker._finalize_frequency_qc_release = Mock()
+    worker._run_full_fft_provenance = lambda *_: result("full_fft_provenance")
+    worker._run_harmonic_selection = lambda: result("harmonic_selection")
+    worker._run_stats_ready_export = lambda *_: result("stats_ready_summed_bca")
+    worker._run_analysis_ready_export = lambda *_: result("analysis_ready_full_audit")
+    worker._activate_artifact_freshness = Mock()
+    worker._record_artifact_freshness = lambda step: step
     return worker
 
 
@@ -327,24 +284,22 @@ def test_workbook_release_does_not_import_source_map_producers(tmp_path, monkeyp
     worker._resume_from_selection = selection_resume
     monkeypatch.setitem(sys.modules, "Tools.LORETA_Visualizer.source_producers", None)
 
-    worker.run()
+    result = worker.run()
 
-    result = worker.finished.emit.call_args.args[0]
     assert result["ok"] is True
     assert [step["name"] for step in result["steps"]][-2:] == [
         "stats_ready_summed_bca", "analysis_ready_full_audit",
     ]
-    assert worker.phase_progress.emit.call_args.args[:3] == ("post_processing_complete", 3, 3)
+    assert worker._on_phase.call_args.args[:3] == ("post_processing_complete", 3, 3)
 
 
 def test_prerequisite_failure_persists_reason_and_never_reports_completion(tmp_path):
     reason = "P9 / Neutral Angry has no retained data. Resolve the missing condition before post-processing."
     worker = _pipeline_without_qt(tmp_path, review_error=reason)
 
-    worker.run()
+    payload = worker.run()
 
-    payload = worker.finished.emit.call_args.args[0]
-    phases = [call.args for call in worker.phase_progress.emit.call_args_list]
+    phases = [call.args for call in worker._on_phase.call_args_list]
     assert payload["ok"] is False
     assert payload["failure_reason"] == reason
     assert [(phase, completed) for phase, completed, _, _ in phases] == [
@@ -393,10 +348,9 @@ def test_validation_scope_closes_when_post_processing_releases_workbooks_or_paus
 def test_required_output_failure_preserves_progress_and_upstream_independence(tmp_path, failed_step):
     worker = _pipeline_without_qt(tmp_path, failed_step=failed_step)
 
-    worker.run()
+    payload = worker.run()
 
-    payload = worker.finished.emit.call_args.args[0]
-    phases = [call.args for call in worker.phase_progress.emit.call_args_list]
+    phases = [call.args for call in worker._on_phase.call_args_list]
     assert payload["ok"] is False
     assert payload["failure_reason"] == f"{failed_step} failed"
     assert phases[-1][0] == "post_processing_failed"
@@ -416,10 +370,8 @@ def test_failed_prerequisite_stops_consumers_and_emits_one_root_failure(tmp_path
     ):
         setattr(worker, name, Mock(wraps=getattr(worker, name)))
 
-    worker.run()
+    payload = worker.run()
 
-    worker.finished.emit.assert_called_once()
-    payload = worker.finished.emit.call_args.args[0]
     assert payload["failure_reason"] == f"{failed_step} failed"
     assert payload["ok"] is False
     expected_steps = ["frequency_domain_qc", "full_fft_provenance"]
@@ -440,10 +392,8 @@ def test_failed_prerequisite_stops_consumers_and_emits_one_root_failure(tmp_path
 def test_failed_workbook_export_does_not_suppress_its_sibling(tmp_path, failed_step):
     worker = _pipeline_without_qt(tmp_path, failed_step=failed_step)
 
-    worker.run()
+    payload = worker.run()
 
-    worker.finished.emit.assert_called_once()
-    payload = worker.finished.emit.call_args.args[0]
     assert payload["ok"] is False
     workbook_ids = {"stats_ready_summed_bca", "analysis_ready_full_audit"}
     assert {step["name"] for step in payload["steps"]} == {
@@ -455,10 +405,9 @@ def test_failed_workbook_export_does_not_suppress_its_sibling(tmp_path, failed_s
 def test_optional_export_failure_leaves_frequency_outputs_current(tmp_path):
     worker = _pipeline_without_qt(tmp_path, failed_step="analysis_ready_full_audit")
 
-    worker.run()
+    payload = worker.run()
 
-    payload = worker.finished.emit.call_args.args[0]
-    phase, completed, total, _message = worker.phase_progress.emit.call_args.args
+    phase, completed, total, _message = worker._on_phase.call_args.args
     assert payload["ok"] is False
     assert payload["failure_reason"] == ""
     assert (phase, completed, total) == ("post_processing_complete", 3, 3)
@@ -479,13 +428,11 @@ def test_full_audit_failure_is_required_only_for_repeated_stats(
     worker._run_harmonic_selection = Mock(wraps=worker._run_harmonic_selection)
     before = (tmp_path / "project.json").read_bytes()
 
-    worker.run()
+    result = worker.run()
 
-    worker.finished.emit.assert_called_once()
-    result = worker.finished.emit.call_args.args[0]
     assert result["ok"] is False
     assert bool(result["failure_reason"]) is repeated_session
-    phase, completed, total, message = worker.phase_progress.emit.call_args.args
+    phase, completed, total, message = worker._on_phase.call_args.args
     if repeated_session:
         assert "Repeated-session Stats requires the full-audit" in result["failure_reason"]
         assert "analysis_ready_full_audit failed" in result["failure_reason"]
@@ -517,10 +464,8 @@ def test_unexpected_stage_error_still_finishes_and_releases_caches(
     failed_stage = "_run_stats_ready_export" if selection_resume else "_run_frequency_domain_qc_review"
     setattr(worker, failed_stage, Mock(side_effect=error_type("Injected stage failure")))
 
-    worker.run()
+    payload = worker.run()
 
-    worker.finished.emit.assert_called_once()
-    payload = worker.finished.emit.call_args.args[0]
     assert payload["ok"] is False
     assert payload["failure_reason"] == "Injected stage failure"
     assert payload["steps"][-1]["message"] == "Injected stage failure"
@@ -540,10 +485,8 @@ def test_failure_status_error_cannot_suppress_worker_completion(tmp_path, monkey
         Mock(side_effect=MemoryError("Failure status allocation failed")),
     )
 
-    worker.run()
+    payload = worker.run()
 
-    worker.finished.emit.assert_called_once()
-    payload = worker.finished.emit.call_args.args[0]
     assert payload["ok"] is False
     assert payload["failure_reason"] == "Original review failure"
 
@@ -553,10 +496,8 @@ def test_setup_import_failure_still_finishes(tmp_path, monkeypatch):
     worker._run_frequency_domain_qc_review = Mock()
     monkeypatch.setitem(sys.modules, "Main_App.processing.condition_interpolation_executor", None)
 
-    worker.run()
+    payload = worker.run()
 
-    worker.finished.emit.assert_called_once()
-    payload = worker.finished.emit.call_args.args[0]
     assert payload["ok"] is False
     assert "condition_interpolation_executor" in payload["failure_reason"]
     assert payload["requires_processing"] is False
@@ -571,10 +512,49 @@ def test_processing_required_error_retains_existing_recovery_signal(tmp_path):
         side_effect=ConditionInterpolationProcessingRequired("Processing required"),
     )
 
-    worker.run()
+    payload = worker.run()
 
-    worker.finished.emit.assert_called_once()
-    payload = worker.finished.emit.call_args.args[0]
     assert payload["ok"] is False
     assert payload["failure_reason"] == "Processing required"
     assert payload["requires_processing"] is True
+
+def test_synchronous_selection_entry_point_imports_without_qt():
+    # A fresh interpreter also checks the lazy compatibility export.
+    script = """
+import sys
+sys.modules['PySide6'] = None
+from Main_App.workers import run_postprocessing_from_selection
+from Main_App.processing import post_processing_pipeline
+assert run_postprocessing_from_selection is post_processing_pipeline.run_postprocessing_from_selection
+assert 'Main_App.workers.post_processing_pipeline_worker' not in sys.modules
+"""
+    subprocess.run([sys.executable, "-c", script], cwd=PIPELINE_PATH.parents[2], check=True)
+
+def test_progress_observer_failure_preserves_successful_release(tmp_path, monkeypatch):
+    from Main_App.processing.artifact_freshness import (
+        ANALYSIS_READY_FULL_AUDIT_ARTIFACT, STATS_READY_SUMMED_BCA_ARTIFACT,
+        activate_selection_freshness, canonical_artifact_path, mark_artifact_current,
+    )
+
+    (tmp_path / "project.json").write_text('{"schema_version":"2.1.0"}', encoding="utf-8")
+    metadata = {"selection_fingerprint": "current", "included_harmonics_hz": [1.2, 2.4]}
+    activate_selection_freshness(tmp_path, metadata)
+    for artifact in (ANALYSIS_READY_FULL_AUDIT_ARTIFACT, STATS_READY_SUMMED_BCA_ARTIFACT):
+        path = canonical_artifact_path(tmp_path, artifact)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b"current")
+        mark_artifact_current(tmp_path, artifact, path, "current")
+
+    observer_failure = OSError("Display disconnected")
+    callback = Mock(side_effect=observer_failure)
+    report_error = Mock()
+    monkeypatch.setattr(sys, "excepthook", report_error)
+    result = post_processing_pipeline.run_postprocessing_from_selection(
+        SimpleNamespace(project_root=tmp_path), metadata,
+        previous_selection_fingerprint="current",
+        progress_callback=callback, phase_progress_callback=callback,
+    )
+    assert result["ok"] and result["rebuild_skipped"]
+    assert callback.call_args.args[0] == "post_processing_complete"
+    assert report_error.call_count == callback.call_count == 2
+    assert all(call.args[:2] == (OSError, observer_failure) for call in report_error.call_args_list)
