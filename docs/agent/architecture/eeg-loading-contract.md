@@ -1,5 +1,37 @@
 # EEG Loading and BIDS Import Contract
 
+## Photodiode timing review
+
+The optional [photodiode timing tool](../guides/photodiode-timing.md) compares
+a recorded light trace with trigger occurrences on the original sample grid.
+It runs independently of project admission, filtering and epoch creation.
+The source adapter owns marker decoding and unit conversion. The detector
+owns hysteresis and one-to-one matching within the requested delay window.
+
+### Experimental branch verification
+
+- A generated binary BrainVision recording with 1,000 triggers included
+  variable delays, deliberately omitted flashes and pairs of flashes. Every
+  original marker sample and expected outcome survived source read, review
+  and CSV export. The source header, data and marker files retained their hashes.
+- An independent scalar reference agreed with the streaming implementation
+  on 200 seeded traces with noise, irregular read sizes, repeated marker
+  samples and segment boundaries. A dense test with 400 million possible
+  marker/edge pairs returned ambiguity counts without materializing the pairs.
+- An in-memory replay of 32 hours at 2,048 Hz produced all 57,600 expected
+  matches with exactly 13 samples of delay. This benchmark exercises detection
+  and matching; it excludes recording-file I/O.
+- Native file tests covered BDF voltage gain, DC offset, inversion, Status
+  continuity and mixed sampling rates, as well as both supported BrainVision
+  formats. The pinned VHDR reader can interpret Greek small mu in `μV`
+  differently from the micro sign in `µV`, yielding a million-fold amplitude
+  error. The review excludes the uncalibrated spelling and channels with
+  missing, zero, negative or nonfinite VHDR resolution.
+- Concurrent CSV writes to one destination produced one complete report.
+  Interrupted exports left no partial CSV. A changed recording invalidated
+  the selection. Synthetic verification establishes sample handling; physical
+  latency qualification still requires a sensor recording from the lab setup.
+
 ## ANT eego wired TTL marker verification
 
 Use the source diagnostic for **one eego Recorder recording and one Studio
