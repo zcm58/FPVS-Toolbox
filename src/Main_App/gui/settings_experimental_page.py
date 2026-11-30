@@ -1,7 +1,6 @@
 """Optional QC and beta-tool controls for Settings.
 
 Builders populate the existing SettingsDialog and connect its workflow methods.
-The dialog retains draft validation, persistence, and background-work ownership.
 """
 
 from __future__ import annotations

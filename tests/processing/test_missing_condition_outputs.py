@@ -215,7 +215,7 @@ def test_saving_missing_decision_requires_processing_and_never_resumes_postproce
     )
     dialog = SimpleNamespace(exec=lambda: 1, excluded_participant_conditions=lambda: proposed)
     resume = Mock()
-    namespace = {"self": panel, "owner": owner, "recalculate_after": recalculate,
+    namespace = {"panel": panel, "owner": owner, "recalculate_after": recalculate,
                  "accept_on_success": False, "activity_handed_off": False,
                  "resume_frequency_postprocessing_after_release": False,
                  "ParticipantConditionExclusionsDialog": lambda *_a, **_k: dialog,
@@ -224,7 +224,7 @@ def test_saving_missing_decision_requires_processing_and_never_resumes_postproce
                  "normalize_manual_excluded_recording_conditions": normalize_manual_excluded_recording_conditions,
                  "missing_output_exclusions_changed": missing_output_exclusions_changed,
                  "_resume_frequency_postprocessing_once": resume}
-    handler = _function(GUI / "settings_panel.py", "_handle_finished", namespace)
+    handler = _function(GUI / "settings_post_processing.py", "_handle_finished", namespace)
     audit = SimpleNamespace(missing_condition_outputs=(row,), review_candidates=(), observations=(),
                             has_unresolved_grid_conflict=False, is_compatible_with_exclusions=Mock())
     handler(audit)

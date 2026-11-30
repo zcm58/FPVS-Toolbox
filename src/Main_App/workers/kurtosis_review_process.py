@@ -21,6 +21,7 @@ from typing import TYPE_CHECKING, Any
 
 import psutil
 
+from Main_App.workers.eeg_worker_runtime import initialize_eeg_worker, worker_fir_scope
 from Main_App.workers.mp_env import compute_dynamic_worker_ceiling, compute_effective_max_workers
 from Main_App.workers.review_resource_budget import (
     ReviewMemoryEstimate, ReviewMemoryProbeError, actual_scoring_bytes, estimate_review_memory,
@@ -301,7 +302,6 @@ def _review_worker_init(cancel_event: Any, progress_queue: Any,
                         grant_events=None, grant_status=None, credits=(), exclusive=()) -> None:
     """Reuse stable numerical limits, bounded FIR cache and private memmaps."""
     global _WORKER_CANCEL, _WORKER_MESSAGES, _WORKER_GRANT_EVENTS, _WORKER_GRANT_STATUS, _WORKER_CREDITS, _WORKER_EXCLUSIVE
-    from Main_App.workers import process_runner
 
     _WORKER_CANCEL = cancel_event
     _WORKER_MESSAGES = progress_queue
@@ -309,7 +309,7 @@ def _review_worker_init(cancel_event: Any, progress_queue: Any,
     _WORKER_EXCLUSIVE = exclusive
     # Messages are informative; never wait for a feeder if its parent failed.
     progress_queue.cancel_join_thread()
-    process_runner._worker_init()
+    initialize_eeg_worker()
     for name in ("Main_App.processing.kurtosis_review_scan", "Main_App.processing.preprocess"):
         target = logging.getLogger(name)
         target.setLevel(logging.INFO)
@@ -355,8 +355,6 @@ def _run_one_review(
 ) -> KurtosisReviewScan:
     from Main_App.io.memmap_paths import recording_memmap_path
     from Main_App.processing.kurtosis_review_scan import _scan_kurtosis_review_serial
-    from Main_App.processing.prepared_fir import prepared_fir_scope
-    from Main_App.workers import process_runner
 
     callback = None
     if job_index is not None and _WORKER_GRANT_EVENTS is not None:
@@ -368,7 +366,7 @@ def _run_one_review(
             _request_scoring_admission(job_index, *shape, builtin_kurtosis=builtin_kurtosis)
 
     scratch = nullcontext(None) if settings.get("experimental_ram_preload") is True else recording_memmap_path()
-    with prepared_fir_scope(process_runner._WORKER_FIR_CACHE), scratch as preload_path:
+    with worker_fir_scope(), scratch as preload_path:
         return _scan_kurtosis_review_serial(
             [info], settings, event_map=event_map,
             reviewed_event_plans_by_file=reviewed_event_plans_by_file,

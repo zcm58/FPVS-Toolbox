@@ -4,18 +4,19 @@ from __future__ import annotations
 
 import ast
 import logging
-from dataclasses import dataclass
 from pathlib import Path
 from types import SimpleNamespace
 
 
+from Tools.LORETA_Visualizer.source_build_result import (
+    PROJECT_SOURCE_EXPORT_ELORETA_SOURCE_PSD,
+    ProjectSourceMapExportBatchResult,
+    ProjectSourceMapExportFailure,
+    summarize_source_build,
+)
+
+
 GUI_PATH = Path(__file__).resolve().parents[2] / "src/Tools/LORETA_Visualizer/gui.py"
-
-
-@dataclass
-class _Batch:
-    results: tuple
-    failures: tuple
 
 
 def _method(name, *, class_name="LoretaVisualizerWindow", extra_globals=None):
@@ -25,12 +26,8 @@ def _method(name, *, class_name="LoretaVisualizerWindow", extra_globals=None):
     method.decorator_list = []
     namespace = {
         "Path": Path, "SourcePayload": object, "logger": logging.getLogger(__name__),
-        "ProjectSourceMapExportBatchResult": _Batch,
-        "PROJECT_ZSCORE_MODEL_PARTICIPANT_FIRST": "participant_first",
-        "SOURCE_METHOD_L2_MNE_SOURCE_PSD": "l2", "SOURCE_METHOD_ELORETA_VOLUME_SOURCE_PSD": "eloreta",
-        "SOURCE_METHOD_L2_MNE_SURFACE": "legacy_l2", "SOURCE_METHOD_ELORETA_VOLUME": "legacy_eloreta",
+        "summarize_source_build": summarize_source_build,
         "PROJECT_SOURCE_EXPORT_DEFAULT_MODES": ("l2", "eloreta"),
-        "_source_export_mode_label": str,
     }
     namespace.update(extra_globals or {})
     module = ast.Module(body=[method], type_ignores=[])
@@ -57,14 +54,48 @@ def test_partial_success_imports_only_returned_manifest_and_retains_warning(tmp_
         producer_result=SimpleNamespace(method_id="l2_mne_hauk_source_psd_v1", payloads=(object(),)),
     )
     _method("_on_project_source_maps_exported")(
-        window, _Batch((result,), (SimpleNamespace(export_mode="eLORETA"),))
+        window, ProjectSourceMapExportBatchResult(
+            requested_modes=(), results=(result,),
+            failures=(ProjectSourceMapExportFailure(PROJECT_SOURCE_EXPORT_ELORETA_SOURCE_PSD, "failed"),),
+        ),
     )
     assert imports == [(new,)]
     assert old.is_file()
-    assert "eLORETA failed" in window._source_build_warning
+    assert "eLORETA volume source maps failed" in window._source_build_warning
     assert statuses[-1][1] == "warning"
     _method("_set_payload_display_status")(window, object())
     assert statuses[-1] == (window._source_build_warning, "warning")
+
+
+def test_build_summary_deduplicates_cohort_omissions_across_methods(tmp_path, caplog):
+    missing = SimpleNamespace(participant_id="P1", condition_id="A")
+    excluded = SimpleNamespace(participant_id="P2")
+    inputs = SimpleNamespace(source_condition_omissions=(missing,), flagged_subjects=("P1",), excluded_subjects=("P2",))
+    common = dict(
+        output_dir=tmp_path, producer_result=SimpleNamespace(payloads=("A",)),
+        included_participants=(" P1",), source_ineligible_participants=(excluded,),
+    )
+    first = SimpleNamespace(manifest_path=tmp_path / "cortex.json", project_inputs=inputs, **common)
+    second = SimpleNamespace(
+        manifest_path=tmp_path / "volume.json", source_condition_omissions=(missing,), **common,
+    )
+    with caplog.at_level(logging.INFO):
+        summary = summarize_source_build(
+            ProjectSourceMapExportBatchResult((), (first, second)),
+            selected_method=PROJECT_SOURCE_EXPORT_ELORETA_SOURCE_PSD, include_flagged_subjects=True,
+            logger=logging.getLogger(__name__),
+        )
+    assert summary.manifests == (first.manifest_path, second.manifest_path)
+    assert summary.selected_method == PROJECT_SOURCE_EXPORT_ELORETA_SOURCE_PSD
+    assert summary.status == (
+        "Prepared 2 source-map condition summaries using condition-specific cohorts from 1 participant(s). "
+        "Omitted 1 unavailable participant-condition input(s); excluded 1 participant(s) from every source condition. "
+        "See the validation report. Loaded regenerated maps."
+    )
+    assert summary.variant == "warning" and not summary.partial_failure
+    records = [record for record in caplog.records if record.msg == "loreta_project_source_maps_export_complete"]
+    assert [(r.flagged_subject_count, r.excluded_subject_count, r.source_condition_omission_count)
+            for r in records] == [(1, 1, 1), (0, 0, 1)]
 
 
 def test_obsolete_discovery_cannot_replace_newly_requested_maps(tmp_path):

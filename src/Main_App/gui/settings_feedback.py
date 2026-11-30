@@ -7,11 +7,9 @@ import copy
 from PySide6.QtWidgets import QCheckBox, QComboBox, QLineEdit
 
 from Main_App.projects.preprocessing_settings import normalize_preprocessing_settings
+from Main_App.settings.editor_preferences import PREPROCESSING_OPTIONS
 
-PREPROCESSING_FIELDS = (
-    "low_pass", "high_pass", "downsample", "rejection_z", "ref_chan1",
-    "ref_chan2", "max_chan_idx_keep", "max_bad_chans", "max_parallel_workers_override",
-)
+PREPROCESSING_FIELDS = tuple(PREPROCESSING_OPTIONS)
 _MANUAL_DRAFTS = (
     "_manual_removed_electrodes_by_pid", "_manual_removed_electrodes_by_recording",
     "_manual_excluded_participants", "_manual_excluded_recordings",

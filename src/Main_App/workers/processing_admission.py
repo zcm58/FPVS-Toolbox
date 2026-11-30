@@ -45,9 +45,9 @@ class ProcessingAdmission:
     """
 
     def __init__(self, files, settings, event_map, context):
-        from Main_App.workers.process_runner import _recording_job_settings
+        from Main_App.processing.recording_job_settings import recording_job_settings
 
-        self.job_settings = tuple(_recording_job_settings(path, settings) for path in files)
+        self.job_settings = tuple(recording_job_settings(path, settings) for path in files)
         self.estimates = tuple(
             build_processing_estimate(path, settings, event_map)
             for path, settings in zip(files, self.job_settings, strict=True)

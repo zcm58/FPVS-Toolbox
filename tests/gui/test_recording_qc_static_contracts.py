@@ -31,7 +31,7 @@ def test_settings_and_processing_inputs_carry_all_recording_qc_keys() -> None:
         assert key in settings_source
         assert key in inputs_source
     assert "recording_rows=recording_rows" in settings_source
-    assert "excluded_recording_conditions=" in settings_source
+    assert "excluded_recording_conditions=" in _source("src/Main_App/gui/settings_post_processing.py")
 
 
 def test_recording_qc_surfaces_disclose_visit_identity_and_fixed_order_risk() -> None:
@@ -66,7 +66,8 @@ def test_settings_exposes_project_owned_experimental_qc_without_legacy_mode() ->
     assert '"On"' in preprocessing_page_source
     assert '"Manual list"' not in page_source + preprocessing_page_source
     assert "MANUAL_REMOVED_ELECTRODES_ENABLED_KEY" in settings_source
-    assert "update_experimental_qc_settings" in settings_source
+    assert "experimental_qc=validated_experimental_qc" in settings_source
+    assert "project.update_experimental_qc_settings(experimental_qc)" in _source("src/Main_App/projects/settings_commit.py")
     assert "SUMMED_BCA_SCREENING_BRIEF_TEXT" in page_source
     assert "development experience and are not validated for every protocol" in (
         schema_source

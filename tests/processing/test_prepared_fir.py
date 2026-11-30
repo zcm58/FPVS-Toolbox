@@ -436,9 +436,10 @@ def test_replaced_numpy_convolve_cannot_reuse_previous_operator(monkeypatch):
 
 def test_worker_scope_reuses_only_its_owned_batch_cache_and_restores_on_failure(monkeypatch, tmp_path):
     from Main_App.Performance import process_runner
+    from Main_App.workers import eeg_worker_runtime
 
     cache = fir.PreparedFirCache()
-    monkeypatch.setattr(process_runner, "_WORKER_FIR_CACHE", cache)
+    monkeypatch.setattr(eeg_worker_runtime, "_WORKER_FIR_CACHE", cache)
     monkeypatch.setattr(process_runner, "_with_current_condition_repairs", lambda settings, *_a, **_k: settings)
     monkeypatch.setattr(process_runner, "_condition_repair_sources_for_files", lambda *_: {})
     seen = []
@@ -462,24 +463,25 @@ def test_worker_initialization_closes_previous_batch_and_registers_cleanup(monke
     from functools import partial
     from Main_App.io import memmap_paths
     from Main_App.Performance import process_runner
+    from Main_App.workers import eeg_worker_runtime
 
     previous = fir.PreparedFirCache()
     h = np.array([.1, .3])
     previous._convolve(h, h[::-1])
-    monkeypatch.setattr(process_runner, "_WORKER_FIR_CACHE", previous)
+    monkeypatch.setattr(eeg_worker_runtime, "_WORKER_FIR_CACHE", previous)
     thread_limit_calls = []
-    monkeypatch.setattr(process_runner, "set_worker_thread_limits", lambda: thread_limit_calls.append(True))
+    monkeypatch.setattr(eeg_worker_runtime, "set_worker_thread_limits", lambda: thread_limit_calls.append(True))
     monkeypatch.setattr(memmap_paths.tempfile, "gettempdir", lambda: str(tmp_path))
     finalizers = []
 
     def register(function, *args):
         finalizers.append(partial(function, *args) if args else function)
 
-    monkeypatch.setattr(process_runner.atexit, "register", register)
+    monkeypatch.setattr(eeg_worker_runtime.atexit, "register", register)
     process_runner._worker_init()
     private = memmap_paths.process_memmap_directory()
     assert thread_limit_calls == [True]
-    current = process_runner._WORKER_FIR_CACHE
+    current = eeg_worker_runtime._WORKER_FIR_CACHE
     assert current is not previous and previous._closed
     assert previous.retained_bytes == 0
     assert current.close in finalizers

@@ -52,6 +52,7 @@ from Main_App.gui.components import ActionRow, SectionCard, SubsectionHeaderLabe
 from Main_App.gui.theme import apply_fpvs_theme
 from Main_App.processing.processing_controller import RawFileInfo
 import Main_App.gui.settings_panel as settings_panel
+from Main_App.gui import settings_post_processing
 from Main_App.gui.settings_panel import SettingsDialog
 from tests.gui.ux_capture import capture as capture_ux
 
@@ -1847,7 +1848,7 @@ def test_harmonic_worker_failure_before_selection_restores_staged_settings(
 
     fake_thread = _FakeSettingsThread()
     fake_worker = _FakeSettingsWorker()
-    monkeypatch.setattr(settings_panel, "QThread", lambda _owner: fake_thread)
+    monkeypatch.setattr(settings_post_processing, "QThread", lambda _owner: fake_thread)
     import Main_App.workers.harmonic_selection_worker as harmonic_worker_module
 
     monkeypatch.setattr(
@@ -1911,7 +1912,7 @@ def test_embedded_settings_harmonic_save_uses_post_processing_activity_page(
     grid_thread = _FakeSettingsThread()
     harmonic_thread = _FakeSettingsThread()
     threads = iter((grid_thread, harmonic_thread))
-    monkeypatch.setattr(settings_panel, "QThread", lambda _owner: next(threads))
+    monkeypatch.setattr(settings_post_processing, "QThread", lambda _owner: next(threads))
     grid_worker = _FakeSettingsWorker()
     harmonic_worker = _FakeSettingsWorker()
     import Main_App.workers.full_fft_grid_qc_worker as grid_worker_module
@@ -2009,7 +2010,7 @@ def test_embedded_settings_waits_for_harmonic_cleanup_without_progress_page(
 
     fake_thread = _FakeSettingsThread()
     fake_worker = _FakeSettingsWorker()
-    monkeypatch.setattr(settings_panel, "QThread", lambda _owner: fake_thread)
+    monkeypatch.setattr(settings_post_processing, "QThread", lambda _owner: fake_thread)
     import Main_App.workers.harmonic_selection_worker as harmonic_worker_module
 
     monkeypatch.setattr(
@@ -2092,7 +2093,7 @@ def test_harmonic_thread_start_failure_releases_settings_worker_state(
 
     fake_thread = _FakeSettingsThread(start_error=RuntimeError("start failed"))
     fake_worker = _FakeSettingsWorker()
-    monkeypatch.setattr(settings_panel, "QThread", lambda _owner: fake_thread)
+    monkeypatch.setattr(settings_post_processing, "QThread", lambda _owner: fake_thread)
     import Main_App.workers.harmonic_selection_worker as harmonic_worker_module
 
     monkeypatch.setattr(
@@ -2137,7 +2138,7 @@ def test_fft_grid_thread_start_failure_releases_settings_worker_state(
 
     fake_thread = _FakeSettingsThread(start_error=RuntimeError("start failed"))
     fake_worker = _FakeSettingsWorker()
-    monkeypatch.setattr(settings_panel, "QThread", lambda _owner: fake_thread)
+    monkeypatch.setattr(settings_post_processing, "QThread", lambda _owner: fake_thread)
     import Main_App.workers.full_fft_grid_qc_worker as grid_worker_module
 
     monkeypatch.setattr(
@@ -2182,7 +2183,7 @@ def test_fft_grid_activity_presentation_failure_keeps_running_worker_owned(
 
     fake_thread = _FakeSettingsThread()
     fake_worker = _FakeSettingsWorker()
-    monkeypatch.setattr(settings_panel, "QThread", lambda _owner: fake_thread)
+    monkeypatch.setattr(settings_post_processing, "QThread", lambda _owner: fake_thread)
     import Main_App.workers.full_fft_grid_qc_worker as grid_worker_module
 
     monkeypatch.setattr(
@@ -2231,7 +2232,7 @@ def test_changed_fft_exclusions_resume_when_grid_thread_finishes_inside_review(
 
     fake_thread = _FakeSettingsThread()
     fake_worker = _FakeSettingsWorker()
-    monkeypatch.setattr(settings_panel, "QThread", lambda _owner: fake_thread)
+    monkeypatch.setattr(settings_post_processing, "QThread", lambda _owner: fake_thread)
     import Main_App.workers.full_fft_grid_qc_worker as grid_worker_module
 
     monkeypatch.setattr(
@@ -2265,7 +2266,7 @@ def test_changed_fft_exclusions_resume_when_grid_thread_finishes_inside_review(
             return {"P01": ["Condition A"]}
 
     monkeypatch.setattr(
-        settings_panel,
+        settings_post_processing,
         "ParticipantConditionExclusionsDialog",
         _NestedReviewDialog,
     )

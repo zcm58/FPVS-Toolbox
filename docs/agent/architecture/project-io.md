@@ -1169,15 +1169,20 @@ has a full-root tooltip. Manual New validates one canonical Windows folder
 component and resolved containment directly inside the configured Projects Root
 before source selection or writes. Valid names keep their existing layout.
 
-Settings captures the complete live Project state, application configuration,
-and preprocessing page cache before a project settings save. A failed project
-write restores those in memory, retains the editable draft, and reports the
-existing error without retrying failed disk I/O. Successful saves and the
-separate cancellation/recalculation rollback contract remain unchanged. If an
-application-settings write fails after a successful project save, the saved
-Project/cache stays committed, application config restores without retry, and
-the editable dialog explains that partial save. A requested harmonic rebuild
-remains stale until a later successful rebuild.
+Settings validates the current protocol before prompting and compares the live
+and on-disk trigger configuration again under the manifest lock. An invalid
+document, missing previously saved manifest or stale draft stops publication
+and leaves the edit available to retry. A first save into a new project also
+checks that its manifest destination is still empty. The project commit
+restores the live Project on a failed write. The dialog updates its
+preprocessing cache only after that write succeeds. Home and Settings preserve
+the original event assignments and protocol document on first conversion to
+source trigger maps, including historical integer codes stored as text.
+Preferences commit independently after the project. A
+preference failure restores the local configuration and reports the partial
+save. A requested harmonic rebuild remains stale until a successful rebuild.
+[Project commit](../../../src/Main_App/projects/settings_commit.py) ·
+[Application preferences](../../../src/Main_App/settings/editor_preferences.py)
 Condition input and backend planning validate the same sanitized output folder
 through `projects.grouping.validate_group_folder_name`; valid names and marker
 IDs retain their existing output naming and scientific behavior.

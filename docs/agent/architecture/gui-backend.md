@@ -81,6 +81,15 @@ FullFFT provenance. After the worker completes the required steps, the desktop
 reads the latest tool metadata once for its in-memory project. A newer
 invalidation recorded during the run survives that refresh.
 
+**5. Settings.** Save collects the editor values and user choices, then calls
+the project and preference owners in that order. The dialog presents validation
+and partial-save errors and decides whether to offer recalculation. The Settings
+post-processing workflow owns the FFT review and harmonic worker callbacks.
+The shell retains its busy guards until the worker has finished and any open
+modal review has returned. [Persistence](project-io.md#project-open-and-settings-failure-boundaries)
+· [Desktop workflow](../../../src/Main_App/gui/settings_post_processing.py)
+· [Lifetime tests](../../../tests/gui/test_settings_worker_lifetime_static.py)
+
 ## Verification for a port
 
 1. Start with the public entry point. For a Qt-free module, add its normal

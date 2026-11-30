@@ -20,8 +20,13 @@ from tests import repo_root
     "Main_App.processing.canonical_harmonics",
     "Tools.LORETA_Visualizer.source_producers.project_source_psd_inputs",
     "Tools.LORETA_Visualizer.source_producers.source_model_cache",
+    "Tools.LORETA_Visualizer.manifest_selection",
+    "Tools.LORETA_Visualizer.source_display",
+    "Tools.LORETA_Visualizer.source_build_result",
     "Tools.Sequence_Figure.renderer",
     "Main_App.projects.repeated_session_setup",
+    "Main_App.projects.settings_commit",
+    "Main_App.settings.editor_preferences",
     "Tools.Individual_Detectability.export_run",
     "Main_App.processing.processing_ledger",
 ])

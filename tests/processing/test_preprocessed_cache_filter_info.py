@@ -10,6 +10,7 @@ import numpy as np
 import pytest
 
 from Main_App.Performance import process_runner
+from Main_App.processing import preprocessed_cache
 from Main_App.io.pipeline_events import canonical_recording_events
 from Main_App.processing.preprocessed_cache_info import snapshot_preprocessed_filter_info
 from Main_App.processing.spectral_eligibility import (
@@ -196,14 +197,14 @@ def test_disabling_preprocessed_cache_preserves_entries_for_reuse(tmp_path):
 
 
 def test_legacy_single_precision_cache_misses_before_float64_rebuild(tmp_path, monkeypatch):
-    save = process_runner.save_raw_fif
+    save = preprocessed_cache.save_raw_fif
 
     def save_legacy(raw, path, **kwargs):
         return save(raw, path, **{**kwargs, "fmt": "single", "buffer_size_sec": None})
 
     with monkeypatch.context() as legacy:
-        legacy.setattr(process_runner, "PREPROC_CACHE_VERSION", "preprocessed-raw-v13-v3-trigger-alignment")
-        legacy.setattr(process_runner, "save_raw_fif", save_legacy)
+        legacy.setattr(preprocessed_cache, "PREPROC_CACHE_VERSION", "preprocessed-raw-v13-v3-trigger-alignment")
+        legacy.setattr(preprocessed_cache, "save_raw_fif", save_legacy)
         raw, kwargs, _key, legacy_fif, legacy_meta = _cache_case(tmp_path)
 
     loaded, _audit, _rejected, status = process_runner._load_preprocessed_cache(**kwargs)
@@ -226,14 +227,14 @@ def test_legacy_single_precision_cache_misses_before_float64_rebuild(tmp_path, m
 def test_acquisition_skip_keeps_default_fif_buffer(tmp_path, monkeypatch):
     raw, kwargs, _key, _fif_path, _meta_path = _cache_case(tmp_path)
     raw.set_annotations(mne.Annotations([0.25], [0.125], ["Bad_Acq_Skip"]))
-    save = process_runner.save_raw_fif
+    save = preprocessed_cache.save_raw_fif
     buffer_sizes = []
 
     def observe_save(raw, path, *, buffer_size_sec=None, **kwargs):
         buffer_sizes.append(buffer_size_sec)
         return save(raw, path, buffer_size_sec=buffer_size_sec, **kwargs)
 
-    monkeypatch.setattr(process_runner, "save_raw_fif", observe_save)
+    monkeypatch.setattr(preprocessed_cache, "save_raw_fif", observe_save)
     with pytest.warns(RuntimeWarning, match="Acquisition skips"):
         assert process_runner._store_preprocessed_cache(
             raw=raw, audit_before={}, n_rejected=0, **kwargs,

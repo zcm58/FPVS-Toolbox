@@ -427,6 +427,29 @@ def test_settings_failed_save_keeps_draft_and_stays_open(panel, monkeypatch):
     assert panel.isVisible()
 
 
+@pytest.mark.parametrize("damaged", [b"{", b"[]"])
+def test_save_button_preserves_draft_until_project_manifest_is_repaired(panel, qtbot, damaged):
+    manifest = panel.project.manifest_path
+    original = manifest.read_bytes()
+    preferences = Path(panel.manager.ini_path)
+    saved_preferences = preferences.read_bytes() if preferences.exists() else None
+    panel.preproc_edits[0].setText("40")
+    button = panel.findChild(QPushButton, "settings_footer_save")
+
+    manifest.write_bytes(damaged)
+    qtbot.mouseClick(button, Qt.MouseButton.LeftButton)
+    assert panel.isVisible() and panel.has_unsaved_changes()
+    assert panel.settings_validation_status.isVisible()
+    assert panel.preproc_edits[0].text() == "40"
+    assert manifest.read_bytes() == damaged
+    assert (preferences.read_bytes() if preferences.exists() else None) == saved_preferences
+
+    manifest.write_bytes(original)
+    with qtbot.waitSignal(panel.accepted):
+        qtbot.mouseClick(button, Qt.MouseButton.LeftButton)
+    assert Project.load(panel.project.project_root).preprocessing["low_pass"] == 40.0
+
+
 @pytest.mark.parametrize("activity", ["_run_active", "_settings_post_processing_activity_active"])
 def test_save_that_starts_postprocessing_does_not_allow_project_exit(panel, monkeypatch, activity):
     def save_and_start():

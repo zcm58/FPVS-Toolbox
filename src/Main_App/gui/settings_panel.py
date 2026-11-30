@@ -1,9 +1,8 @@
 from __future__ import annotations
 
 import copy
-import json
 import logging
-from typing import Any, Callable, Dict
+from typing import Any, Dict
 from pathlib import Path
 
 import config
@@ -14,10 +13,11 @@ from Main_App.gui import (
     settings_harmonic_page,
     settings_experimental_page,
     settings_preferences_pages,
+    settings_post_processing,
 )
 from Main_App.gui.settings_harmonic_page import HARMONIC_METHOD_INFO as HARMONIC_METHOD_INFO
 
-from PySide6.QtCore import QObject, Qt, QThread, Signal, Slot
+from PySide6.QtCore import Qt, Signal, Slot
 from PySide6.QtWidgets import (
     QApplication,
     QWidget,
@@ -35,6 +35,8 @@ from PySide6.QtWidgets import (
 )
 
 from Main_App.settings.settings_manager import SettingsManager
+from Main_App.settings.editor_preferences import save_application_preferences
+from Main_App.projects.settings_commit import require_current_triggers, save_project_settings, trigger_baseline
 from Main_App.processing.roi_presets import (
     default_roi_presets,
     supported_roi_montages,
@@ -50,9 +52,6 @@ from Main_App.gui.components import (
     show_tool_info,
 )
 from Main_App.gui.manual_removed_electrodes_dialog import ManualRemovedElectrodesDialog
-from Main_App.gui.participant_condition_exclusions_dialog import (
-    ParticipantConditionExclusionsDialog,
-)
 from Main_App.gui.project_protocol import (
     ANALYSIS_WINDOW_MODE_CYCLES,
     ANALYSIS_WINDOW_MODE_DURATION,
@@ -79,7 +78,6 @@ from Main_App.gui.settings_feedback import (
 )
 from Main_App.processing.processing_controller import prepare_batch_file_infos
 from Main_App.processing.processing_ledger import load_ledger
-from Main_App.processing.missing_condition_outputs import missing_output_exclusions_changed
 from Main_App.processing.frequency_domain_qc import (
     mark_frequency_domain_outputs_stale,
 )
@@ -102,7 +100,6 @@ from Main_App.projects.preprocessing_settings import (
     ELECTRODE_MONTAGE_BIOSEMI64,
     MANUAL_REMOVED_ELECTRODES_ENABLED_KEY,
     OPTIONAL_PREPROCESSING_KEYS,
-    PREPROCESSING_DEFAULTS,
     RECORDING_CACHE_SETTING_KEYS,
     REMOVED_ELECTRODE_DETECTION_CHOICE_CANONICAL_KEYS,
     normalize_manual_excluded_participant_conditions,
@@ -138,89 +135,6 @@ from Tools.Stats.data.group_harmonic_cache import clear_cached_group_harmonic_se
 
 
 logger = logging.getLogger(__name__)
-
-
-
-
-class _SettingsWorkerUiBridge(QObject):
-    """Marshal Settings worker callbacks onto the main GUI thread."""
-
-    def __init__(
-        self,
-        *,
-        result_callback: Callable[[object], None],
-        failed_callback: Callable[[str], None] | None = None,
-        progress_callback: Callable[[str], None] | None = None,
-        phase_progress_callback: Callable[[str, int, int, str], None] | None = None,
-        thread_finished_callback: Callable[[], None] | None = None,
-        parent: QObject | None = None,
-    ) -> None:
-        super().__init__(parent)
-        self._result_callback = result_callback
-        self._failed_callback = failed_callback
-        self._progress_callback = progress_callback
-        self._phase_progress_callback = phase_progress_callback
-        self._thread_finished_callback = thread_finished_callback
-        self._handling_result = False
-        self._thread_finished_pending = False
-
-    @Slot(object)
-    def handle_result(self, result: object) -> None:
-        self._handling_result = True
-        try:
-            self._result_callback(result)
-        finally:
-            self._handling_result = False
-            if self._thread_finished_pending:
-                self.handle_thread_finished()
-
-    @Slot(str)
-    def handle_failed(self, message: str) -> None:
-        self._handling_result = True
-        try:
-            if self._failed_callback is not None:
-                self._failed_callback(message)
-        finally:
-            self._handling_result = False
-            if self._thread_finished_pending:
-                self.handle_thread_finished()
-
-    @Slot(str)
-    def handle_progress(self, message: str) -> None:
-        if self._progress_callback is not None:
-            self._progress_callback(message)
-
-    @Slot(str, int, int, str)
-    def handle_phase_progress(
-        self,
-        phase_id: str,
-        completed_units: int,
-        total_units: int,
-        message: str,
-    ) -> None:
-        if self._phase_progress_callback is not None:
-            self._phase_progress_callback(
-                phase_id,
-                completed_units,
-                total_units,
-                message,
-            )
-
-    @Slot()
-    def handle_thread_finished(self) -> None:
-        # Result handlers can open a modal review. Its nested event loop may
-        # deliver thread.finished before that handler returns to its controls.
-        if self._handling_result:
-            self._thread_finished_pending = True
-            return
-        self._thread_finished_pending = False
-        callback = self._thread_finished_callback
-        self._thread_finished_callback = None
-        try:
-            if callback is not None:
-                callback()
-        finally:
-            self.deleteLater()
 
 
 class SettingsPanel(QWidget):
@@ -287,7 +201,7 @@ class SettingsDialog(QDialog):
         )
         self._initial_trigger_maps_payload = copy.deepcopy(self._trigger_maps_payload)
         self._trigger_protocol_baseline = (
-            (project.frequency_protocol.to_manifest(), copy.deepcopy(project.event_map)) if project is not None else None
+            trigger_baseline(project) if project is not None else None
         )
         self._project_cache: Dict[str, Any] | None = None
         self._settings_footer_buttons: list[QWidget] = []
@@ -762,39 +676,12 @@ class SettingsDialog(QDialog):
     def _trigger_protocol_is_current(self) -> bool:
         if self.project is None:
             return True
-        baseline = self._trigger_protocol_baseline
-        live = (self.project.frequency_protocol.to_manifest(), self.project.event_map)
         try:
-            disk = json.loads(self.project.manifest_path.read_text(encoding="utf-8"))
-        except FileNotFoundError:
-            return live == baseline
-        except OSError as exc:
+            require_current_triggers(self.project, self._trigger_protocol_baseline)
+        except (OSError, ValueError) as exc:
             self._show_settings_validation(str(exc))
             return False
-        saved = (disk.get("frequency_protocol"), disk.get("event_map", {}))
-        # An inferred legacy protocol may intentionally be absent on disk.
-        disk_matches = saved == baseline or (saved[0] is None and not self.project._frequency_protocol_was_persisted and saved[1] == baseline[1])
-        if live != baseline or not disk_matches:
-            self._show_settings_validation("The project protocol or trigger maps changed. Reopen Settings before saving these edits.")
-            return False
         return True
-
-    def _save_project_with_trigger_guard(self) -> None:
-        """Keep the trigger baseline check and publication under the same lock."""
-        from Main_App.projects.manifest_store import project_manifest_transaction
-        with project_manifest_transaction(self.project.manifest_path):
-            try:
-                disk = json.loads(self.project.manifest_path.read_text(encoding="utf-8"))
-            except FileNotFoundError:
-                disk = None
-            if disk is not None:
-                saved = (disk.get("frequency_protocol"), disk.get("event_map", {}))
-                baseline = self._trigger_protocol_baseline
-                legacy_absent = saved[0] is None and baseline[0].get("status") == "confirmation_required" and saved[1] == baseline[1]
-                if saved != baseline and not legacy_absent:
-                    raise ValueError("The project protocol or trigger maps changed. Reopen Settings before saving these edits.")
-            self.project.save()
-        self._trigger_protocol_baseline = (self.project.frequency_protocol.to_manifest(), copy.deepcopy(self.project.event_map))
 
     def _refresh_protocol_preview(self, *_args: object) -> None:
         analysis_mode = str(self.protocol_analysis_window_mode_combo.currentData())
@@ -1189,9 +1076,10 @@ class SettingsDialog(QDialog):
             )
             return False
         try:
-            normalized = self.project.update_preprocessing(validated_preproc)
-            self._project_cache = normalized
-            self.project.save()
+            self._project_cache = save_project_settings(
+                self.project, self._trigger_protocol_baseline, preprocessing=validated_preproc,
+            )
+            self._trigger_protocol_baseline = trigger_baseline(self.project)
             self._sync_electrode_geometry_controls(saved=True)
         except ValueError as exc:
             QMessageBox.warning(self, "Invalid Settings", str(exc))
@@ -1232,8 +1120,8 @@ class SettingsDialog(QDialog):
             self.manager.set_roi_pairs(self.roi_editor.get_pairs())
             self.manager.save()
             if self.project is not None and protocol is not None:
-                self.project.update_frequency_protocol(protocol)
-                self.project.save()
+                save_project_settings(self.project, self._trigger_protocol_baseline, protocol=protocol)
+                self._trigger_protocol_baseline = trigger_baseline(self.project)
         except Exception as exc:  # pragma: no cover - settings I/O failure
             QMessageBox.critical(self, "Save Error", str(exc))
             return False
@@ -1312,11 +1200,11 @@ class SettingsDialog(QDialog):
             if self.project is not None:
                 try:
                     preprocessing = copy.deepcopy(snapshot["preprocessing"])
-                    self.project.update_preprocessing(preprocessing)
-                    self.project.update_frequency_protocol(
-                        snapshot["frequency_protocol"]
+                    save_project_settings(
+                        self.project, self._trigger_protocol_baseline, preprocessing=preprocessing,
+                        protocol=snapshot["frequency_protocol"],
                     )
-                    self.project.save()
+                    self._trigger_protocol_baseline = trigger_baseline(self.project)
                     self._project_cache = copy.deepcopy(snapshot["project_cache"])
                     self._manual_excluded_participant_conditions = copy.deepcopy(
                         snapshot["manual_excluded_participant_conditions"]
@@ -1503,8 +1391,10 @@ class SettingsDialog(QDialog):
             normalized_recordings
         )
         try:
-            normalized = self.project.update_preprocessing(updated_preproc)
-            self.project.save()
+            normalized = save_project_settings(
+                self.project, self._trigger_protocol_baseline, preprocessing=updated_preproc,
+            )
+            self._trigger_protocol_baseline = trigger_baseline(self.project)
         except (OSError, RuntimeError, ValueError) as exc:
             QMessageBox.critical(
                 self,
@@ -1759,534 +1649,16 @@ class SettingsDialog(QDialog):
         owner._settings_worker_navigation_locked = False
 
     def _start_full_fft_grid_review(
-        self,
-        *,
-        recalculate_after: bool,
-        accept_on_success: bool = False,
+        self, *, recalculate_after: bool, accept_on_success: bool = False,
     ) -> bool:
-        if self.project is None:
-            return False
-        owner = getattr(self, "host", None) or self
-        if getattr(owner, "_settings_full_fft_grid_qc_thread", None) is not None:
-            QMessageBox.information(
-                self,
-                "FFT Grid Check Already Running",
-                "FPVS Toolbox is already checking processed FFT grids.",
-            )
-            return False
-        if getattr(owner, "_settings_harmonic_recalc_thread", None) is not None:
-            QMessageBox.information(
-                self,
-                "Recalculation Already Running",
-                "Wait for harmonic recalculation to finish before checking FFT grids.",
-            )
-            return False
-        try:
-            from Main_App.gui.project_workflows import (
-                _processing_cache_reset_is_busy,
-            )
-
-            project_operation_busy = _processing_cache_reset_is_busy(owner)
-        except (AttributeError, RuntimeError):
-            project_operation_busy = False
-        if project_operation_busy:
-            QMessageBox.information(
-                self,
-                "Project Operation In Progress",
-                "Wait for the current data-quality, processing, post-processing, "
-                "or cache-reset operation before checking FFT grids.",
-            )
-            return False
-        try:
-            from Main_App.workers.full_fft_grid_qc_worker import FullFftGridQcWorker
-        except Exception as exc:  # noqa: BLE001
-            QMessageBox.warning(
-                self,
-                "FFT Grid Check Unavailable",
-                f"The FFT grid check could not start: {exc}",
-            )
-            return False
-
-        try:
-            thread = QThread(owner)
-            worker = FullFftGridQcWorker(self.project.project_root)
-            worker.moveToThread(thread)
-        except Exception as exc:  # noqa: BLE001
-            QMessageBox.warning(
-                self,
-                "FFT Grid Check Unavailable",
-                f"The FFT grid check could not start: {exc}",
-            )
-            return False
-
-        self._set_harmonic_recalculation_status(
-            "Checking processed FullFFT grids for incompatible crop lengths...",
-            "info",
+        return settings_post_processing.start_full_fft_grid_review(
+            self, recalculate_after=recalculate_after, accept_on_success=accept_on_success,
         )
-        self._set_full_fft_grid_review_controls_enabled(False)
-        owner._settings_full_fft_grid_qc_thread = thread
-        owner._settings_full_fft_grid_qc_worker = worker
-        self._lock_settings_navigation()
-        resume_frequency_postprocessing_after_release = False
-        frequency_postprocessing_resume_started = False
-        activity_handed_off = False
-
-        def _resume_frequency_postprocessing_once() -> None:
-            nonlocal frequency_postprocessing_resume_started
-            if frequency_postprocessing_resume_started:
-                return
-            frequency_postprocessing_resume_started = True
-            self._resume_frequency_domain_post_processing(all_settings_saved=accept_on_success)
-
-        def _release_worker() -> None:
-            owner._settings_full_fft_grid_qc_thread = None
-            owner._settings_full_fft_grid_qc_worker = None
-            owner._settings_full_fft_grid_qc_bridge = None
-            if getattr(owner, "_settings_harmonic_recalc_thread", None) is None:
-                self._set_full_fft_grid_review_controls_enabled(True)
-            self._unlock_settings_navigation_if_idle()
-            if resume_frequency_postprocessing_after_release:
-                _resume_frequency_postprocessing_once()
-            elif accept_on_success:
-                self._finish_settings_post_processing_activity_when_idle(
-                    return_home=False if not activity_handed_off else None,
-                )
-
-        def _handle_finished(audit: object) -> None:
-            nonlocal activity_handed_off
-            nonlocal resume_frequency_postprocessing_after_release
-            candidates = tuple(getattr(audit, "review_candidates", ()) or ())
-            missing_outputs = tuple(getattr(audit, "missing_condition_outputs", ()) or ())
-            should_open = (
-                bool(candidates)
-                or bool(missing_outputs)
-                or bool(
-                    getattr(audit, "has_unresolved_grid_conflict", False)
-                )
-                or not recalculate_after
-            )
-            recording_review = any(
-                str(getattr(observation, "recording_id", "") or "").strip()
-                for observation in (
-                    (*missing_outputs, *getattr(audit, "observations", ())) or candidates
-                )
-            )
-            accepted = True
-            current_exclusions = normalize_manual_excluded_participant_conditions(
-                self._manual_excluded_participant_conditions
-            )
-            current_recording_exclusions = (
-                normalize_manual_excluded_recording_conditions(
-                    self._manual_excluded_recording_conditions
-                )
-            )
-            proposed_exclusions = current_exclusions
-            proposed_recording_exclusions = current_recording_exclusions
-            if should_open:
-                if recording_review:
-                    dialog = ParticipantConditionExclusionsDialog(
-                        audit,
-                        self._manual_excluded_participant_conditions,
-                        self,
-                        excluded_recording_conditions=(
-                            self._manual_excluded_recording_conditions
-                        ),
-                    )
-                else:
-                    dialog = ParticipantConditionExclusionsDialog(
-                        audit,
-                        self._manual_excluded_participant_conditions,
-                        self,
-                    )
-                accepted = dialog.exec() == QDialog.Accepted
-                if accepted:
-                    proposed_exclusions = (
-                        dialog.excluded_participant_conditions()
-                    )
-                    if recording_review:
-                        proposed_recording_exclusions = (
-                            dialog.excluded_recording_conditions()
-                        )
-            if not accepted:
-                self._restore_harmonic_settings_after_cancel()
-                self._set_harmonic_recalculation_status(
-                    "FFT crop exclusion review was cancelled.",
-                    "warning",
-                )
-                return
-            needs_processing = any(row.requires_processing for row in missing_outputs) or (
-                missing_output_exclusions_changed(
-                    missing_outputs,
-                    current_exclusions, proposed_exclusions,
-                    current_recording_exclusions, proposed_recording_exclusions,
-                )
-            )
-            if recalculate_after and not needs_processing:
-                compatible = (
-                    audit.is_compatible_with_exclusions(
-                        proposed_exclusions,
-                        recording_exclusions=proposed_recording_exclusions,
-                    )
-                    if recording_review
-                    else audit.is_compatible_with_exclusions(
-                        proposed_exclusions
-                    )
-                )
-                if not compatible:
-                    self._restore_harmonic_settings_after_cancel()
-                    self._set_harmonic_recalculation_status(
-                        "Harmonic recalculation is waiting for one compatible "
-                        "included FFT grid.",
-                        "warning",
-                    )
-                    QMessageBox.warning(
-                        self,
-                        "Incompatible FFT Grids Still Included",
-                        "The included participant-condition workbooks still use "
-                        "more than one FFT grid, contain an invalid FullFFT header, "
-                        "or leave no usable workbook. Adjust the checked exclusions "
-                        "before recalculating harmonics.",
-                    )
-                    return
-            normalized_proposed = normalize_manual_excluded_participant_conditions(
-                proposed_exclusions
-            )
-            normalized_recording_proposed = (
-                normalize_manual_excluded_recording_conditions(
-                    proposed_recording_exclusions
-                )
-            )
-            exclusions_changed = (
-                normalized_proposed != current_exclusions
-                or normalized_recording_proposed != current_recording_exclusions
-            )
-            if exclusions_changed and not self._save_participant_condition_exclusions(
-                normalized_proposed,
-                recording_exclusions=normalized_recording_proposed,
-                invalidate_outputs=True,
-            ):
-                self._restore_harmonic_settings_after_cancel()
-                return
-            if needs_processing:
-                self._clear_harmonic_settings_rollback()
-                self._set_harmonic_recalculation_status(
-                    (
-                        "Condition exclusions saved. Rerun Processing after restoring "
-                        "missing condition data or confirming its exclusion."
-                        if exclusions_changed else
-                        "Missing condition inputs still need review. Restore complete source "
-                        "data or explicitly exclude those conditions, then rerun Processing."
-                    ),
-                    "warning",
-                )
-                return
-            if recalculate_after:
-                if exclusions_changed:
-                    # The active FullFFT cohort changed, so neutral FullFFT
-                    # provenance and frequency-domain QC must be rebuilt too.
-                    self._clear_harmonic_settings_rollback()
-                    resume_frequency_postprocessing_after_release = True
-                    activity_handed_off = True
-                    if (
-                        getattr(owner, "_settings_full_fft_grid_qc_thread", None)
-                        is None
-                    ):
-                        _resume_frequency_postprocessing_once()
-                    return
-                if self._start_harmonic_recalculation(
-                    accept_on_success=accept_on_success
-                ):
-                    activity_handed_off = True
-                else:
-                    self._restore_harmonic_settings_after_cancel()
-            else:
-                self._set_harmonic_recalculation_status(
-                    "Participant-condition exclusions saved. Recalculate harmonics "
-                    "to rebuild the project-wide selection.",
-                    "success",
-                )
-
-        def _handle_failed(message: str) -> None:
-            self._restore_harmonic_settings_after_cancel()
-            self._set_harmonic_recalculation_status(
-                f"FFT grid check failed: {message}",
-                "warning",
-            )
-            QMessageBox.warning(self, "FFT Grid Check Failed", message)
-
-        bridge = _SettingsWorkerUiBridge(
-            result_callback=_handle_finished,
-            failed_callback=_handle_failed,
-            thread_finished_callback=_release_worker,
-            parent=owner,
-        )
-        owner._settings_full_fft_grid_qc_bridge = bridge
-        try:
-            thread.started.connect(worker.run)
-            worker.finished.connect(thread.quit)
-            worker.finished.connect(worker.deleteLater)
-            worker.finished.connect(bridge.handle_result)
-            worker.failed.connect(thread.quit)
-            worker.failed.connect(worker.deleteLater)
-            worker.failed.connect(bridge.handle_failed)
-            thread.finished.connect(bridge.handle_thread_finished)
-            thread.finished.connect(thread.deleteLater)
-            thread.start()
-        except Exception as exc:  # noqa: BLE001
-            owner._settings_full_fft_grid_qc_thread = None
-            owner._settings_full_fft_grid_qc_worker = None
-            owner._settings_full_fft_grid_qc_bridge = None
-            self._set_full_fft_grid_review_controls_enabled(True)
-            self._unlock_settings_navigation_if_idle()
-            for obj in (worker, bridge, thread):
-                try:
-                    obj.deleteLater()
-                except RuntimeError:
-                    pass
-            QMessageBox.warning(
-                self,
-                "FFT Grid Check Unavailable",
-                f"The FFT grid check could not start: {exc}",
-            )
-            return False
-        if accept_on_success:
-            try:
-                self._begin_settings_post_processing_activity()
-            except Exception:  # noqa: BLE001
-                logger.exception(
-                    "settings_post_processing_activity_presentation_failed"
-                )
-                self._set_harmonic_recalculation_status(
-                    "The FFT grid check is still running in the background; "
-                    "progress could not be shown on the processing page.",
-                    "warning",
-                )
-        return True
 
     def _start_harmonic_recalculation(self, *, accept_on_success: bool = False) -> bool:
-        if self.project is None:
-            return False
-        owner = getattr(self, "host", None) or self
-        cache_reset_thread = getattr(owner, "_project_processing_cache_thread", None)
-        cache_reset_is_running = getattr(cache_reset_thread, "isRunning", None)
-        try:
-            cache_reset_active = bool(
-                callable(cache_reset_is_running) and cache_reset_is_running()
-            )
-        except RuntimeError:
-            cache_reset_active = False
-        if cache_reset_active:
-            QMessageBox.information(
-                self,
-                "Cache Reset In Progress",
-                "Wait for the project processing-cache reset to finish before "
-                "recalculating harmonics.",
-            )
-            return False
-        if getattr(owner, "_settings_harmonic_recalc_thread", None) is not None:
-            QMessageBox.information(
-                self,
-                "Recalculation Already Running",
-                "FPVS Toolbox is already recalculating harmonic selection for this project.",
-            )
-            return False
-        try:
-            from Main_App.workers.harmonic_selection_worker import (
-                ProcessingHarmonicSelectionWorker,
-            )
-        except Exception as exc:  # noqa: BLE001
-            QMessageBox.warning(
-                self,
-                "Recalculation Unavailable",
-                f"Harmonic recalculation could not start: {exc}",
-            )
-            return False
-
-        try:
-            thread = QThread(owner)
-            worker = ProcessingHarmonicSelectionWorker(self.project)
-            worker.moveToThread(thread)
-        except Exception as exc:  # noqa: BLE001
-            QMessageBox.warning(
-                self,
-                "Recalculation Unavailable",
-                f"Harmonic recalculation could not start: {exc}",
-            )
-            return False
-
-        self._set_harmonic_recalculation_status(
-            "Recalculating harmonics and rebuilding Summed-BCA outputs from existing processed workbooks...",
-            "info",
+        return settings_post_processing.start_harmonic_recalculation(
+            self, accept_on_success=accept_on_success,
         )
-        self._set_full_fft_grid_review_controls_enabled(False)
-        owner._settings_harmonic_recalc_thread = thread
-        owner._settings_harmonic_recalc_worker = worker
-        self._lock_settings_navigation()
-        activity_return_home = False
-        active_phase_id = "harmonic_selection"
-
-        def _handle_progress(message: str) -> None:
-            if not self._settings_post_processing_activity_is_active():
-                return
-            from Main_App.gui.processing_workflows import (
-                _post_processing_phase_display_state,
-            )
-
-            title, display_message, phase_index = (
-                _post_processing_phase_display_state(active_phase_id)
-            )
-            self._set_settings_post_processing_stage(
-                title=title,
-                message=display_message,
-                step=f"Post-processing phase {phase_index}",
-            )
-
-        def _handle_phase_progress(
-            phase_id: str,
-            completed_units: int,
-            total_units: int,
-            message: str,
-        ) -> None:
-            nonlocal active_phase_id
-            active_phase_id = str(phase_id)
-            if not self._settings_post_processing_activity_is_active():
-                return
-            from Main_App.gui import shell_status
-            from Main_App.gui.processing_workflows import (
-                _post_processing_phase_display_state,
-            )
-
-            title, display_message, phase_index = (
-                _post_processing_phase_display_state(active_phase_id, message)
-            )
-            self._set_settings_post_processing_stage(
-                title=title,
-                message=display_message,
-                step=(
-                    f"Post-processing phase {phase_index} of "
-                    f"{max(1, int(total_units))}"
-                ),
-            )
-            shell_status.update_post_processing_progress(
-                owner,
-                completed_units=completed_units,
-                total_units=total_units,
-                phase_index=phase_index,
-            )
-
-        def _handle_finished(result: object) -> None:
-            nonlocal activity_return_home
-            payload = result if isinstance(result, dict) else {}
-            if payload.get("ok") or payload.get("selection_recalculated"):
-                from Main_App.gui.processing_workflows import mark_cached_loreta_source_maps_stale
-
-                mark_cached_loreta_source_maps_stale(owner)
-            if payload.get("ok"):
-                activity_return_home = bool(accept_on_success)
-                self._clear_harmonic_settings_rollback()
-                workbook_path = payload.get("workbook_path", "")
-                self._initial_harmonic_settings_signature = (
-                    self._harmonic_settings_signature_from_preprocessing(
-                        self._project_preprocessing()
-                    )
-                )
-                warning = payload.get("export_warning")
-                if warning:
-                    title = "Harmonics Saved with an Export Warning"
-                    summary = "Harmonic selection was saved. An optional workbook could not be exported."
-                    detail = f"{summary}\n\n{warning}"
-                elif (payload.get("downstream_postprocessing") or {}).get("rebuild_skipped"):
-                    title = "Harmonics Recalculated"
-                    summary = "Harmonic selection is unchanged. The existing workbooks are current."
-                    detail = summary
-                elif payload.get("downstream_rebuilt") is False:
-                    title = "Harmonics Recalculated"
-                    summary = "Harmonic selection was saved."
-                    detail = summary
-                else:
-                    title = "Harmonics and Outputs Rebuilt"
-                    summary = f"Harmonics and downstream Summed-BCA outputs rebuilt: {workbook_path}"
-                    detail = "Harmonic selection and downstream Summed-BCA outputs were rebuilt from the existing processed workbooks."
-                self._set_harmonic_recalculation_status(summary, "warning" if warning else "success")
-                show_result = QMessageBox.warning if warning else QMessageBox.information
-                show_result(self, title, f"{detail}\n\nSelection audit:\n{workbook_path}")
-            else:
-                if payload.get("selection_recalculated"):
-                    # A new canonical selection was already accepted. Keep its
-                    # matching settings and the downstream failed/stale state.
-                    self._clear_harmonic_settings_rollback()
-                else:
-                    self._restore_harmonic_settings_after_cancel()
-                message = str(payload.get("error") or "Unknown error")
-                self._set_harmonic_recalculation_status(
-                    f"Harmonic recalculation failed: {message}",
-                    "warning",
-                )
-                QMessageBox.warning(
-                    self,
-                    "Harmonic Recalculation Failed",
-                    message,
-                )
-
-        def _release_worker() -> None:
-            owner._settings_harmonic_recalc_thread = None
-            owner._settings_harmonic_recalc_worker = None
-            owner._settings_harmonic_recalc_bridge = None
-            self._set_full_fft_grid_review_controls_enabled(True)
-            self._unlock_settings_navigation_if_idle()
-            if accept_on_success:
-                self._finish_settings_post_processing_activity_when_idle(
-                    return_home=activity_return_home,
-                )
-
-        bridge = _SettingsWorkerUiBridge(
-            result_callback=_handle_finished,
-            progress_callback=_handle_progress,
-            phase_progress_callback=_handle_phase_progress,
-            thread_finished_callback=_release_worker,
-            parent=owner,
-        )
-        owner._settings_harmonic_recalc_bridge = bridge
-        try:
-            thread.started.connect(worker.run)
-            worker.finished.connect(thread.quit)
-            worker.finished.connect(worker.deleteLater)
-            worker.finished.connect(bridge.handle_result)
-            worker.progress.connect(bridge.handle_progress)
-            worker.phase_progress.connect(bridge.handle_phase_progress)
-            thread.finished.connect(bridge.handle_thread_finished)
-            thread.finished.connect(thread.deleteLater)
-            thread.start()
-        except Exception as exc:  # noqa: BLE001
-            owner._settings_harmonic_recalc_thread = None
-            owner._settings_harmonic_recalc_worker = None
-            owner._settings_harmonic_recalc_bridge = None
-            self._set_full_fft_grid_review_controls_enabled(True)
-            self._unlock_settings_navigation_if_idle()
-            for obj in (worker, bridge, thread):
-                try:
-                    obj.deleteLater()
-                except RuntimeError:
-                    pass
-            QMessageBox.warning(
-                self,
-                "Recalculation Unavailable",
-                f"Harmonic recalculation could not start: {exc}",
-            )
-            return False
-        if accept_on_success:
-            try:
-                self._begin_settings_post_processing_activity()
-            except Exception:  # noqa: BLE001
-                logger.exception(
-                    "settings_post_processing_activity_presentation_failed"
-                )
-                self._set_harmonic_recalculation_status(
-                    "Harmonic recalculation is still running in the background; "
-                    "progress could not be shown on the processing page.",
-                    "warning",
-                )
-        return True
 
     def _removed_electrode_detection_mode(self) -> str:
         if (
@@ -2497,7 +1869,7 @@ class SettingsDialog(QDialog):
         self._initial_appearance_mode = self.manager.get_appearance_mode()
         self.appearance_mode_combo.setCurrentText(self._initial_appearance_mode)
         if self.project is not None:
-            self._trigger_protocol_baseline = (self.project.frequency_protocol.to_manifest(), copy.deepcopy(self.project.event_map))
+            self._trigger_protocol_baseline = trigger_baseline(self.project)
             self._initial_trigger_maps_payload = copy.deepcopy(self._trigger_maps_payload)
             if self.project.frequency_protocol.condition_trigger_maps is not None and getattr(self.host, "currentProject", None) is self.project:
                 from Main_App.gui.trigger_maps_workflow import refresh_home_trigger_maps
@@ -2671,16 +2043,6 @@ class SettingsDialog(QDialog):
         super().reject()
 
     # ------------------------------------------------------------------
-    def _restore_failed_project_settings_save(self, snapshot: tuple) -> None:
-        """Restore live state after a failed write without retrying disk I/O."""
-
-        project_state, manager_config, project_cache = snapshot
-        self.project.__dict__.clear()
-        self.project.__dict__.update(project_state)
-        self.manager.config = manager_config
-        self._project_cache = project_cache
-        self._clear_harmonic_settings_rollback()
-
     def _save(self) -> None:
         if not self._trigger_protocol_is_current():
             return
@@ -2737,100 +2099,25 @@ class SettingsDialog(QDialog):
             recalculate_harmonics_after_save = (
                 self._ask_recalculate_harmonics_after_settings_change()
             )
-        application_config_snapshot = copy.deepcopy(self.manager.config)
-        project_save_snapshot = (
-            (
-                copy.deepcopy(vars(self.project)),
-                application_config_snapshot,
-                copy.deepcopy(self._project_cache),
-            )
-            if using_project
-            else None
-        )
         if recalculate_harmonics_after_save:
             self._capture_harmonic_settings_rollback()
 
-        if not using_project:
-            self.manager.set("stim", "channel", config.DEFAULT_STIM_CHANNEL)
-        self.manager.set("analysis", "alpha", self.alpha_edit.text())
-        self.manager.set_roi_montage(self._current_roi_montage())
-        self.manager.set_roi_pairs(self.roi_editor.get_pairs())
-        pre_keys = [
-            ("preprocessing", "low_pass", "low_pass"),
-            ("preprocessing", "high_pass", "high_pass"),
-            ("preprocessing", "downsample", "downsample"),
-            ("preprocessing", "reject_thresh", "rejection_z"),
-            ("preprocessing", "ref_chan1", "ref_chan1"),
-            ("preprocessing", "ref_chan2", "ref_chan2"),
-            ("preprocessing", "max_idx_keep", "max_chan_idx_keep"),
-            ("preprocessing", "max_bad_chans", "max_bad_chans"),
-            ("preprocessing", "max_parallel_workers", "max_parallel_workers_override"),
-        ]
-        if not using_project:
-            for _edit, (sec, opt, canonical) in zip(self.preproc_edits, pre_keys):
-                value = validated_preproc.get(canonical, "")
-                self.manager.set(sec, opt, str(value))
-            self.manager.set(
-                "preprocessing",
-                "manual_excluded_participants",
-                json.dumps(validated_preproc.get("manual_excluded_participants", [])),
-            )
-            self.manager.set(
-                "preprocessing",
-                "line_noise_filter_enabled",
-                str(bool(validated_preproc.get("line_noise_filter_enabled"))),
-            )
-            self.manager.set(
-                "preprocessing",
-                "line_noise_frequency_hz",
-                str(int(validated_preproc.get("line_noise_frequency_hz", 60))),
-            )
-            for option in (
-                "harmonic_selection_policy",
-                "harmonic_selection_profile",
-                "harmonic_selection_profile_version",
-                "group_significant_electrode_scope",
-                "group_significant_selection_electrodes",
-                "group_significant_summation_method",
-                "fixed_harmonic_frequencies_hz",
-                "fixed_harmonic_input_mode",
-                "fixed_harmonic_upper_harmonic_index",
-                "fixed_harmonic_upper_frequency_hz",
-                "fixed_harmonic_auto_exclude_base",
-            ):
-                self.manager.set(
-                    "preprocessing",
-                    option,
-                    str(validated_preproc.get(option, PREPROCESSING_DEFAULTS.get(option, ""))),
-                )
-        else:
+        if using_project:
             try:
-                normalized = self.project.update_preprocessing(validated_preproc)
-                if self._removed_electrode_choice_should_be_confirmed():
-                    normalized = (
-                        self.project.confirm_removed_electrode_detection_choice(
-                            self._removed_electrode_detection_mode()
-                        )
-                    )
-                if validated_protocol is not None:
-                    if validated_protocol.condition_trigger_maps is not None:
-                        if self.project.frequency_protocol.condition_trigger_maps is None:
-                            migration = self.project.manifest.setdefault("tools", {}).setdefault("trigger_map_migration", {})
-                            migration["legacy_protocol"] = self.project.frequency_protocol.to_manifest()
-                            migration["legacy_event_map"] = copy.deepcopy(self.project.event_map)
-                        self.project.event_map = {}
-                    self.project.update_frequency_protocol(validated_protocol)
-                self.project.update_experimental_qc_settings(
-                    validated_experimental_qc
+                self._project_cache = save_project_settings(
+                    self.project, self._trigger_protocol_baseline,
+                    preprocessing=validated_preproc, protocol=validated_protocol,
+                    experimental_qc=validated_experimental_qc,
+                    electrode_mode=(self._removed_electrode_detection_mode()
+                                    if self._removed_electrode_choice_should_be_confirmed() else None),
                 )
-                self._project_cache = normalized
-                self._save_project_with_trigger_guard()
+                self._trigger_protocol_baseline = trigger_baseline(self.project)
             except ValueError as exc:
-                self._restore_failed_project_settings_save(project_save_snapshot)
+                self._clear_harmonic_settings_rollback()
                 QMessageBox.warning(self, "Invalid Settings", str(exc))
                 return
-            except Exception as exc:  # pragma: no cover - disk I/O error path
-                self._restore_failed_project_settings_save(project_save_snapshot)
+            except Exception as exc:
+                self._clear_harmonic_settings_rollback()
                 QMessageBox.critical(self, "Save Error", str(exc))
                 return
             self._sync_electrode_geometry_controls(saved=True)
@@ -2850,15 +2137,16 @@ class SettingsDialog(QDialog):
         prev_debug = self.manager.debug_enabled()
         prev_beta_tools = self.manager.beta_tools_enabled()
         previous_mode = self.manager.get_appearance_mode()
-        self.manager.set("debug", "enabled", str(self.debug_check.isChecked()))
-        self.manager.set_beta_tools_enabled(self.beta_tools_check.isChecked())
         try:
-            appearance_mode = self.appearance_mode_combo.currentText()
-            if appearance_mode != self._initial_appearance_mode:
-                self.manager.set_appearance_mode(appearance_mode)
-            self.manager.save()
-        except Exception as exc:  # Application settings may fail after the project saved.
-            self.manager.config = application_config_snapshot
+            appearance = self.appearance_mode_combo.currentText()
+            save_application_preferences(
+                self.manager, alpha=self.alpha_edit.text(), montage=self._current_roi_montage(),
+                roi_pairs=self.roi_editor.get_pairs(), debug=self.debug_check.isChecked(),
+                beta_tools=self.beta_tools_check.isChecked(),
+                appearance=appearance if appearance != self._initial_appearance_mode else None,
+                preprocessing=None if using_project else validated_preproc,
+            )
+        except Exception as exc:  # The project may already have committed.
             self._clear_harmonic_settings_rollback()
             # ROI edits were rolled back with application settings. Invalidate
             # only frequency inputs that already committed to the project.
@@ -2979,18 +2267,7 @@ class SettingsDialog(QDialog):
 
     def _collect_project_preprocessing_inputs(self) -> Dict[str, Any]:
         values: Dict[str, Any] = {}
-        canonical_keys = [
-            "low_pass",
-            "high_pass",
-            "downsample",
-            "rejection_z",
-            "ref_chan1",
-            "ref_chan2",
-            "max_chan_idx_keep",
-            "max_bad_chans",
-            "max_parallel_workers_override",
-        ]
-        for edit, canonical in zip(self.preproc_edits, canonical_keys):
+        for edit, canonical in zip(self.preproc_edits, PREPROCESSING_FIELDS):
             values[canonical] = edit.text()
         values["experimental_ram_preload"] = self.experimental_ram_preload_check.isChecked()
         values["line_noise_filter_enabled"] = (

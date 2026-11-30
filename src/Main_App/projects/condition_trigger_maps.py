@@ -34,6 +34,31 @@ def _mapping(value: Any, name: str) -> Mapping[str, Any]:
     return value
 
 
+def loaded_event_map(value) -> dict[str, int]:
+    """Read the historical label-to-integer map using the Project loader's coercion."""
+    events = {}
+    if isinstance(value, dict):
+        for label, code in value.items():
+            try:
+                events[str(label)] = int(code)
+            except (TypeError, ValueError, OverflowError):
+                continue
+    return events
+
+
+def comparable_event_map(value) -> dict[str, int]:
+    """Compare supported integer encodings without dropping or truncating assignments."""
+    if not isinstance(value, dict):
+        raise TriggerMapError("The project event map must be an object.")
+    events = loaded_event_map(value)
+    if events.keys() != value.keys() or any(
+        isinstance(code, bool) or (isinstance(code, float) and not code.is_integer())
+        for code in value.values()
+    ):
+        raise TriggerMapError("The project event map contains invalid trigger codes. Restore whole-number assignments before saving.")
+    return events
+
+
 def _identifier(value: Any, name: str) -> str:
     if not isinstance(value, str) or not _STABLE_ID.fullmatch(value):
         raise TriggerMapError(f"{name} must start with a letter or number and contain only letters, numbers, _ or -.")
@@ -427,9 +452,28 @@ def migrate_legacy_trigger_maps(context: Any) -> ConditionTriggerMaps:
         "canonical_conditions": catalog, "profiles": profiles, "recording_assignments": assignments})
 
 
+def preserve_legacy_trigger_map(manifest, previous_protocol, previous_event_map, *, current=None) -> bool:
+    """Keep the original assignments on the first conversion to source maps."""
+    if previous_protocol.condition_trigger_maps is not None:
+        return False
+    source = current if current is not None else manifest
+    stored_protocol = source.get("frequency_protocol")
+    stored_events = current.get("event_map", previous_event_map) if current is not None else previous_event_map
+    tools = _mapping(source.get("tools", {}), "Project tools metadata")
+    migration = _mapping(tools.get("trigger_map_migration", {}), "Trigger-map migration metadata")
+    if not isinstance(manifest.get("tools", {}), dict):
+        raise TriggerMapError("Project tools metadata must be an object.")
+    manifest.setdefault("tools", {})["trigger_map_migration"] = {
+        **migration,
+        "legacy_protocol": copy.deepcopy(stored_protocol) if isinstance(stored_protocol, dict) else previous_protocol.to_manifest(),
+        "legacy_event_map": copy.deepcopy(stored_events),
+    }
+    return True
+
+
 def _draft_baseline(context: Any) -> str:
     protocol = _protocol(context)
-    return _digest({"event_map": _context_value(context, "event_map", {}),
+    return _digest({"event_map": comparable_event_map(_context_value(context, "event_map", {})),
                     "frequency_protocol": protocol.to_manifest() if protocol is not None else None,
                     "recording_ids": sorted(_registered_ids(context))})
 
@@ -471,9 +515,7 @@ class TriggerMapDraft:
         maps = self.validate(current_manifest)
         result = copy.deepcopy(dict(current_manifest))
         protocol = _protocol(current_manifest)
-        if protocol.condition_trigger_maps is None:
-            result.setdefault("tools", {}).setdefault("trigger_map_migration", {})["legacy_protocol"] = protocol.to_manifest()
-            result["tools"]["trigger_map_migration"]["legacy_event_map"] = copy.deepcopy(result.get("event_map", {}))
+        preserve_legacy_trigger_map(result, protocol, result.get("event_map", {}))
         result["event_map"] = {}
         result["frequency_protocol"] = protocol.with_condition_trigger_maps(maps).to_manifest()
         apply_condition_catalog_transition(result, current_manifest)

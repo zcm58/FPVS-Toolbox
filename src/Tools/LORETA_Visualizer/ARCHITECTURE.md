@@ -501,6 +501,17 @@ compact rebuild summaries, but source-estimation math still belongs only to
   signals a cached page to revalidate its managed source maps the next time
   it is shown. A project switch requests cancellation and retires the old page
   after its workers finish.
+- `manifest_selection.py` groups prepared entries by method, condition and
+  summary. Shared scales and MRI plane references select exact summaries.
+  The condition selector can still offer another available summary when a
+  user opens a condition that lacks their previous selection.
+- `source_display.py` applies display masks and builds the volume point
+  reference used by both MRI preview and export. A direct export from the 3D
+  overlay uses the same default planes as a fresh MRI preview. Manually chosen
+  planes persist for the same reference.
+- `source_build_result.py` interprets historical and current producer results,
+  counts unique participant omissions across methods, and reports completed
+  manifests and partial failures to the page.
 - `source_build_progress.py`: in-view build stages, animated participant-condition
   counts, and cancellation. It follows the desktop motion preference.
 - `comparison_selection.py`: metric/operand selection, raw manifest identities

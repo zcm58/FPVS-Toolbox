@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import ast
 import importlib
+import importlib.util
 import json
 from pathlib import Path
 import pickle
@@ -71,6 +73,7 @@ for historical, canonical in json.loads(sys.argv[1]):
         ("Shared.roi_presets", "processing.roi_presets", "ROIPreset"),
         ("Performance.process_runner", "workers.process_runner", "RunParams"),
         ("Performance.process_runner", "workers.process_runner", "_process_one_file"),
+        ("Performance.process_runner", "workers.process_runner", "_worker_init"),
         ("Performance.mp_env", "workers.mp_env", "set_worker_thread_limits"),
     ],
 )
@@ -80,6 +83,31 @@ def test_old_pickle_globals_resolve_and_new_pickles_use_the_owner(historical, ca
     assert pickle.loads(historical_global) is owner
     assert owner.__module__ == f"Main_App.{canonical}"
     assert pickle.loads(pickle.dumps(owner)) is owner
+
+
+@pytest.mark.parametrize("owner", [
+    "workers.process_runner", "workers.processing_admission", "workers.processing_resource_budget",
+    "workers.kurtosis_review_process", "workers.eeg_worker_runtime",
+    "processing.preprocessed_cache", "processing.recording_job_settings",
+    "processing.condition_interpolation_snapshot", "processing.recording_settings_receipt",
+])
+def test_recording_dependencies_do_not_import_the_pool_or_repair_executor(owner):
+    """Cover local imports too: admission and repair can each be invoked outside the pool."""
+    module = f"Main_App.{owner}"
+    path = SOURCE_ROOT.joinpath(*module.split(".")).with_suffix(".py")
+    imports = set()
+    for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+        if isinstance(node, ast.Import):
+            imports.update(name.name for name in node.names)
+        elif isinstance(node, ast.ImportFrom):
+            package = importlib.util.resolve_name("." * node.level + (node.module or ""), module.rpartition(".")[0])
+            imports.add(package)
+            imports.update(f"{package}.{name.name}" for name in node.names)
+    forbidden = {
+        "Main_App.workers.process_runner", "Main_App.Performance.process_runner",
+        "Main_App.processing.condition_interpolation_executor",
+    }
+    assert not imports & forbidden, (owner, imports & forbidden)
 
 
 def test_runner_dataclass_survives_pickle_roundtrip(tmp_path):

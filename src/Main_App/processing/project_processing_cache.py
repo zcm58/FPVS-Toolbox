@@ -17,9 +17,9 @@ from pathlib import Path
 from Main_App.processing.preflight_qc_cache import preflight_qc_cache_directory
 from Main_App.processing.preflight_qc_pruning import safe_cache_directory
 from Main_App.processing.processing_ledger import ledger_path
+from Main_App.processing.toolbox_cache_paths import PREPROCESSED_CACHE_RELATIVE_DIRECTORY
 
 logger = logging.getLogger(__name__)
-PREPROCESSED_CACHE_RELATIVE_DIRECTORY = Path(".fpvs_cache") / "preprocessed"
 _CACHE_RESET_LOCK = threading.Lock()
 
 

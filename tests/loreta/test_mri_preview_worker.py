@@ -1,12 +1,15 @@
 """Preview worker orchestration with plain Python stubs and synthetic payloads."""
 
+import json
 from pathlib import Path
-from types import SimpleNamespace
+from types import MethodType, SimpleNamespace
 
 import numpy as np
 import pytest
 
-from Tools.LORETA_Visualizer import gui
+from Tools.LORETA_Visualizer import gui, source_display
+from Tools.LORETA_Visualizer.prepared_payload_validator import PREPARED_SOURCE_PAYLOAD_FORMAT
+from Tools.LORETA_Visualizer.transforms import MeshDisplayTransform
 from Tools.LORETA_Visualizer.source_payloads import make_source_payload
 
 
@@ -85,8 +88,8 @@ def test_worker_builds_all_condition_reference_with_one_mask_application(monkeyp
         return result
 
     monkeypatch.setattr(gui, "load_fsaverage_mri_volume", lambda _path: anatomy)
-    monkeypatch.setattr(gui, "load_prepared_source_payload_json", load_payload)
-    monkeypatch.setattr(gui, "_activation_display_payload", filter_once)
+    monkeypatch.setattr(source_display, "load_prepared_source_payload_json", load_payload)
+    monkeypatch.setattr(source_display, "activation_display_payload", filter_once)
     monkeypatch.setattr(gui, "mri_slice_indices_for_payload", choose_indices)
     monkeypatch.setattr(gui, "render_mri_orthogonal_slice_image", render)
 
@@ -119,7 +122,7 @@ def test_worker_honors_cached_anatomy_and_manual_slice_indices(monkeypatch):
         return result
 
     monkeypatch.setattr(gui, "load_fsaverage_mri_volume", unexpected)
-    monkeypatch.setattr(gui, "load_prepared_source_payload_json", unexpected)
+    monkeypatch.setattr(source_display, "load_prepared_source_payload_json", unexpected)
     monkeypatch.setattr(gui, "mri_slice_indices_for_payload", unexpected)
     monkeypatch.setattr(gui, "render_mri_orthogonal_slice_image", render)
 
@@ -140,11 +143,11 @@ def test_worker_emits_finished_after_failure_at_each_stage(monkeypatch, stage):
 
     monkeypatch.setattr(gui, "load_fsaverage_mri_volume", lambda _path: object())
     monkeypatch.setattr(
-        gui, "load_prepared_source_payload_json", lambda *_args, **_kwargs: request["render_kwargs"]["inspection_payload"]
+        source_display, "load_prepared_source_payload_json", lambda *_args, **_kwargs: request["render_kwargs"]["inspection_payload"]
     )
     monkeypatch.setattr(gui, "mri_slice_indices_for_payload", lambda *_args, **_kwargs: (1, 2, 3))
     monkeypatch.setattr(gui, "render_mri_orthogonal_slice_image", lambda **_kwargs: object())
-    monkeypatch.setattr(gui, {
+    monkeypatch.setattr(source_display if stage == "reference" else gui, {
         "anatomy": "load_fsaverage_mri_volume",
         "reference": "load_prepared_source_payload_json",
         "render": "render_mri_orthogonal_slice_image",
@@ -338,6 +341,7 @@ def _drag_controller(tmp_path):
         size_reads.append(True)
         return (9.0, 6.0), 100
 
+    window._mri_slice_reference_entries = MethodType(gui.LoretaVisualizerWindow._mri_slice_reference_entries, window)
     window._mri_slice_reference_cache_key = reference_key
     window._mri_slice_preview_figure_settings = settings
     window.mri_slice_view.cancel_drag = lambda: gui.LoretaVisualizerWindow._on_mri_drag_active_changed(window, False)
@@ -470,3 +474,63 @@ def test_hidden_or_closing_mri_rejects_late_navigation_and_drag_start(tmp_path, 
     assert not window._mri_drag_active
     assert references == []
     assert dispatches == []
+
+
+def test_cold_mri_export_and_preview_choose_same_planes_for_partial_summaries(tmp_path, monkeypatch):
+    transform = MeshDisplayTransform(np.zeros(3), 1.0, "fsaverage_volume")
+    anatomy = gui.MriAnatomyVolume(np.ones((10, 10, 10)), np.eye(4), np.eye(4), tmp_path / "anatomy")
+    entries = []
+    for condition, summary, peak, value in (("A", "median", (2, 3, 4), 3), ("B", "mean", (7, 8, 6), 9)):
+        path = tmp_path / f"{condition}_{summary}.json"
+        path.write_text(json.dumps({
+            "format": PREPARED_SOURCE_PAYLOAD_FORMAT, "label": condition, "kind": "volume_points",
+            "coordinate_space": "fsaverage_volume", "source_model": "eloreta_volume",
+            "value_label": "source-space z-score", "points": [peak], "values": [value],
+        }), encoding="utf-8")
+        entries.append(gui.PreparedSourceManifestEntry(
+            condition, condition, path, {"source_cell_id": condition, "participant_zscore_aggregation": summary},
+        ))
+    window, *_ = _drag_controller(tmp_path)
+    page = gui.LoretaVisualizerWindow
+    for name in (
+        "_mri_slice_reference_cache_key", "_mri_slice_reference_payload", "_mri_slice_indices_for_current_method",
+        "_mri_slice_payload_for_current_source", "_load_cached_mri_anatomy",
+        "_manifest_entry_for", "_condition_options",
+    ):
+        setattr(window, name, MethodType(getattr(page, name), window))
+    window.renderer.mesh_display_transform = lambda: transform
+    window._mri_anatomy_cache = anatomy
+    window._group_comparison_enabled = False
+    window._selected_source_method_id = gui.SOURCE_METHOD_ELORETA_VOLUME
+    window._selected_summary_id = "median"
+    window._manifest_condition_groups = gui._group_manifest_conditions(tuple(entries))
+    window._source_activation_payload = gui.load_prepared_source_payload_json(entries[0].payload_path, display_transform=transform)
+    window._mri_slice_indices_cache = window._mri_slice_indices_cache_key = None
+    window._last_import_dir = tmp_path
+    window._refresh_project_root = lambda: None
+    window._choose_pdf_export_path = lambda *_: tmp_path / "figure.pdf"
+    window._set_source_export_status = lambda *_args, **_kwargs: None
+    window._resolve_activation_scalar_range = lambda _: (0.0, 10.0)
+    exports, previews = [], []
+
+    def write(path, **kwargs):
+        exports.append(kwargs["slice_indices"])
+        return path, path.with_suffix(".png")
+
+    def render(**kwargs):
+        previews.append(kwargs["slice_indices"])
+        return SimpleNamespace(peak_voxel=kwargs["slice_indices"])
+
+    monkeypatch.setattr(gui, "write_mri_orthogonal_slice_figures", write)
+    monkeypatch.setattr(gui, "render_mri_orthogonal_slice_image", render)
+    page._export_mri_slice_figure(window)
+    window._mri_slice_indices_cache = window._mri_slice_indices_cache_key = None
+    window._render_mri_slice_payload(window._source_activation_payload, scalar_range=(0.0, 10.0))
+    assert [name for name, _ in _run(window._mri_render_pending)] == ["rendered", "finished"]
+    assert exports == previews == [(2, 3, 4)]
+
+    # A user's chosen slice remains authoritative for this exact selection.
+    window._mri_slice_indices_cache_key = window._mri_slice_reference_cache_key()
+    window._mri_slice_indices_cache = (1, 5, 7)
+    page._export_mri_slice_figure(window)
+    assert exports[-1] == (1, 5, 7)

@@ -623,12 +623,15 @@ def test_oversized_jobs_run_alone_after_affordable_pending_jobs(monkeypatch, tmp
 def _spawn_probe(info, settings, *_args):
     """Tiny real-spawn task checks initializer, transport and child identity."""
     from threadpoolctl import threadpool_info
-    from Main_App.workers import process_runner
+    from Main_App.processing.prepared_fir import current_prepared_fir_cache
+    from Main_App.workers.eeg_worker_runtime import worker_fir_scope
 
+    with worker_fir_scope():
+        cache = current_prepared_fir_cache()
     process_module._emit_worker_message({"type": "progress", "message": "Spawned probe ready"})
     return KurtosisReviewScan((_result(info, evidence={
         "pid": os.getpid(), "pools": threadpool_info(),
-        "cache_owned": process_runner._WORKER_FIR_CACHE is not None,
+        "cache_owned": cache is not None,
         "scientific_setting": settings["scientific_setting"],
     }),))
 

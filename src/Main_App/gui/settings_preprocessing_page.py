@@ -1,7 +1,6 @@
 """Preprocessing controls and initial values for Settings.
 
 Builders populate the existing SettingsDialog and connect its workflow methods.
-The dialog retains draft validation, persistence, and background-work ownership.
 """
 
 from __future__ import annotations
@@ -19,6 +18,7 @@ from PySide6.QtWidgets import (
 )
 from Main_App.gui.components import SectionCard, make_action_button
 from Main_App.gui.settings_feedback import refresh_preprocessing_feedback
+from Main_App.settings.editor_preferences import PREPROCESSING_OPTIONS
 from Main_App.gui.settings_hardware_controls import build_hardware_controls
 from Main_App.gui.style_tokens import SECTION_GAP
 from Main_App.projects.preprocessing_settings import (
@@ -104,29 +104,13 @@ def build_preprocessing_page(self, tabs: QTabWidget) -> QWidget:
         grid.addWidget(lbl, row, col)
         grid.addWidget(field, row, col + 1)
 
-    pre_keys = [
-        ("preprocessing", "low_pass", str(PREPROCESSING_DEFAULTS["low_pass"]), "low_pass"),
-        ("preprocessing", "high_pass", str(PREPROCESSING_DEFAULTS["high_pass"]), "high_pass"),
-        ("preprocessing", "downsample", str(PREPROCESSING_DEFAULTS["downsample"]), "downsample"),
-        ("preprocessing", "reject_thresh", str(PREPROCESSING_DEFAULTS["rejection_z"]), "rejection_z"),
-        ("preprocessing", "ref_chan1", str(PREPROCESSING_DEFAULTS["ref_chan1"]), "ref_chan1"),
-        ("preprocessing", "ref_chan2", str(PREPROCESSING_DEFAULTS["ref_chan2"]), "ref_chan2"),
-        ("preprocessing", "max_idx_keep", str(PREPROCESSING_DEFAULTS["max_chan_idx_keep"]), "max_chan_idx_keep"),
-        ("preprocessing", "max_bad_chans", str(PREPROCESSING_DEFAULTS["max_bad_chans"]), "max_bad_chans"),
-        (
-            "preprocessing",
-            "max_parallel_workers",
-            str(PREPROCESSING_DEFAULTS["max_parallel_workers_override"]),
-            "max_parallel_workers_override",
-        ),
-    ]
     project_pp = self._project_preprocessing() if self.project else None
-    for edit, (sec, opt, fallback, canonical) in zip(self.preproc_edits, pre_keys):
+    for edit, (canonical, option) in zip(self.preproc_edits, PREPROCESSING_OPTIONS.items()):
         if project_pp is not None:
             value = project_pp.get(canonical)
             edit.setText("" if value is None else str(value))
         else:
-            edit.setText(self.manager.get(sec, opt, fallback))
+            edit.setText(self.manager.get("preprocessing", option, str(PREPROCESSING_DEFAULTS[canonical])))
 
     if project_pp is not None:
         line_noise_settings = project_pp
@@ -284,18 +268,7 @@ def build_preprocessing_page(self, tabs: QTabWidget) -> QWidget:
 
     layout.addStretch(1)
     tabs.addTab(tab, "Processing")
-    canonical_keys = [
-        "low_pass",
-        "high_pass",
-        "downsample",
-        "rejection_z",
-        "ref_chan1",
-        "ref_chan2",
-        "max_chan_idx_keep",
-        "max_bad_chans",
-        "max_parallel_workers_override",
-    ]
-    for edit, canonical in zip(self.preproc_edits, canonical_keys):
+    for edit, canonical in zip(self.preproc_edits, PREPROCESSING_OPTIONS):
         edit.textChanged.connect(lambda _text: refresh_preprocessing_feedback(self))
         edit.editingFinished.connect(
             lambda canon=canonical, field=edit: self._on_preproc_edit_finished(canon, field)

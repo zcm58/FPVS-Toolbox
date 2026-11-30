@@ -6,7 +6,7 @@ from types import SimpleNamespace
 import pytest
 from PySide6.QtCore import QObject, QThread, Signal, Slot
 
-from Main_App.gui.settings_panel import _SettingsWorkerUiBridge
+from Main_App.gui.settings_post_processing import _SettingsWorkerUiBridge
 from Main_App.workers import full_fft_grid_qc_worker, harmonic_selection_worker
 
 

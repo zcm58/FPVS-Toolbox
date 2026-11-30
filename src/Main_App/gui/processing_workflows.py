@@ -1437,7 +1437,7 @@ def start_processing(host: Any, *, log: logging.Logger = logger) -> None:
         host._mp.error.connect(host._on_processing_error)
         host._mp.finished.connect(host._on_processing_finished)
 
-        from Main_App.processing.condition_interpolation_executor import (
+        from Main_App.processing.condition_interpolation_snapshot import (
             build_condition_interpolation_run_snapshot,
         )
 

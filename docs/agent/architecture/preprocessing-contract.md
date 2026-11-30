@@ -173,8 +173,9 @@ their existing order. Repairs change the analyzed signal intentionally; the fina
 reference can change other electrodes within that repaired condition as well.
 
 `condition_interpolation_executor.py` runs in the post-processing worker before
-QC/selection. It reuses the normal process runner with a durable snapshot of the
-reviewed timing and settings. Only requested condition artifacts are rewritten;
+QC/selection. It reuses the normal process runner. `condition_interpolation_snapshot.py`
+builds, publishes and reopens the reviewed timing and settings used by both paths.
+Only requested condition artifacts are rewritten;
 other condition NumPy/native outputs and source FIF/JSON derivatives remain intact.
 The merged recording-condition ledger and completed repair provenance must validate
 before release. Failed repairs stay pending for retry. A missing/stale run snapshot

@@ -78,6 +78,11 @@ def process_memmap_directory() -> Path:
         return path
 
 
+def file_memmap_path(file_path: Path) -> Path:
+    """Return the process-private preload path used for a cached FIF."""
+    return process_memmap_directory() / (file_path.stem + "_raw.dat")
+
+
 @contextmanager
 def recording_memmap_path() -> Iterator[Path]:
     """Give one recording an unused preload destination and remove it on exit."""

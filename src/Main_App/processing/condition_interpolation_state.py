@@ -18,6 +18,11 @@ from Main_App.projects.studio_recording_identity import studio_source_approval, 
 STATE_KEY = "condition_electrode_interpolation"
 STATE_VERSION = "condition_electrode_interpolation_v1"
 REPAIR_DECISION = "interpolate_condition_electrode"
+SNAPSHOT_VERSION = "condition_interpolation_run_snapshot_v1"
+
+
+def condition_run_snapshot_path(root: Path) -> Path:
+    return root / ".fpvs_processing" / "condition_interpolation_run.json"
 
 
 class ConditionInterpolationPendingError(RuntimeError):

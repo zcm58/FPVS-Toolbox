@@ -14,13 +14,13 @@ from unittest.mock import Mock
 import pytest
 
 from Main_App.settings.settings_manager import SettingsManager
+from Main_App.settings.editor_preferences import save_application_preferences
+from Main_App.projects.settings_commit import require_current_triggers, save_project_settings, trigger_baseline
 from Main_App.processing.frequency_domain_qc import is_frequency_domain_output_stale
 from Main_App.projects import FrequencyProtocol
 from Main_App.projects import project as project_module
 from Main_App.projects.project import Project
-from Main_App.projects.preprocessing_settings import (
-    PREPROCESSING_DEFAULTS, new_project_preprocessing_settings,
-)
+from Main_App.projects.preprocessing_settings import new_project_preprocessing_settings
 
 
 SOURCE = Path(__file__).resolve().parents[2] / "src/Main_App/gui/settings_panel.py"
@@ -34,18 +34,18 @@ def _panel(tmp_path):
     manager = SettingsManager(str(tmp_path / "settings.ini"))
     manager.save()
     methods = {
-        "_save", "_restore_failed_project_settings_save",
+        "_save",
         "_capture_harmonic_settings_rollback", "_clear_harmonic_settings_rollback",
         "_restore_harmonic_settings_after_cancel",
         "_experimental_qc_changes", "_mark_frequency_analysis_outputs_stale",
-        "_trigger_protocol_is_current", "_save_project_with_trigger_guard",
+        "_trigger_protocol_is_current",
     }
     tree = ast.parse(SOURCE.read_text(encoding="utf-8"))
     owner = next(node for node in tree.body
                  if isinstance(node, ast.ClassDef) and node.name == "SettingsDialog")
-    namespace = {"copy": copy, "json": json, "logger": logging.getLogger(__name__),
-                 "config": SimpleNamespace(DEFAULT_STIM_CHANNEL="Status"),
-                 "PREPROCESSING_DEFAULTS": PREPROCESSING_DEFAULTS,
+    namespace = {"copy": copy, "logger": logging.getLogger(__name__),
+                 "require_current_triggers": require_current_triggers, "save_project_settings": save_project_settings,
+                 "trigger_baseline": trigger_baseline, "save_application_preferences": save_application_preferences,
                  "QMessageBox": SimpleNamespace(
         warning=Mock(), critical=Mock(), information=Mock(),
     )}
@@ -57,7 +57,7 @@ def _panel(tmp_path):
     payload = dict(project.preprocessing, low_pass=45.0)
     panel = SimpleNamespace(
         project=project, manager=manager, _project_cache=dict(project.preprocessing),
-        _trigger_protocol_baseline=(project.frequency_protocol.to_manifest(), copy.deepcopy(project.event_map)),
+        _trigger_protocol_baseline=trigger_baseline(project),
         _trigger_maps_payload=None, _initial_trigger_maps_payload=None,
         _show_settings_validation=Mock(),
         alpha_edit=SimpleNamespace(text=lambda: "0.025"),
@@ -112,7 +112,214 @@ def test_stale_settings_cannot_overwrite_protocol_saved_elsewhere(tmp_path):
     assert "Reopen Settings" in panel._show_settings_validation.call_args.args[0]
 
 
-def test_settings_map_conversion_retires_legacy_map_only_when_saved(tmp_path):
+@pytest.mark.parametrize("damaged", [b"{", b"[]", b"null", b"\xff"])
+def test_guarded_commit_preserves_unreadable_manifest_and_can_retry(tmp_path, damaged):
+    panel, _ = _panel(tmp_path)
+    project = panel.project
+    original = project.manifest_path.read_bytes()
+    before = copy.deepcopy(vars(project))
+    project.manifest_path.write_bytes(damaged)
+    draft = dict(project.preprocessing, low_pass=45)
+
+    with pytest.raises(ValueError, match="project.json"):
+        save_project_settings(project, panel._trigger_protocol_baseline, preprocessing=draft)
+    assert project.manifest_path.read_bytes() == damaged
+    assert vars(project) == before
+
+    project.manifest_path.write_bytes(original)
+    save_project_settings(project, panel._trigger_protocol_baseline, preprocessing=draft)
+    assert Project.load(project.project_root).preprocessing["low_pass"] == 45
+
+
+@pytest.mark.parametrize("phase", ["before_settings", "before_save", "during_prompt"])
+def test_missing_persisted_manifest_is_never_recreated_by_settings(tmp_path, phase):
+    panel, messages = _panel(tmp_path)
+    path = panel.project.manifest_path
+    moved = path.with_name("moved.json")
+    before = path.read_bytes()
+    ini_before = Path(panel.manager.ini_path).read_bytes()
+
+    def move_manifest():
+        path.rename(moved)
+        return True
+
+    if phase == "during_prompt":
+        panel._harmonic_settings_changed = lambda _payload: True
+        panel._ask_recalculate_harmonics_after_settings_change = move_manifest
+    else:
+        move_manifest()
+        if phase == "before_settings":
+            panel._trigger_protocol_baseline = trigger_baseline(panel.project)
+
+    panel._save()
+    message = (messages.warning.call_args.args[2] if phase == "during_prompt"
+               else panel._show_settings_validation.call_args.args[0])
+    assert "project.json is missing" in message
+    assert not path.exists()
+    assert moved.read_bytes() == before
+    assert Path(panel.manager.ini_path).read_bytes() == ini_before
+    panel.accept.assert_not_called()
+
+
+def test_first_settings_save_requires_the_originally_empty_destination(tmp_path):
+    project = Project.load(tmp_path / "new")
+    assert not project.manifest_path.exists()
+    baseline = trigger_baseline(project)
+    project.manifest_path.write_bytes(b'{"name":"Another project"}')
+    with pytest.raises(ValueError, match="created after Settings opened"):
+        save_project_settings(project, baseline, preprocessing=project.preprocessing)
+    assert project.manifest_path.read_bytes() == b'{"name":"Another project"}'
+    project.manifest_path.unlink()
+    save_project_settings(project, baseline, preprocessing=project.preprocessing)
+    assert Project.load(project.project_root).frequency_protocol == project.frequency_protocol
+
+
+def test_absent_legacy_protocol_remains_absent_and_explicit_null_is_rejected(tmp_path):
+    path = tmp_path / "project.json"
+    path.write_text("{}", encoding="utf-8")
+    project = Project.load(tmp_path)
+    baseline = trigger_baseline(project)
+    path.write_text('{"frequency_protocol":null}', encoding="utf-8")
+    with pytest.raises(ValueError, match="Reopen Settings"):
+        save_project_settings(project, baseline, preprocessing=project.preprocessing)
+    assert path.read_bytes() == b'{"frequency_protocol":null}'
+    path.write_text("{}", encoding="utf-8")
+    save_project_settings(project, baseline, preprocessing=project.preprocessing)
+    assert "frequency_protocol" not in Project.load(tmp_path).manifest
+
+
+def test_unchanged_historical_maps_convert_with_exact_source_backup(tmp_path):
+    from Main_App.projects import TriggerMapDraft, migrate_legacy_trigger_maps
+    from Main_App.projects.frequency_protocol import LEGACY_FREQUENCY_PROTOCOL_VERSION
+
+    panel, _ = _panel(tmp_path)
+    project = panel.project
+    project.participants = {"P1": {"raw_file": project.input_folder / "p1.bdf"}}
+    project.update_frequency_protocol(panel._validated_project_protocol())
+    project.save()
+    document = json.loads(project.manifest_path.read_bytes())
+    document["frequency_protocol"]["version"] = LEGACY_FREQUENCY_PROTOCOL_VERSION
+    document["event_map"] = {"Angry": "0011"}
+    project.manifest_path.write_text(json.dumps(document), encoding="utf-8")
+    project = Project.load(project.project_root)
+    assert project.event_map == {"Angry": 11}
+
+    home_candidate = TriggerMapDraft.from_project(project).apply_to_manifest(document)
+    maps = migrate_legacy_trigger_maps(project)
+    save_project_settings(project, trigger_baseline(project),
+                          protocol=project.frequency_protocol.with_condition_trigger_maps(maps))
+    reopened = Project.load(project.project_root)
+    assert reopened.frequency_protocol.condition_trigger_maps == maps
+    assert reopened.manifest["tools"]["trigger_map_migration"] == {
+        "legacy_event_map": document["event_map"], "legacy_protocol": document["frequency_protocol"],
+    }
+    assert reopened.manifest["tools"]["trigger_map_migration"] == home_candidate["tools"]["trigger_map_migration"]
+
+
+@pytest.mark.parametrize("loaded,new", [("0011", "0012"), ("0011", 12), (11.5, 11.5), ("invalid", "invalid")])
+def test_changed_or_lossy_historical_assignments_block_save(tmp_path, loaded, new):
+    path = tmp_path / "project.json"
+    path.write_text(json.dumps({"event_map": {"A": loaded}}), encoding="utf-8")
+    project = Project.load(tmp_path)
+    baseline = trigger_baseline(project)
+    proposed = json.dumps({"event_map": {"A": new}})
+    path.write_text(proposed, encoding="utf-8")
+    with pytest.raises(ValueError, match="Reopen Settings|invalid trigger codes"):
+        save_project_settings(project, baseline, preprocessing=project.preprocessing)
+    assert path.read_text(encoding="utf-8") == proposed
+
+
+@pytest.mark.parametrize("damage,message", [
+    ({"event_map": {"Angry": True}}, "invalid trigger codes"),
+    ({"tools": None}, "Project tools metadata must be an object"),
+    ({"tools": []}, "Project tools metadata must be an object"),
+    ({"tools": {"trigger_map_migration": []}}, "Trigger-map migration metadata must be an object"),
+    ({"tools": {"trigger_map_migration": None}}, "Trigger-map migration metadata must be an object"),
+])
+def test_migration_rejects_damaged_metadata_and_boolean_aliases(tmp_path, damage, message):
+    from Main_App.projects import TriggerMapDraft, migrate_legacy_trigger_maps
+
+    panel, _ = _panel(tmp_path)
+    project = panel.project
+    project.event_map = {"Angry": 1}
+    project.participants = {"P1": {"raw_file": project.input_folder / "p1.bdf"}}
+    project.update_frequency_protocol(panel._validated_project_protocol())
+    project.save()
+    baseline = trigger_baseline(project)
+    home_draft = TriggerMapDraft.from_project(project)
+    protocol = project.frequency_protocol.with_condition_trigger_maps(migrate_legacy_trigger_maps(project))
+    document = json.loads(project.manifest_path.read_bytes())
+    document.update(damage)
+    payload = json.dumps(document).encode()
+    project.manifest_path.write_bytes(payload)
+    before = copy.deepcopy(vars(project))
+
+    with pytest.raises(ValueError, match=message):
+        save_project_settings(project, baseline, protocol=protocol)
+    with pytest.raises(ValueError, match=message):
+        home_draft.apply_to_manifest(document)
+    assert project.manifest_path.read_bytes() == payload
+    assert vars(project) == before
+
+
+def test_live_change_during_save_prompt_preserves_unpublished_edit(tmp_path):
+    panel, messages = _panel(tmp_path)
+    panel._harmonic_settings_changed = lambda _payload: True
+    project = panel.project
+    previous_disk = project.manifest_path.read_bytes()
+    previous_ini = Path(panel.manager.ini_path).read_bytes()
+    newer = panel._validated_project_protocol()
+
+    def edit_live_project():
+        project.update_frequency_protocol(newer)
+        return True
+
+    panel._ask_recalculate_harmonics_after_settings_change = edit_live_project
+    panel._save()
+    assert project.frequency_protocol == newer
+    assert project.manifest_path.read_bytes() == previous_disk
+    assert Path(panel.manager.ini_path).read_bytes() == previous_ini
+    assert "Reopen Settings" in messages.warning.call_args.args[2]
+    panel.accept.assert_not_called()
+
+
+def test_failed_preference_setter_restores_config_after_project_commits(tmp_path, monkeypatch):
+    panel, messages = _panel(tmp_path)
+    previous = copy.deepcopy(panel.manager.config)
+    previous_ini = Path(panel.manager.ini_path).read_bytes()
+    monkeypatch.setattr(panel.manager, "set_beta_tools_enabled", Mock(side_effect=ValueError("bad preference")))
+    panel._save()
+    assert Project.load(panel.project.project_root).preprocessing["low_pass"] == 45
+    assert panel.manager.config == previous
+    assert Path(panel.manager.ini_path).read_bytes() == previous_ini
+    assert "project settings were saved" in messages.critical.call_args.args[2]
+    panel.accept.assert_not_called()
+
+
+def test_application_only_save_preserves_ini_keys_and_project_save_leaves_defaults(tmp_path):
+    manager = SettingsManager(str(tmp_path / "toolbox.ini"))
+    preferences = dict(alpha="0.025", montage="biosemi64", roi_pairs=[("Audit", ["O1"])],
+                       debug=True, beta_tools=True, appearance="Dark")
+    defaults = dict(new_project_preprocessing_settings(), rejection_z=7, max_chan_idx_keep=63,
+                    max_parallel_workers_override=2, manual_excluded_participants=["P01"],
+                    line_noise_filter_enabled=False, line_noise_frequency_hz=50)
+    save_application_preferences(manager, preprocessing=defaults, **preferences)
+    save_application_preferences(manager, **dict(preferences, debug=False))
+
+    saved = SettingsManager(manager.ini_path)
+    for key, expected in {
+        "reject_thresh": "7", "max_idx_keep": "63", "max_parallel_workers": "2",
+        "manual_excluded_participants": '["P01"]', "line_noise_filter_enabled": "False",
+        "line_noise_frequency_hz": "50", "harmonic_selection_profile": defaults["harmonic_selection_profile"],
+    }.items():
+        assert saved.get("preprocessing", key) == expected
+    assert saved.get_roi_pairs() == [("Audit", ["O1"])]
+    assert not saved.debug_enabled()
+    assert saved.get_appearance_mode() == "Dark"
+
+
+@pytest.mark.parametrize("existing_tools", [False, True])
+def test_settings_map_conversion_retires_legacy_map_only_when_saved(tmp_path, existing_tools):
     from Main_App.projects import migrate_legacy_trigger_maps
 
     panel, _messages = _panel(tmp_path)
@@ -121,7 +328,13 @@ def test_settings_map_conversion_retires_legacy_map_only_when_saved(tmp_path):
     project.participants = {"P1": {"raw_file": project.input_folder / "p1.bdf"}}
     project.update_frequency_protocol(panel._validated_project_protocol())
     project.save()
-    panel._trigger_protocol_baseline = (project.frequency_protocol.to_manifest(), copy.deepcopy(project.event_map))
+    panel._trigger_protocol_baseline = trigger_baseline(project)
+    if existing_tools:
+        other = Project.load(project.project_root)
+        other.manifest.setdefault("tools", {}).update({
+            "review": {"keep": True}, "trigger_map_migration": {"source_note": "keep"},
+        })
+        other.save(updated_tool_namespaces=("review", "trigger_map_migration"))
     before = project.manifest_path.read_bytes()
     maps = migrate_legacy_trigger_maps(project)
     mapped_protocol = project.frequency_protocol.with_condition_trigger_maps(maps)
@@ -134,6 +347,9 @@ def test_settings_map_conversion_retires_legacy_map_only_when_saved(tmp_path):
     assert reopened.event_map == {}
     assert reopened.frequency_protocol.condition_trigger_maps == maps
     assert reopened.manifest["tools"]["trigger_map_migration"]["legacy_event_map"] == {"Angry": 11}
+    if existing_tools:
+        assert reopened.manifest["tools"]["review"] == {"keep": True}
+        assert reopened.manifest["tools"]["trigger_map_migration"]["source_note"] == "keep"
 
 
 @pytest.mark.parametrize("error_type", [OSError, ValueError])

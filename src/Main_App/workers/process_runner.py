@@ -14,9 +14,7 @@ Process-based per-file runner.
 from __future__ import annotations
 
 import logging
-import atexit
 import hashlib
-import json
 import shutil
 import os
 import time
@@ -26,21 +24,16 @@ from concurrent.futures.process import BrokenProcessPool
 from dataclasses import dataclass, replace
 from multiprocessing import Queue, get_context, Event
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Callable, Dict, List, Mapping, Optional, Tuple
+from typing import Any, Callable, Dict, List, Mapping, Optional, Tuple
 
 import Main_App.processing.preprocess as backend_preprocess
 from Main_App.diagnostics import log_router
 from Main_App.diagnostics.crash_reporting import report_failure
-from Main_App.io.atomic_write import atomic_write
-from Main_App.io.buffered_fif import save_raw_fif
-from Main_App.io.safe_file import regular_file_info
 from Main_App.projects.studio_recording_identity import (
     STUDIO_SOURCE_APPROVALS_KEY,
     read_project_studio_source_approvals,
     studio_source_approval,
-    studio_source_path_key,
 )
-from Main_App.processing.preflight_qc_pruning import safe_cache_directory
 from Main_App.processing.pipeline_plan import (
     PREPARED_RAW_QC_BY_FILE,
     PipelineCancelled,
@@ -49,19 +42,13 @@ from Main_App.processing.pipeline_plan import (
     resolve_pipeline_plan,
 )
 from Main_App.io.acquisition_metadata import (
-    attach_processed_geometry,
-    cache_acquisition_identity,
-    configured_channel_limit,
+    attach_processed_geometry as _attach_processed_geometry,
     event_detection_kwargs,
-    geometry_identity_for_channels,
     resolve_recording_contract,
-    restore_processed_geometry,
     source_load_kwargs,
 )
 from Main_App.io.pipeline_events import (
     canonical_recording_events,
-    restore_canonical_event_metadata,
-    snapshot_canonical_event_metadata,
 )
 from Main_App.exports.source_time_domain_export import (
     source_ready_project_relative_path,
@@ -72,22 +59,10 @@ from Main_App.io.load_utils import (
     format_bdf_recording_not_started_message,
     inspect_bdf_header,
 )
-from Main_App.io.memmap_paths import memmap_process_id, memmap_root, process_memmap_directory
+from Main_App.io.memmap_paths import memmap_process_id, memmap_root
 from Main_App.io.recorded_eeg_geometry import read_raw_eeg_geometry
-from Main_App.processing.fft_multinotch import (
-    FFT_MULTINOTCH_COMPONENT_COUNT,
-    FFT_MULTINOTCH_HALF_WIDTH_HZ,
-    FFT_MULTINOTCH_METHOD_VERSION,
-)
-from Main_App.processing.kurtosis_qc import (
-    KURTOSIS_AUTHORITY_POLICY_VERSION,
-    KURTOSIS_CORROBORATOR_REGISTRY_VERSION,
-    KURTOSIS_QC_METHOD_VERSION,
-)
 from Main_App.processing.condition_electrode_interpolation import (
-    CONDITION_INTERPOLATION_VERSION,
     normalize_condition_interpolation_requests,
-    validate_condition_interpolation_provenance,
 )
 from Main_App.processing.condition_interpolation_state import (
     active_condition_interpolation_requests,
@@ -96,7 +71,6 @@ from Main_App.processing.condition_interpolation_state import (
 from Main_App.processing.analysis_spans import (
     ANALYSIS_SPAN_PLAN_VERSION,
     AnalysisSpanPlanError,
-    canonical_condition_event_map,
     relative_spans_from_plan,
     restrict_source_analysis_span_plan_by_condition,
     validate_realized_target_analysis_span_plan,
@@ -104,66 +78,55 @@ from Main_App.processing.analysis_spans import (
     validate_source_analysis_span_context,
     validate_source_analysis_span_plan,
 )
-from Main_App.processing.removed_electrode_detection import (
-    REMOVED_ELECTRODE_DETECTION_MODE_AUTO,
-    manual_removed_electrodes_are_enabled,
-    manual_removed_electrodes_for_recording,
-    normalize_removed_electrode_detection_mode,
-)
 from Main_App.processing.raw_channel_qc import (
     RAW_CHANNEL_QC_METHOD_VERSION,
     evaluate_raw_channel_qc,
 )
 from Main_App.processing.raw_channel_qc_reuse import restore_raw_channel_qc
-from Main_App.processing.preprocessed_cache_info import (
-    restore_preprocessed_filter_info,
-    snapshot_preprocessed_filter_info,
-)
-from Main_App.projects.frequency_protocol import (
-    FrequencyProtocol,
-    FrequencyProtocolError,
-    normalize_frequency_protocol,
-)
-from Main_App.projects.grouping import validate_group_folder_name
-from Main_App.projects.preprocessing_settings import (
-    is_participant_condition_excluded,
-    is_recording_condition_excluded,
-    normalize_manual_excluded_participants,
-    normalize_manual_excluded_recordings,
-)
 from Main_App.processing.fft_crop_utils import compute_onbin_step
+from Main_App.processing.recording_job_settings import (
+    apply_removed_electrode_review_metadata as _apply_removed_electrode_review_metadata,
+    excluded_condition_labels_for_file as _excluded_condition_labels_for_file,
+    file_in_preflight_recording_exclusions as _file_in_preflight_recording_exclusions,
+    group_id_for_file as _group_id_for_file,
+    manual_removed_electrodes_for_file as _manual_removed_electrodes_for_file,
+    mapped_text_for_file as _mapped_text_for_file,
+    mapping_list as _mapping_list,
+    participant_id_for_file as _participant_id_for_file,
+    participant_is_manually_excluded as _participant_is_manually_excluded,
+    preflight_event_plan_for_file as _preflight_event_plan_for_file,
+    project_frequency_protocol as _project_frequency_protocol,
+    raw_channel_qc_payload_with_review as _raw_channel_qc_payload_with_review,
+    recording_id_for_file as _recording_id_for_file,
+    recording_is_manually_excluded as _recording_is_manually_excluded,
+    recording_job_settings as _recording_job_settings,  # noqa: F401 - historical runner import
+    session_id_for_file as _session_id_for_file,
+    settings_for_file as _settings_for_file,
+    string_list as _string_list,
+    string_list_mapping as _string_list_mapping,
+)
+# Preserve the historical cache-helper imports used by recording diagnostics.
+from Main_App.processing.preprocessed_cache import (  # noqa: F401
+    PREPROC_CACHE_VERSION,
+    load_preprocessed_cache as _load_preprocessed_cache,
+    preprocessed_cache_key as _preproc_cache_key,
+    preprocessed_cache_paths as _preproc_cache_paths,
+    preprocessed_cache_payload as _preproc_cache_payload,
+    preprocessed_cache_safe_stem as _preproc_cache_safe_stem,
+    prune_stale_preprocessed_cache as _prune_stale_preprocessed_cache,
+    raw_cache_path_for_meta as _raw_cache_path_for_meta,
+    store_preprocessed_cache as _store_preprocessed_cache,
+)
+from Main_App.io.memmap_paths import file_memmap_path as _memmap_path_for_file
+from Main_App.workers.eeg_worker_runtime import initialize_eeg_worker, worker_fir_scope
 from Main_App.workers.mp_env import compute_dynamic_worker_ceiling
 from Main_App.workers.processing_admission import AdmissionWait, ProcessingAdmission, ProcessingWorkerAdmission
 
 import numpy as np
 import psutil  # soft memory cap
-from .mp_env import set_worker_thread_limits
-
-if TYPE_CHECKING:
-    from Main_App.processing.prepared_fir import PreparedFirCache
 
 logger = logging.getLogger("Main_App.Performance.process_runner")
-_WORKER_FIR_CACHE: PreparedFirCache | None = None
 _WORKER_ADMISSION: ProcessingWorkerAdmission | None = None
-PREPROC_CACHE_VERSION = "preprocessed-raw-v14-float64-fif"
-_KURTOSIS_REVIEW_AUDIT_KEYS = (
-    "kurtosis_review_required_channels",
-    "kurtosis_corroborated_channels",
-    "kurtosis_user_approved_channels",
-    "kurtosis_user_rejected_channels",
-    "kurtosis_qc_evidence",
-    "kurtosis_decision_plan",
-)
-REMOVED_ELECTRODE_REVIEW_LIST_KEYS = (
-    "removed_electrode_original_auto_flagged",
-    "removed_electrode_accepted_auto_flagged",
-    "removed_electrode_rejected_auto_flagged",
-    "removed_electrode_manual_additions",
-    "removed_electrode_final_confirmed_removed",
-    "removed_electrode_manual_only_missed_by_auto",
-    "removed_electrode_auto_manual_overlap",
-)
-REMOVED_ELECTRODE_REVIEW_SCALAR_KEYS = ("removed_electrode_agreement_status",)
 
 
 class _SourceEpochSetIncompleteError(RuntimeError):
@@ -175,76 +138,6 @@ class _SourceEpochSetIncompleteError(RuntimeError):
             "Source-ready time-domain derivatives require at least one configured "
             "condition with epochs; unavailable: " + ", ".join(self.missing_conditions)
         )
-
-
-def _string_list(value: Any) -> list[str]:
-    if isinstance(value, str):
-        text = value.strip()
-        return [text] if text else []
-    if isinstance(value, (list, tuple, set)):
-        return [str(item) for item in value if str(item).strip()]
-    return []
-
-
-def _mapping_list(value: Any) -> list[dict[str, object]]:
-    if not isinstance(value, (list, tuple)):
-        return []
-    return [dict(item) for item in value if isinstance(item, Mapping)]
-
-
-def _string_list_mapping(value: Any) -> dict[str, list[str]]:
-    if not isinstance(value, Mapping):
-        return {}
-    return {
-        str(key): _string_list(items)
-        for key, items in value.items()
-        if str(key).strip()
-    }
-
-
-def _project_frequency_protocol(settings: Mapping[str, object]) -> FrequencyProtocol:
-    raw_protocol = settings.get("frequency_protocol")
-    if raw_protocol is None:
-        raise RuntimeError(
-            "A confirmed project FPVS protocol is required for processing."
-        )
-    try:
-        protocol = normalize_frequency_protocol(raw_protocol)
-    except FrequencyProtocolError as exc:
-        raise RuntimeError(f"Invalid project FPVS protocol: {exc}") from exc
-    if not protocol.is_ready:
-        raise RuntimeError(
-            "The project FPVS protocol requires confirmation and an expected "
-            "analyzed oddball-cycle count before processing."
-        )
-    return protocol
-
-
-def _preflight_event_plan_for_file(
-    file_path: Path,
-    settings: Mapping[str, object],
-) -> Mapping[str, Any]:
-    plans = settings.get("_fpvs_preflight_event_plans_by_file")
-    if not isinstance(plans, Mapping):
-        raise RuntimeError(
-            "Processing requires the reviewed preflight marker plan for every file."
-        )
-    for candidate in _event_plan_keys(file_path):
-        value = plans.get(candidate)
-        if isinstance(value, Mapping):
-            return value
-    raise RuntimeError(
-        f"No reviewed preflight marker plan was supplied for {file_path.name}."
-    )
-
-
-def _event_plan_keys(file_path: Path) -> list[str]:
-    candidates = [str(file_path), file_path.name]
-    try:
-        candidates.insert(0, str(file_path.resolve()))
-    except (OSError, RuntimeError):
-        pass
-    return candidates
 
 
 def _find_raw_events(
@@ -311,205 +204,6 @@ def _interpolation_provenance_from_settings(
     return result
 
 
-def _float_or_zero(value: Any) -> float:
-    try:
-        return float(value)
-    except (TypeError, ValueError):
-        return 0.0
-
-
-def _float_list(value: Any) -> list[float]:
-    if not isinstance(value, (list, tuple)):
-        return []
-    values: list[float] = []
-    for item in value:
-        try:
-            number = float(item)
-        except (TypeError, ValueError):
-            continue
-        if np.isfinite(number):
-            values.append(number)
-    return values
-
-
-def _fft_multinotch_skipped_list(value: Any) -> list[dict[str, object]]:
-    if not isinstance(value, (list, tuple)):
-        return []
-    skipped: list[dict[str, object]] = []
-    for item in value:
-        if not isinstance(item, Mapping):
-            continue
-        centers = _float_list([item.get("center_hz")])
-        reason = str(item.get("reason") or "").strip()
-        if centers and reason:
-            skipped.append({"center_hz": centers[0], "reason": reason})
-    return skipped
-
-
-def _participant_id_for_file(file_path: Path, settings: Dict[str, object]) -> str:
-    mapping = settings.get("_fpvs_participant_id_by_file")
-    if isinstance(mapping, dict):
-        direct = mapping.get(str(file_path.resolve()))
-        if direct:
-            return str(direct)
-        for raw_path, participant_id in mapping.items():
-            try:
-                if Path(str(raw_path)).resolve() == file_path.resolve():
-                    return str(participant_id)
-            except (OSError, RuntimeError, TypeError, ValueError):
-                continue
-    return file_path.stem
-
-
-def _mapped_text_for_file(
-    file_path: Path,
-    settings: Mapping[str, object],
-    setting_key: str,
-) -> str | None:
-    mapping = settings.get(setting_key)
-    if not isinstance(mapping, Mapping):
-        return None
-    file_key = str(file_path.resolve())
-    direct = mapping.get(file_key)
-    if direct is not None and str(direct).strip():
-        return str(direct).strip()
-    for raw_path, value in mapping.items():
-        try:
-            if Path(str(raw_path)).resolve() == file_path.resolve():
-                text = str(value).strip()
-                return text or None
-        except (OSError, RuntimeError, TypeError, ValueError):
-            continue
-    return None
-
-
-def _recording_id_for_file(
-    file_path: Path,
-    settings: Mapping[str, object],
-) -> str | None:
-    return _mapped_text_for_file(file_path, settings, "_fpvs_recording_id_by_file")
-
-
-def _excluded_condition_labels_for_file(
-    file_path: Path,
-    settings: Mapping[str, object],
-    event_map: Mapping[str, int],
-) -> tuple[str, ...]:
-    """Resolve the exact project conditions omitted from one recording."""
-
-    participant_id = _participant_id_for_file(file_path, dict(settings))
-    recording_id = _recording_id_for_file(file_path, settings)
-    participant_exclusions = settings.get("manual_excluded_participant_conditions")
-    recording_exclusions = settings.get("manual_excluded_recording_conditions")
-    excluded: list[str] = []
-    for label in event_map:
-        if is_participant_condition_excluded(
-            participant_exclusions if isinstance(participant_exclusions, Mapping) else None,
-            participant_id,
-            label,
-        ) or (
-            recording_id is not None
-            and is_recording_condition_excluded(
-                recording_exclusions if isinstance(recording_exclusions, Mapping) else None,
-                recording_id,
-                label,
-            )
-        ):
-            excluded.append(str(label))
-    return tuple(excluded)
-
-
-def _recording_mapping_payload(
-    value: object,
-    recording_id: str,
-) -> dict[str, object]:
-    """Return one case-insensitive recording payload from a persisted map."""
-
-    if not isinstance(value, Mapping):
-        return {}
-    lookup = recording_id.casefold()
-    for raw_id, raw_payload in value.items():
-        if str(raw_id).strip().casefold() != lookup:
-            continue
-        if isinstance(raw_payload, Mapping):
-            return {str(key): item for key, item in raw_payload.items()}
-        return {}
-    return {}
-
-
-def _recording_job_settings(file_path: Path, settings: Dict[str, object]) -> Dict[str, object]:
-    """Keep the full run identity and send only this recording's reviewed evidence."""
-    local = dict(settings)
-    approvals = local.get(STUDIO_SOURCE_APPROVALS_KEY)
-    if approvals:
-        local[STUDIO_SOURCE_APPROVALS_KEY] = {}
-        if file_path.suffix.lower() in {".vhdr", ".bvrh"}:
-            key = studio_source_path_key(file_path)
-            if key not in approvals:
-                key = studio_source_path_key(file_path.resolve())
-            if key in approvals:
-                local[STUDIO_SOURCE_APPROVALS_KEY] = {key: approvals[key]}
-    plans = settings.get("_fpvs_preflight_event_plans_by_file")
-    if type(plans) is dict:
-        local["_fpvs_preflight_event_plans_by_file"] = {
-            key: plans[key] for key in _event_plan_keys(file_path) if key in plans
-        }
-    decisions = settings.get("kurtosis_review_decisions_by_recording")
-    if type(decisions) is dict and decisions and all(type(key) is str for key in decisions):
-        identity = _recording_id_for_file(file_path, settings) or _participant_id_for_file(file_path, settings)
-        lookup = identity.casefold()
-        matched = {}
-        for key, value in decisions.items():
-            if key.strip().casefold() == lookup:
-                matched[key] = value
-                break
-        local["kurtosis_review_decisions_by_recording"] = matched
-    prepared_raw_qc = local.pop(PREPARED_RAW_QC_BY_FILE, None)
-    if isinstance(prepared_raw_qc, Mapping):
-        path = str(file_path.resolve())
-        if path in prepared_raw_qc:
-            local[PREPARED_RAW_QC_BY_FILE] = {path: prepared_raw_qc[path]}
-    return local
-
-
-def _session_id_for_file(
-    file_path: Path,
-    settings: Mapping[str, object],
-) -> str | None:
-    return _mapped_text_for_file(file_path, settings, "_fpvs_session_id_by_file")
-
-
-def _output_stem_for_file(
-    file_path: Path,
-    settings: Mapping[str, object],
-) -> str:
-    return (
-        _mapped_text_for_file(file_path, settings, "_fpvs_output_stem_by_file")
-        or _participant_id_for_file(file_path, dict(settings))
-    )
-
-
-def _group_id_for_file(
-    file_path: Path,
-    settings: Dict[str, object],
-) -> str | None:
-    mapping = settings.get("_fpvs_group_id_by_file")
-    if not isinstance(mapping, Mapping):
-        return None
-    file_key = str(file_path.resolve())
-    direct = mapping.get(file_key)
-    if direct is not None and str(direct).strip():
-        return str(direct)
-    for raw_path, group_id in mapping.items():
-        try:
-            if Path(str(raw_path)).resolve() == file_path.resolve():
-                text = str(group_id).strip()
-                return text or None
-        except (OSError, RuntimeError, TypeError, ValueError):
-            continue
-    return None
-
-
 def _available_source_epoch_set(
     epochs_by_condition: Mapping[str, object],
     event_map: Mapping[str, int],
@@ -565,143 +259,6 @@ def _log_source_derivative_issue(
     )
 
 
-def _manual_removed_electrodes_for_file(
-    file_path: Path,
-    settings: Dict[str, object],
-) -> list[str]:
-    return list(
-        manual_removed_electrodes_for_recording(
-            settings,
-            participant_id=_participant_id_for_file(file_path, settings),
-            recording_id=_recording_id_for_file(file_path, settings),
-        )
-    )
-
-
-def _manual_excluded_participants(settings: Dict[str, object]) -> set[str]:
-    return {
-        participant.casefold()
-        for participant in normalize_manual_excluded_participants(
-            settings.get("manual_excluded_participants")
-        )
-    }
-
-
-def _manual_excluded_recordings(settings: Dict[str, object]) -> set[str]:
-    return {
-        recording.casefold()
-        for recording in normalize_manual_excluded_recordings(
-            settings.get("manual_excluded_recordings")
-        )
-    }
-
-
-def _removed_electrode_review_for_file(
-    file_path: Path,
-    settings: Dict[str, object],
-) -> dict[str, object]:
-    recording_id = _recording_id_for_file(file_path, settings)
-    recording_source = settings.get("_fpvs_removed_electrode_review_by_recording")
-    if recording_id and isinstance(recording_source, dict):
-        direct = recording_source.get(recording_id)
-        if isinstance(direct, dict):
-            return dict(direct)
-        recording_key = recording_id.casefold()
-        for raw_id, payload in recording_source.items():
-            if str(raw_id).casefold() == recording_key and isinstance(payload, dict):
-                return dict(payload)
-
-    participant_id = _participant_id_for_file(file_path, settings)
-    source = settings.get("_fpvs_removed_electrode_review_by_pid")
-    if not isinstance(source, dict):
-        return {}
-    direct = source.get(participant_id)
-    if isinstance(direct, dict):
-        return dict(direct)
-    participant_key = participant_id.casefold()
-    for raw_pid, payload in source.items():
-        if str(raw_pid).casefold() == participant_key and isinstance(payload, dict):
-            return dict(payload)
-    return {}
-
-
-def _apply_removed_electrode_review_metadata(
-    file_path: Path,
-    settings: Dict[str, object],
-) -> None:
-    review = _removed_electrode_review_for_file(file_path, settings)
-    for key in REMOVED_ELECTRODE_REVIEW_LIST_KEYS:
-        short_key = key.removeprefix("removed_electrode_")
-        settings[f"_fpvs_{key}"] = _string_list(
-            review.get(key, review.get(short_key))
-        )
-    for key in REMOVED_ELECTRODE_REVIEW_SCALAR_KEYS:
-        short_key = key.removeprefix("removed_electrode_")
-        settings[f"_fpvs_{key}"] = str(review.get(key, review.get(short_key)) or "")
-
-
-def _review_metadata_from_settings(settings: Dict[str, object]) -> dict[str, object]:
-    payload: dict[str, object] = {}
-    for key in REMOVED_ELECTRODE_REVIEW_LIST_KEYS:
-        payload[key] = _string_list(settings.get(f"_fpvs_{key}"))
-    for key in REMOVED_ELECTRODE_REVIEW_SCALAR_KEYS:
-        payload[key] = str(settings.get(f"_fpvs_{key}") or "")
-    return payload
-
-
-def _raw_channel_qc_payload_with_review(
-    payload: Dict[str, object],
-    settings: Dict[str, object],
-) -> Dict[str, object]:
-    enriched = dict(payload)
-    enriched.update(_review_metadata_from_settings(settings))
-    return enriched
-
-
-def _participant_is_manually_excluded(
-    file_path: Path,
-    settings: Dict[str, object],
-) -> tuple[bool, str]:
-    participant_id = _participant_id_for_file(file_path, settings)
-    excluded = _manual_excluded_participants(settings)
-    return participant_id.casefold() in excluded, participant_id
-
-
-def _recording_is_manually_excluded(
-    file_path: Path,
-    settings: Dict[str, object],
-) -> tuple[bool, str | None]:
-    recording_id = _recording_id_for_file(file_path, settings)
-    if not recording_id:
-        return False, None
-    return recording_id.casefold() in _manual_excluded_recordings(settings), recording_id
-
-
-def _preflight_recording_exclusion_paths(settings: Dict[str, object]) -> set[str]:
-    paths = _string_list(settings.get("_fpvs_preflight_recording_not_started_files"))
-    resolved: set[str] = set()
-    for raw_path in paths:
-        try:
-            resolved.add(str(Path(raw_path).resolve()).casefold())
-        except (OSError, RuntimeError, TypeError, ValueError):
-            resolved.add(str(raw_path).casefold())
-    return resolved
-
-
-def _file_in_preflight_recording_exclusions(
-    file_path: Path,
-    settings: Dict[str, object],
-) -> bool:
-    exclusions = _preflight_recording_exclusion_paths(settings)
-    if not exclusions:
-        return False
-    try:
-        key = str(file_path.resolve()).casefold()
-    except (OSError, RuntimeError, ValueError):
-        key = str(file_path).casefold()
-    return key in exclusions
-
-
 def _worker_log(message: str) -> None:
     """Keep worker chatter out of INFO while preserving actionable warnings."""
     text = str(message)
@@ -732,22 +289,8 @@ class RunParams:
 
 
 def _worker_init() -> None:
-    """Configure per-process environment."""
-    global _WORKER_FIR_CACHE
-    logger.debug("[MP STAGE] worker_init_start pid=%d", os.getpid())
-    set_worker_thread_limits()
-    from Main_App.processing.prepared_fir import PreparedFirCache
-
-    # Each pool belongs to one batch. Retain coefficients between its files,
-    # never EEG data or a cache attached to the caller's serialized settings.
-    if _WORKER_FIR_CACHE is not None:
-        _WORKER_FIR_CACHE.close()
-    _WORKER_FIR_CACHE = PreparedFirCache()
-    atexit.register(_WORKER_FIR_CACHE.close)
-
-    # The shared directory owner registers cleanup for every allocated namespace.
-    pid_dir = process_memmap_directory()
-    logger.debug("[MP STAGE] worker_init_done pid=%d memmap_dir=%s", os.getpid(), pid_dir)
+    """Historical spawn entry point for normal recording workers."""
+    initialize_eeg_worker()
 
 
 def _admitted_worker_init(native_initializer, *admission_args) -> None:
@@ -763,11 +306,6 @@ def _process_admitted_file(file_path, settings, event_map, save_folder, project_
     result = _process_one_file(file_path, settings, event_map, save_folder, project_root)
     result["_fpvs_worker_interval_ns"] = (started_ns, time.monotonic_ns())
     return result
-
-
-def _memmap_path_for_file(file_path: Path) -> Path:
-    """Use the loader's private process directory for file cleanup."""
-    return process_memmap_directory() / (file_path.stem + "_raw.dat")
 
 
 def _make_error_result(
@@ -900,684 +438,6 @@ def _close_worker_logger(target_logger: logging.Logger) -> None:
             target_logger.removeHandler(handler)
 
 
-def _preproc_cache_enabled(settings: Dict[str, object]) -> bool:
-    value = settings.get("enable_preprocessed_cache", True)
-    if isinstance(value, str):
-        return value.strip().lower() not in {"0", "false", "no", "off"}
-    return bool(value)
-
-
-def _geometry_identity_for_channels(
-    settings: Mapping[str, object],
-    channel_names: Optional[List[str]] = None,
-) -> Dict[str, object]:
-    """Read the adapter-owned identity without interpreting acquisition hardware."""
-    return geometry_identity_for_channels(settings, channel_names)
-
-
-def _attach_processed_geometry(
-    raw: Any,
-    settings: Mapping[str, object],
-) -> Dict[str, object]:
-    return attach_processed_geometry(raw, settings)
-
-
-def _preproc_cache_payload(
-    file_path: Path,
-    settings: Dict[str, object],
-    *,
-    mne_version: str,
-    frequency_protocol: FrequencyProtocol | None = None,
-    event_map: Mapping[str, int] | None = None,
-) -> Dict[str, object]:
-    pipeline_identity = pipeline_fingerprint_payload(settings)
-    stat = file_path.stat()
-    channel_limit = configured_channel_limit(settings)
-    source_span_plan = settings.get("_fpvs_source_analysis_span_plan")
-    if isinstance(source_span_plan, Mapping):
-        analysis_span_identity: dict[str, object] | None = {
-            "version": str(source_span_plan.get("version") or ""),
-            "fingerprint": str(source_span_plan.get("fingerprint") or ""),
-            "event_plan_fingerprint": str(
-                source_span_plan.get("event_plan_fingerprint") or ""
-            ),
-            "protocol_fingerprint": str(
-                source_span_plan.get("protocol_fingerprint") or ""
-            ),
-        }
-    else:
-        analysis_span_identity = None
-    protocol_identity = (
-        {
-            "canonical_payload": frequency_protocol.canonical_payload(),
-            "fingerprint": frequency_protocol.fingerprint,
-        }
-        if frequency_protocol is not None
-        else None
-    )
-    condition_event_map_identity = (
-        canonical_condition_event_map(event_map)
-        if event_map is not None
-        else None
-    )
-    effective_detector_mode = normalize_removed_electrode_detection_mode(
-        settings.get("removed_electrode_detection_mode"),
-        auto_detect_removed_electrodes=settings.get(
-            "auto_detect_removed_electrodes",
-            False,
-        ),
-    )
-    relevant_settings = {
-        "high_pass": settings.get("high_pass"),
-        "low_pass": settings.get("low_pass"),
-        "downsample_rate": settings.get("downsample_rate", settings.get("downsample")),
-        "reject_thresh": settings.get("reject_thresh"),
-        "kurtosis_auto_interpolate_all": settings.get("kurtosis_auto_interpolate_all", False),
-        "kurtosis_screening_enabled": settings.get("kurtosis_screening_enabled", True),
-        "raw_signal_screening_enabled": settings.get("raw_signal_screening_enabled", True),
-        "ref_channel1": settings.get("ref_channel1", settings.get("ref_ch1")),
-        "ref_channel2": settings.get("ref_channel2", settings.get("ref_ch2")),
-        "stim_channel": settings.get("stim_channel"),
-        "line_noise_filter_enabled": settings.get(
-            "line_noise_filter_enabled",
-            True,
-        ),
-        "line_noise_frequency_hz": settings.get("line_noise_frequency_hz", 60),
-        "line_noise_filter_method_version": FFT_MULTINOTCH_METHOD_VERSION,
-        "line_noise_filter_half_width_hz": FFT_MULTINOTCH_HALF_WIDTH_HZ,
-        "line_noise_filter_component_count": FFT_MULTINOTCH_COMPONENT_COUNT,
-        "max_idx_keep": channel_limit,
-        "max_bad_chans": settings.get(
-            "max_bad_chans",
-            settings.get("max_bad_channels_alert_thresh"),
-        ),
-        "raw_channel_qc_method_version": RAW_CHANNEL_QC_METHOD_VERSION,
-        "auto_detect_removed_electrodes": (
-            effective_detector_mode == REMOVED_ELECTRODE_DETECTION_MODE_AUTO
-        ),
-        "removed_electrode_detection_mode": effective_detector_mode,
-        "manual_removed_electrodes_enabled": (
-            manual_removed_electrodes_are_enabled(settings)
-        ),
-        "removed_electrode_detection_choice_schema_version": settings.get(
-            "removed_electrode_detection_choice_schema_version"
-        ),
-        "removed_electrode_detection_choice_status": settings.get(
-            "removed_electrode_detection_choice_status"
-        ),
-        "removed_electrode_detection_choice_source": settings.get(
-            "removed_electrode_detection_choice_source"
-        ),
-        "manual_removed_electrodes_for_file": _manual_removed_electrodes_for_file(
-            file_path,
-            settings,
-        ),
-        "kurtosis_qc_method_version": KURTOSIS_QC_METHOD_VERSION,
-        "kurtosis_authority_policy_version": KURTOSIS_AUTHORITY_POLICY_VERSION,
-        "kurtosis_corroborator_registry_version": (
-            KURTOSIS_CORROBORATOR_REGISTRY_VERSION
-        ),
-        "kurtosis_review_decisions_for_file": settings.get(
-            "_fpvs_kurtosis_review_decisions",
-            {},
-        ),
-    }
-    for key in ("raw_signal_screening_enabled", "kurtosis_screening_enabled"):
-        if relevant_settings.get(key) is True:
-            relevant_settings.pop(key)
-    condition_requests = normalize_condition_interpolation_requests(
-        settings.get("_fpvs_condition_interpolation_requests"),
-        excluded_condition_labels=settings.get("_fpvs_excluded_condition_labels", ()),
-    )
-    if condition_requests:
-        relevant_settings["condition_electrode_interpolation"] = {
-            "version": CONDITION_INTERPOLATION_VERSION,
-            "requests": condition_requests,
-        }
-    from Main_App.io.recording_sources import companion_identity
-    acquisition_identity = cache_acquisition_identity(settings)
-    if acquisition_identity is not None:
-        relevant_settings["acquisition"] = acquisition_identity
-    approved = studio_source_approval(settings.get(STUDIO_SOURCE_APPROVALS_KEY), file_path)
-    return {
-        **companion_identity(file_path),
-        **({"source_sha256_by_file": approved} if approved is not None else {}),
-        "version": PREPROC_CACHE_VERSION,
-        "mne_version": mne_version,
-        "source_path": str(file_path.resolve()),
-        "source_size": int(stat.st_size),
-        "source_mtime_ns": int(stat.st_mtime_ns),
-        "loader_profile": {
-            "bdf_first_n_channels": channel_limit,
-            "ref_channels": [
-                relevant_settings["ref_channel1"],
-                relevant_settings["ref_channel2"],
-            ],
-            "stim_channel": relevant_settings["stim_channel"],
-        },
-        "geometry": _geometry_identity_for_channels(settings),
-        "frequency_protocol": protocol_identity,
-        "condition_event_map": condition_event_map_identity,
-        "analysis_span_plan": analysis_span_identity,
-        "preprocessing_settings": relevant_settings,
-        **pipeline_identity,
-    }
-
-
-def _preproc_cache_key(payload: Dict[str, object]) -> str:
-    encoded = json.dumps(payload, sort_keys=True, default=str).encode("utf-8")
-    return hashlib.sha256(encoded).hexdigest()
-
-
-def _preproc_cache_safe_stem(file_path: Path) -> str:
-    return "".join(
-        ch if ch.isalnum() or ch in {"-", "_"} else "_"
-        for ch in file_path.stem
-    )
-
-
-def _preproc_cache_paths(
-    project_root: Path,
-    file_path: Path,
-    cache_key: str,
-) -> Tuple[Path, Path]:
-    safe_stem = _preproc_cache_safe_stem(file_path)
-    cache_dir = project_root / ".fpvs_cache" / "preprocessed"
-    raw_path = cache_dir / f"{safe_stem}_{cache_key[:16]}_raw.fif"
-    meta_path = cache_dir / f"{safe_stem}_{cache_key[:16]}.json"
-    return raw_path, meta_path
-
-
-def _raw_cache_path_for_meta(meta_path: Path) -> Path:
-    return meta_path.with_name(f"{meta_path.stem}_raw.fif")
-
-
-def _prune_stale_preprocessed_cache(
-    *,
-    cache_dir: Path,
-    source_path: str,
-    keep_meta_path: Path,
-) -> int:
-    if not cache_dir.exists():
-        return 0
-
-    pruned = 0
-    safe_stem = _preproc_cache_safe_stem(Path(source_path))
-    for meta_path in cache_dir.glob(f"{safe_stem}_*.json"):
-        if meta_path == keep_meta_path:
-            continue
-        try:
-            metadata = json.loads(meta_path.read_text(encoding="utf-8"))
-        except Exception as exc:
-            logger.warning(
-                "preproc_cache_prune_skip_unreadable_meta meta=%s error=%s",
-                meta_path,
-                exc,
-            )
-            continue
-
-        payload = metadata.get("payload")
-        if not isinstance(payload, dict) or payload.get("source_path") != source_path:
-            continue
-
-        raw_path = _raw_cache_path_for_meta(meta_path)
-        try:
-            if raw_path.exists():
-                raw_path.unlink()
-            meta_path.unlink()
-            pruned += 1
-        except OSError as exc:
-            logger.warning(
-                "preproc_cache_prune_failed meta=%s raw=%s error=%s",
-                meta_path,
-                raw_path,
-                exc,
-            )
-    return pruned
-
-
-def _load_preprocessed_cache(
-    *,
-    file_path: Path,
-    settings: Dict[str, object],
-    project_root: Path,
-    mne_module: Any,
-    frequency_protocol: FrequencyProtocol | None = None,
-    event_map: Mapping[str, int] | None = None,
-) -> Tuple[Optional[Any], Optional[Dict[str, Any]], int, str]:
-    if not _preproc_cache_enabled(settings):
-        return None, None, 0, "disabled"
-
-    payload = _preproc_cache_payload(
-        file_path,
-        settings,
-        mne_version=str(getattr(mne_module, "__version__", "unknown")),
-        frequency_protocol=frequency_protocol,
-        event_map=event_map,
-    )
-    cache_key = _preproc_cache_key(payload)
-    raw_path, meta_path = _preproc_cache_paths(project_root, file_path, cache_key)
-    if not raw_path.exists() or not meta_path.exists():
-        return None, None, 0, "miss"
-
-    try:
-        metadata = json.loads(meta_path.read_text(encoding="utf-8"))
-        if metadata.get("cache_key") != cache_key or metadata.get("payload") != payload:
-            return None, None, 0, "miss_metadata_mismatch"
-        audit_before = metadata.get("audit_before")
-        if not isinstance(audit_before, dict):
-            return None, None, 0, "miss_missing_audit"
-        if audit_before.get("source_sha256_by_file") != payload.get("source_sha256_by_file"):
-            return None, None, 0, "miss_studio_source_evidence"
-        exact_filter_info = metadata.get("exact_filter_info")
-        if not isinstance(exact_filter_info, Mapping):
-            return None, None, 0, "miss_missing_filter_metadata"
-        memmap_path = str(_memmap_path_for_file(raw_path))
-        raw = mne_module.io.read_raw_fif(
-            str(raw_path),
-            preload=memmap_path,
-            verbose=False,
-        )
-        try:
-            restore_preprocessed_filter_info(
-                raw, exact_filter_info, settings, cache_key=cache_key,
-            )
-        except (KeyError, TypeError, ValueError, OverflowError):
-            raw.close()
-            return None, None, 0, "miss_filter_metadata_mismatch"
-        cached_geometry = metadata.get("geometry")
-        observed_geometry = restore_processed_geometry(raw, settings, cached_geometry)
-        if (
-            not isinstance(cached_geometry, Mapping)
-            or dict(cached_geometry) != observed_geometry
-        ):
-            close = getattr(raw, "close", None)
-            if callable(close):
-                close()
-            return None, None, 0, "miss_geometry_mismatch"
-        try:
-            restore_canonical_event_metadata(
-                raw, metadata.get("canonical_events"), cache_key=cache_key,
-            )
-        except (KeyError, TypeError, ValueError, OverflowError):
-            raw.close()
-            return None, None, 0, "miss_event_metadata_mismatch"
-        source_span_plan = settings.get("_fpvs_source_analysis_span_plan")
-        cached_source_span_plan = metadata.get("source_analysis_span_plan")
-        cached_target_span_plan = metadata.get("realized_analysis_span_plan")
-        require_analysis_spans = bool(
-            settings.get("_fpvs_require_analysis_spans", False)
-            or settings.get("_fpvs_condition_interpolation_requests")
-        )
-        if require_analysis_spans:
-            if (
-                not isinstance(source_span_plan, Mapping)
-                or not isinstance(cached_source_span_plan, Mapping)
-                or dict(cached_source_span_plan) != dict(source_span_plan)
-                or not isinstance(
-                cached_target_span_plan,
-                Mapping,
-                )
-            ):
-                close = getattr(raw, "close", None)
-                if callable(close):
-                    close()
-                return None, None, 0, "miss_missing_analysis_spans"
-            try:
-                realized_span_plan = validate_realized_target_analysis_span_plan(
-                    cached_target_span_plan,
-                    source_plan=source_span_plan,
-                    target_sfreq_hz=float(raw.info["sfreq"]),
-                    target_n_times=int(raw.n_times),
-                    target_first_samp=int(raw.first_samp),
-                )
-            except AnalysisSpanPlanError:
-                close = getattr(raw, "close", None)
-                if callable(close):
-                    close()
-                return None, None, 0, "miss_analysis_span_mismatch"
-            settings["_fpvs_realized_analysis_span_plan"] = realized_span_plan
-            settings["_fpvs_analysis_scoring_sample_count"] = int(
-                realized_span_plan["unique_sample_count"]
-            )
-        settings["_fpvs_kurtosis_bad_channels"] = _string_list(
-            metadata.get("kurtosis_bad_channels")
-        )
-        settings["_fpvs_interpolated_channels"] = _string_list(
-            metadata.get("interpolated_channels")
-        )
-        settings["_fpvs_fft_multinotch_requested_centers_hz"] = _float_list(
-            metadata.get("fft_multinotch_requested_centers_hz")
-        )
-        settings["_fpvs_fft_multinotch_applied_centers_hz"] = _float_list(
-            metadata.get("fft_multinotch_applied_centers_hz")
-        )
-        settings["_fpvs_fft_multinotch_skipped_centers"] = (
-            _fft_multinotch_skipped_list(
-                metadata.get("fft_multinotch_skipped_centers")
-            )
-        )
-        settings["_fpvs_raw_qc_bad_channels"] = _string_list(
-            metadata.get("raw_qc_bad_channels")
-        )
-        settings["_fpvs_raw_qc_low_variance_channels"] = _string_list(
-            metadata.get("raw_qc_low_variance_channels")
-        )
-        settings["_fpvs_raw_qc_high_amplitude_channels"] = _string_list(
-            metadata.get("raw_qc_high_amplitude_channels")
-        )
-        settings["_fpvs_raw_qc_rare_burst_channels"] = _string_list(
-            metadata.get("raw_qc_rare_burst_channels")
-        )
-        settings["_fpvs_raw_qc_spatial_outlier_channels"] = _string_list(
-            metadata.get("raw_qc_spatial_outlier_channels")
-        )
-        settings["_fpvs_raw_qc_manual_removed_channels"] = _string_list(
-            metadata.get("raw_qc_manual_removed_channels")
-        )
-        settings["_fpvs_raw_qc_warning_rules"] = _string_list(
-            metadata.get("raw_qc_warning_rules")
-        )
-        settings["_fpvs_raw_qc_method_version"] = str(
-            metadata.get("raw_qc_method_version") or ""
-        )
-        settings["_fpvs_raw_qc_review_rules"] = _string_list(
-            metadata.get("raw_qc_review_rules")
-        )
-        settings["_fpvs_raw_qc_candidate_sources"] = _string_list_mapping(
-            metadata.get("raw_qc_candidate_sources")
-        )
-        settings["_fpvs_raw_qc_candidate_burden_findings"] = _mapping_list(
-            metadata.get("raw_qc_candidate_burden_findings")
-        )
-        settings["_fpvs_raw_qc_amplitude_review_findings"] = _mapping_list(
-            metadata.get("raw_qc_amplitude_review_findings")
-        )
-        settings["_fpvs_raw_qc_baseline_severe_review"] = bool(
-            metadata.get("raw_qc_baseline_severe_review")
-        )
-        settings["_fpvs_raw_qc_baseline_median_std_uv"] = _float_or_zero(
-            metadata.get("raw_qc_baseline_median_std_uv")
-        )
-        settings["_fpvs_raw_qc_baseline_median_p2p_99_uv"] = _float_or_zero(
-            metadata.get("raw_qc_baseline_median_p2p_99_uv")
-        )
-        settings["_fpvs_raw_qc_baseline_warning"] = bool(
-            metadata.get("raw_qc_baseline_warning")
-        )
-        settings["_fpvs_raw_qc_baseline_excluded"] = bool(
-            metadata.get("raw_qc_baseline_excluded")
-        )
-        settings["_fpvs_raw_qc_scoring_scope"] = str(
-            metadata.get("raw_qc_scoring_scope") or ""
-        )
-        settings["_fpvs_raw_qc_scoring_spans"] = [
-            list(span)
-            for span in metadata.get("raw_qc_scoring_spans", [])
-            if isinstance(span, list) and len(span) == 2
-        ]
-        settings["_fpvs_raw_qc_scoring_sample_count"] = int(
-            metadata.get("raw_qc_scoring_sample_count") or 0
-        )
-        settings["_fpvs_geometry"] = observed_geometry
-        settings["_fpvs_retained_scalp_channels"] = list(
-            observed_geometry["retained_scalp_channels"]
-        )
-        settings["_fpvs_retained_scalp_set_fingerprint"] = str(
-            observed_geometry["retained_scalp_set_fingerprint"]
-        )
-        settings["_fpvs_interpolation_status"] = str(
-            metadata.get("interpolation_status") or ""
-        )
-        settings["_fpvs_interpolation_requested_channels"] = _string_list(
-            metadata.get("interpolation_requested_channels")
-        )
-        settings["_fpvs_interpolation_error"] = str(
-            metadata.get("interpolation_error") or ""
-        )
-        condition_proof = validate_condition_interpolation_provenance(
-            metadata.get("condition_electrode_interpolation"),
-            requests=settings.get("_fpvs_condition_interpolation_requests"),
-            analysis_span_plan=settings.get("_fpvs_realized_analysis_span_plan"),
-            geometry=observed_geometry,
-        )
-        settings.pop("_fpvs_condition_interpolation_provenance", None)
-        if condition_proof is not None:
-            settings["_fpvs_condition_interpolation_provenance"] = condition_proof
-        for key in REMOVED_ELECTRODE_REVIEW_LIST_KEYS:
-            settings[f"_fpvs_{key}"] = _string_list(metadata.get(key))
-        for key in REMOVED_ELECTRODE_REVIEW_SCALAR_KEYS:
-            settings[f"_fpvs_{key}"] = str(metadata.get(key) or "")
-        settings.update({f"_fpvs_{key}": metadata.get(key) for key in _KURTOSIS_REVIEW_AUDIT_KEYS})
-        return raw, audit_before, int(metadata.get("n_rejected", 0)), "hit"
-    except Exception as exc:
-        logger.warning(
-            "preproc_cache_read_failed file=%s cache=%s error=%s",
-            file_path.name,
-            raw_path,
-            exc,
-        )
-        if "raw" in locals() and raw is not None:
-            raw.close()
-        return None, None, 0, "read_error"
-
-
-def _store_preprocessed_cache(
-    *,
-    raw: Any,
-    file_path: Path,
-    settings: Dict[str, object],
-    project_root: Path,
-    mne_module: Any,
-    audit_before: Dict[str, Any],
-    n_rejected: int,
-    frequency_protocol: FrequencyProtocol | None = None,
-    event_map: Mapping[str, int] | None = None,
-) -> str:
-    if not _preproc_cache_enabled(settings):
-        return "disabled"
-
-    payload = _preproc_cache_payload(
-        file_path,
-        settings,
-        mne_version=str(getattr(mne_module, "__version__", "unknown")),
-        frequency_protocol=frequency_protocol,
-        event_map=event_map,
-    )
-    cache_key = _preproc_cache_key(payload)
-    raw_path, meta_path = _preproc_cache_paths(project_root, file_path, cache_key)
-
-    try:
-        if audit_before.get("source_sha256_by_file") != payload.get("source_sha256_by_file"):
-            raise ValueError("Preprocessing cache requires matching Studio recording admission evidence.")
-        if not safe_cache_directory(project_root.absolute(), raw_path.parent.absolute()):
-            raise OSError(f"Refusing a redirected preprocessed cache directory: {raw_path.parent}")
-        raw_path.parent.mkdir(parents=True, exist_ok=True)
-        if not safe_cache_directory(project_root.absolute(), raw_path.parent.absolute()):
-            raise OSError(f"Refusing a redirected preprocessed cache directory: {raw_path.parent}")
-        exact_filter_info = snapshot_preprocessed_filter_info(
-            raw.info, settings, cache_key=cache_key,
-        )
-        if settings.get("_fpvs_require_analysis_spans", False) or settings.get("_fpvs_condition_interpolation_requests"):
-            source_span_plan = settings.get("_fpvs_source_analysis_span_plan")
-            target_span_plan = settings.get("_fpvs_realized_analysis_span_plan")
-            if not isinstance(source_span_plan, Mapping) or not isinstance(
-                target_span_plan,
-                Mapping,
-            ):
-                raise AnalysisSpanPlanError(
-                    "Preprocessed cache requires current source and target span plans."
-                )
-            validate_realized_target_analysis_span_plan(
-                target_span_plan,
-                source_plan=source_span_plan,
-                target_sfreq_hz=float(raw.info["sfreq"]),
-                target_n_times=int(raw.n_times),
-                target_first_samp=int(raw.first_samp),
-            )
-        geometry_identity = _attach_processed_geometry(raw, settings)
-        settings["_fpvs_geometry"] = geometry_identity
-        settings["_fpvs_retained_scalp_channels"] = list(
-            geometry_identity["retained_scalp_channels"]
-        )
-        settings["_fpvs_retained_scalp_set_fingerprint"] = str(
-            geometry_identity["retained_scalp_set_fingerprint"]
-        )
-        condition_proof = validate_condition_interpolation_provenance(
-            settings.get("_fpvs_condition_interpolation_provenance"),
-            requests=settings.get("_fpvs_condition_interpolation_requests"),
-            analysis_span_plan=settings.get("_fpvs_realized_analysis_span_plan"),
-            geometry=geometry_identity,
-        )
-        regular_file_info(raw_path)
-        for split_path in raw_path.parent.glob(f"{raw_path.stem}-*.fif"):
-            regular_file_info(split_path)
-        # MNE encodes acquisition skips at buffer boundaries. Keep those
-        # boundaries and the condition-repair cache's established layout.
-        has_acquisition_skip = any(
-            label.lower().startswith("bad_acq_skip") for label in raw.annotations.description
-        )
-        buffer_size_sec = None if condition_proof is not None or has_acquisition_skip else 4.0
-        save_raw_fif(
-            raw, str(raw_path), fmt="double", buffer_size_sec=buffer_size_sec,
-            overwrite=True, verbose=False,
-        )
-        metadata = {
-            "cache_key": cache_key,
-            "payload": payload,
-            "exact_filter_info": exact_filter_info,
-            "geometry": geometry_identity,
-            "retained_scalp_channels": list(
-                geometry_identity["retained_scalp_channels"]
-            ),
-            "retained_scalp_set_fingerprint": str(
-                geometry_identity["retained_scalp_set_fingerprint"]
-            ),
-            "source_analysis_span_plan": settings.get(
-                "_fpvs_source_analysis_span_plan"
-            ),
-            "realized_analysis_span_plan": settings.get(
-                "_fpvs_realized_analysis_span_plan"
-            ),
-            "audit_before": audit_before,
-            "n_rejected": int(n_rejected),
-            "kurtosis_bad_channels": _string_list(
-                settings.get("_fpvs_kurtosis_bad_channels")
-            ),
-            "interpolated_channels": _string_list(
-                settings.get("_fpvs_interpolated_channels")
-            ),
-            "interpolation_status": str(
-                settings.get("_fpvs_interpolation_status") or ""
-            ),
-            "interpolation_requested_channels": _string_list(
-                settings.get("_fpvs_interpolation_requested_channels")
-            ),
-            "interpolation_error": str(
-                settings.get("_fpvs_interpolation_error") or ""
-            ),
-            "condition_electrode_interpolation": condition_proof,
-            "fft_multinotch_requested_centers_hz": _float_list(
-                settings.get("_fpvs_fft_multinotch_requested_centers_hz")
-            ),
-            "fft_multinotch_applied_centers_hz": _float_list(
-                settings.get("_fpvs_fft_multinotch_applied_centers_hz")
-            ),
-            "fft_multinotch_skipped_centers": _fft_multinotch_skipped_list(
-                settings.get("_fpvs_fft_multinotch_skipped_centers")
-            ),
-            "raw_qc_bad_channels": _string_list(
-                settings.get("_fpvs_raw_qc_bad_channels")
-            ),
-            "raw_qc_low_variance_channels": _string_list(
-                settings.get("_fpvs_raw_qc_low_variance_channels")
-            ),
-            "raw_qc_high_amplitude_channels": _string_list(
-                settings.get("_fpvs_raw_qc_high_amplitude_channels")
-            ),
-            "raw_qc_rare_burst_channels": _string_list(
-                settings.get("_fpvs_raw_qc_rare_burst_channels")
-            ),
-            "raw_qc_spatial_outlier_channels": _string_list(
-                settings.get("_fpvs_raw_qc_spatial_outlier_channels")
-            ),
-            "raw_qc_manual_removed_channels": _string_list(
-                settings.get("_fpvs_raw_qc_manual_removed_channels")
-            ),
-            "raw_qc_warning_rules": _string_list(
-                settings.get("_fpvs_raw_qc_warning_rules")
-            ),
-            "raw_signal_screening_enabled": settings.get("raw_signal_screening_enabled", True),
-            "raw_qc_method_version": str(
-                settings.get("_fpvs_raw_qc_method_version") or ""
-            ),
-            "raw_qc_review_rules": _string_list(
-                settings.get("_fpvs_raw_qc_review_rules")
-            ),
-            "raw_qc_candidate_sources": _string_list_mapping(
-                settings.get("_fpvs_raw_qc_candidate_sources")
-            ),
-            "raw_qc_candidate_burden_findings": _mapping_list(
-                settings.get("_fpvs_raw_qc_candidate_burden_findings")
-            ),
-            "raw_qc_amplitude_review_findings": _mapping_list(
-                settings.get("_fpvs_raw_qc_amplitude_review_findings")
-            ),
-            "raw_qc_baseline_severe_review": bool(
-                settings.get("_fpvs_raw_qc_baseline_severe_review")
-            ),
-            "raw_qc_baseline_median_std_uv": _float_or_zero(
-                settings.get("_fpvs_raw_qc_baseline_median_std_uv")
-            ),
-            "raw_qc_baseline_median_p2p_99_uv": _float_or_zero(
-                settings.get("_fpvs_raw_qc_baseline_median_p2p_99_uv")
-            ),
-            "raw_qc_baseline_warning": bool(
-                settings.get("_fpvs_raw_qc_baseline_warning")
-            ),
-            "raw_qc_baseline_excluded": bool(
-                settings.get("_fpvs_raw_qc_baseline_excluded")
-            ),
-            "raw_qc_scoring_scope": str(
-                settings.get("_fpvs_raw_qc_scoring_scope") or ""
-            ),
-            "raw_qc_scoring_spans": settings.get(
-                "_fpvs_raw_qc_scoring_spans",
-                [],
-            ),
-            "raw_qc_scoring_sample_count": int(
-                settings.get("_fpvs_raw_qc_scoring_sample_count") or 0
-            ),
-            **_review_metadata_from_settings(settings),
-            **{key: settings.get(f"_fpvs_{key}") for key in _KURTOSIS_REVIEW_AUDIT_KEYS},
-        }
-        canonical_metadata = snapshot_canonical_event_metadata(raw, cache_key=cache_key)
-        if canonical_metadata is not None:
-            metadata["canonical_events"] = canonical_metadata
-        with atomic_write(meta_path) as stream:
-            stream.write(json.dumps(metadata, sort_keys=True, default=str))
-        pruned = _prune_stale_preprocessed_cache(
-            cache_dir=raw_path.parent,
-            source_path=str(file_path.resolve()),
-            keep_meta_path=meta_path,
-        )
-        if pruned:
-            logger.debug(
-                "preproc_cache_pruned file=%s count=%d",
-                file_path.name,
-                pruned,
-            )
-        return "stored"
-    except Exception as exc:
-        logger.warning(
-            "preproc_cache_write_failed file=%s cache=%s error=%s",
-            file_path.name,
-            raw_path,
-            exc,
-        )
-        return "write_error"
-
-
 def _build_epoch_data_from_spans(
     raw: Any,
     spans: List[Tuple[int, int]],
@@ -1595,96 +455,6 @@ def _build_epoch_data_from_spans(
             )
         data[idx] = segment
     return data
-
-
-def _settings_for_file(
-    file_path: Path,
-    settings: Mapping[str, object],
-) -> Dict[str, object]:
-    """Return per-file settings with strict canonical group output routing."""
-
-    file_settings = dict(settings)
-    effective_detector_mode = normalize_removed_electrode_detection_mode(
-        file_settings.get("removed_electrode_detection_mode"),
-        auto_detect_removed_electrodes=file_settings.get(
-            "auto_detect_removed_electrodes",
-            False,
-        ),
-    )
-    file_settings["removed_electrode_detection_mode"] = effective_detector_mode
-    file_settings["auto_detect_removed_electrodes"] = (
-        effective_detector_mode == REMOVED_ELECTRODE_DETECTION_MODE_AUTO
-    )
-    participant_id = _participant_id_for_file(file_path, file_settings)
-    file_settings["_fpvs_source_file_path"] = str(file_path.resolve())
-    file_settings["_fpvs_participant_id"] = participant_id
-    file_settings["output_recording_stem"] = _output_stem_for_file(
-        file_path,
-        file_settings,
-    )
-    recording_id = _recording_id_for_file(file_path, file_settings)
-    session_id = _session_id_for_file(file_path, file_settings)
-    session_label = _mapped_text_for_file(
-        file_path,
-        file_settings,
-        "_fpvs_session_label_by_file",
-    )
-    visit_index = _mapped_text_for_file(
-        file_path,
-        file_settings,
-        "_fpvs_visit_index_by_file",
-    )
-    days_from_baseline = _mapped_text_for_file(
-        file_path,
-        file_settings,
-        "_fpvs_days_from_baseline_by_file",
-    )
-    if recording_id:
-        file_settings["_fpvs_recording_id"] = recording_id
-    processing_id = recording_id or participant_id
-    if "condition_electrode_interpolation_requests" in file_settings:
-        file_settings["_fpvs_condition_interpolation_requests"] = normalize_condition_interpolation_requests(
-            _recording_mapping_payload(
-                file_settings.get("condition_electrode_interpolation_requests"), processing_id,
-            )
-        )
-    if "kurtosis_review_decisions_by_recording" in file_settings:
-        file_settings["_fpvs_kurtosis_review_decisions"] = (
-            _recording_mapping_payload(
-                file_settings.get("kurtosis_review_decisions_by_recording"),
-                processing_id,
-            )
-        )
-    if session_id:
-        file_settings["_fpvs_session_id"] = session_id
-    if session_label:
-        file_settings["_fpvs_session_label"] = session_label
-    if visit_index:
-        file_settings["_fpvs_visit_index"] = int(visit_index)
-    if days_from_baseline:
-        file_settings["_fpvs_days_from_baseline"] = float(days_from_baseline)
-    grouped_project = bool(file_settings.get("_fpvs_grouped_project", False))
-    output_group_by_file = file_settings.get("_fpvs_output_group_by_file")
-    if output_group_by_file is None:
-        if grouped_project:
-            raise ValueError(
-                "Grouped processing requires a canonical per-file output-folder "
-                "mapping."
-            )
-        return file_settings
-    if not isinstance(output_group_by_file, Mapping):
-        raise ValueError("_fpvs_output_group_by_file must be a path-to-folder mapping.")
-
-    file_key = str(file_path.resolve())
-    if file_key not in output_group_by_file:
-        raise ValueError(
-            "Grouped processing has no output-folder assignment for raw file: "
-            f"{file_key}"
-        )
-    file_settings["output_group_folder"] = validate_group_folder_name(
-        output_group_by_file[file_key]
-    )
-    return file_settings
 
 
 def _run_full_pipeline_for_file(
@@ -3029,13 +1799,11 @@ def _process_one_file(
     This is the worker entry point used by multiprocessing. It delegates to
     _run_full_pipeline_for_file so the same pipeline can be reused by other callers.
     """
-    from Main_App.processing.prepared_fir import prepared_fir_scope
-
     settings = _with_current_condition_repairs(
         settings, project_root,
         current_sources=_condition_repair_sources_for_files([file_path], settings),
     )
-    with prepared_fir_scope(_WORKER_FIR_CACHE):
+    with worker_fir_scope():
         return _run_full_pipeline_for_file(file_path, settings, event_map, save_folder, project_root)
 
 
@@ -3207,7 +1975,7 @@ def _run_project_parallel(
     )
     run_snapshot = current_settings.pop("_fpvs_condition_interpolation_run_snapshot", None)
     if run_snapshot is not None:
-        from Main_App.processing.condition_interpolation_executor import persist_condition_interpolation_run_snapshot
+        from Main_App.processing.condition_interpolation_snapshot import persist_condition_interpolation_run_snapshot
         persist_condition_interpolation_run_snapshot(params.project_root, run_snapshot)
     params = replace(params, settings=current_settings)
 

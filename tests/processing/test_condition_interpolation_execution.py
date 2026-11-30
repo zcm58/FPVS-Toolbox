@@ -216,6 +216,18 @@ def test_snapshot_preserves_exact_review_inputs_and_rejects_changed_filter(tmp_p
         executor._load_snapshot(tmp_path)
 
 
+@pytest.mark.parametrize("malformed", ["{", "[]", "null"])
+def test_unreadable_repair_snapshot_requests_processing_and_preserves_file(tmp_path, malformed):
+    from Main_App.processing.condition_interpolation_snapshot import load_condition_interpolation_run_snapshot
+
+    path = state_api.condition_run_snapshot_path(tmp_path)
+    path.parent.mkdir()
+    path.write_text(malformed, encoding="utf-8")
+    with pytest.raises(executor.ConditionInterpolationProcessingRequired, match="Run Processing again"):
+        load_condition_interpolation_run_snapshot(tmp_path)
+    assert path.read_text(encoding="utf-8") == malformed
+
+
 @pytest.mark.parametrize("feature", ["raw_signal_screening_enabled", "kurtosis_screening_enabled"])
 def test_snapshot_rejects_changed_processing_screen_but_preserves_accepted_repair_permissions(tmp_path, feature):
     from Main_App.projects.experimental_qc_settings import ExperimentalQcSettings

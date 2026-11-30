@@ -15,6 +15,17 @@ environment helpers, and the compatibility processing mixin. Historical
 `Main_App.Performance` modules alias these same implementations. Logger names
 and historical pickle lookup paths remain compatible.
 
+The pool controller owns scheduling, terminal messages and the spawned per-file
+entry point. The worker, admission controller and memory estimator share
+`Main_App.processing.recording_job_settings` to select one recording's project
+identity, group routing, marker plans and reviewed evidence. The per-file
+pipeline calls `Main_App.processing.preprocessed_cache` for cache identity,
+publication and restoration of Raw samples, geometry, canonical markers and
+QC metadata. Filter precision evidence lives in `preprocessed_cache_info`.
+Recording and kurtosis-review workers use `Main_App.workers.eeg_worker_runtime`
+to set thread limits, allocate private memmaps and activate the process-owned
+FIR cache for one recording at a time.
+
 Standalone tools may keep tool-local workers when that is their public import
 contract. Plot Generator keeps `_Worker` importable from
 `Tools.Plot_Generator.worker`; helper modules under `src/Tools/Plot_Generator/`

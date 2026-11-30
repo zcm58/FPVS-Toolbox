@@ -111,7 +111,7 @@ def recording_settings_match(original: Any, requested: Mapping) -> bool:
 
 def recover_recording_settings(project: Any, ledger: Mapping, files: Sequence[RawFileInfo]) -> dict:
     """Recover historical settings only if their complete original run hash reproduces."""
-    from Main_App.processing.condition_interpolation_executor import SNAPSHOT_VERSION
+    from Main_App.processing.condition_interpolation_state import SNAPSHOT_VERSION, condition_run_snapshot_path
     from Main_App.processing.expected_processing_ledger import (
         EXPECTED_RECORDING_CONDITION_PLAN_LEDGER_KEY, ExpectedRecordingConditionPlan,
     )
@@ -120,7 +120,7 @@ def recover_recording_settings(project: Any, ledger: Mapping, files: Sequence[Ra
 
     root = Path(project.project_root)
     try:
-        stored = json.loads((root / ".fpvs_processing" / "condition_interpolation_run.json").read_text(encoding="utf-8"))
+        stored = json.loads(condition_run_snapshot_path(root).read_text(encoding="utf-8"))
         if stored["version"] != SNAPSHOT_VERSION or Path(stored["project_root"]) != root:
             return {}
         expected = ExpectedRecordingConditionPlan.from_payload(ledger[EXPECTED_RECORDING_CONDITION_PLAN_LEDGER_KEY])

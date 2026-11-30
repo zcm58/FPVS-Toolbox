@@ -25,7 +25,7 @@ from Main_App.processing.preprocess import (
     prepare_kurtosis_review_evidence,
 )
 from Main_App.projects import EXPECTED_CYCLES_SOURCE_MANUAL, FrequencyProtocol
-from Main_App.workers import process_runner
+from Main_App.workers.eeg_worker_runtime import worker_fir_scope
 from tests.processing.test_preprocess_kurtosis_gate import _params, _raw
 from tests.processing.test_shared_load_utils import _write_sampling_bdf
 
@@ -71,11 +71,12 @@ def _prepare_shared_probe(source, project_root):
         baseline_source, params, baseline_logs.append, Path(source).name,
     )
     assert before == _exact_payload({"state": raw_state(baseline_source), "samples": baseline_source._data})
-    cache = process_runner._WORKER_FIR_CACHE
+    with worker_fir_scope():
+        cache = fir.current_prepared_fir_cache()
     variants = []
     for _ in range(2):
         logs = []
-        with fir.prepared_fir_scope(cache):
+        with worker_fir_scope():
             actual = prepare_kurtosis_review_evidence(_prepared_source(), params, logs.append, Path(source).name)
         variants.append((_exact_payload(actual), logs))
     # Checkpoints hold the exact pre-interpolation state and never approve QC.
@@ -87,13 +88,13 @@ def _prepare_shared_probe(source, project_root):
         checkpoint_source, checkpoint_params, _build_preproc_fingerprint(checkpoint_params, contract),
     )
     assert identity is not None
-    with fir.prepared_fir_scope(cache):
+    with worker_fir_scope():
         prepared = prepare_kurtosis_review_evidence(checkpoint_source, checkpoint_params, lambda *_: None)
     saved = checkpoints.load_checkpoint(identity)
     assert saved is not None
     saved_state = _exact_payload({"state": raw_state(saved.raw), "samples": saved.raw._data})
     saved.raw.close()
-    with fir.prepared_fir_scope(cache):
+    with worker_fir_scope():
         reused = prepare_kurtosis_review_evidence(_prepared_source(), checkpoint_params, lambda *_: None)
     saved_again = checkpoints.load_checkpoint(identity)
     assert saved_again is not None
@@ -131,10 +132,11 @@ def _run_review_probe(info, settings, event_map, plans, *, ordinary_preload=Fals
 
     if _START_BARRIER is not None:
         _START_BARRIER.wait(timeout=30)
-    cache = process_runner._WORKER_FIR_CACHE
+    with worker_fir_scope():
+        cache = fir.current_prepared_fir_cache()
     with patch.object(kurtosis_review_scan._LoaderLogAdapter, "log", capture_loader_log):
         if ordinary_preload:
-            with fir.prepared_fir_scope(cache):
+            with worker_fir_scope():
                 result = kurtosis_review_scan._scan_kurtosis_review_serial(
                     [info], settings, event_map=event_map, reviewed_event_plans_by_file=plans,
                 )

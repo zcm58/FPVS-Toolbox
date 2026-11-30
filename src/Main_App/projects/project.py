@@ -691,16 +691,8 @@ class Project:
             data = dict(manifest)
         raw_manifest: Dict[str, Any] = dict(data)
 
-        # Normalize persisted event_map back into memory as {str: int}
-        raw_map = data.get("event_map", {})
-        if not isinstance(raw_map, dict):
-            raw_map = {}
-        ev_map: Dict[str, int] = {}
-        for k, v in raw_map.items():
-            try:
-                ev_map[str(k)] = int(v)
-            except Exception:
-                continue
+        from .condition_trigger_maps import loaded_event_map
+        ev_map = loaded_event_map(data.get("event_map", {}))
         data["event_map"] = ev_map
 
         # A directory with no manifest is a new project. Seed canonical rates,
@@ -727,6 +719,8 @@ class Project:
         results_dir.mkdir(parents=True, exist_ok=True)
 
         proj = Project(project_root, merged, manifest_path=resolved_manifest_path)
+        proj._manifest_was_persisted = manifest_exists
+        proj._trigger_configuration_baseline["event_map"] = deepcopy(raw_manifest.get("event_map", {}))
         proj.event_map = ev_map
         # Keep the merged view as the in-memory manifest so subsequent saves retain defaults
         proj.manifest = merged
@@ -758,6 +752,7 @@ class Project:
                     compatibility,
                 )
                 _write_manifest_if_changed(resolved_manifest_path, raw_manifest)
+                proj._manifest_was_persisted = True
         return proj
 
     def _reconciled_electrode_geometry_settings(
@@ -1379,6 +1374,7 @@ class Project:
                         apply_pipeline_setup_freshness(data, current)
 
             _write_manifest_if_changed(manifest_path, data)
+            self._manifest_was_persisted = True
 
             # Rebase only after a successful write or verified no-op. A failed save
             # must leave local geometry edits available for a later retry.

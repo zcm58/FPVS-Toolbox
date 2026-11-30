@@ -7,7 +7,7 @@ from uuid import uuid4
 import logging
 import os
 import re
-from dataclasses import dataclass, replace
+from dataclasses import replace
 from functools import partial
 from pathlib import Path
 from types import SimpleNamespace
@@ -53,6 +53,33 @@ from Tools.LORETA_Visualizer.cortical_paint import (
     uses_cortical_surface_paint,
 )
 from Tools.LORETA_Visualizer.fsaverage_mesh import FsaverageMeshError, FsaverageMeshResult, load_fsaverage_brain_mesh
+from Tools.LORETA_Visualizer.manifest_selection import (
+    SOURCE_METHOD_ELORETA_VOLUME,
+    SOURCE_METHOD_ELORETA_VOLUME_SOURCE_PSD,
+    SOURCE_METHOD_L2_MNE_SOURCE_PSD,
+    SOURCE_METHOD_L2_MNE_SURFACE,
+    SOURCE_METHOD_OPTIONS,
+    SOURCE_METHOD_PREPARED,
+    SOURCE_SUMMARY_DIRECT,
+    SOURCE_SUMMARY_MEDIAN as SOURCE_SUMMARY_MEDIAN,
+    SOURCE_SUMMARY_OPTIONS as SOURCE_SUMMARY_OPTIONS,
+    SOURCE_SUMMARY_ORDER as SOURCE_SUMMARY_ORDER,
+    SOURCE_SUMMARY_RAW_MEAN,
+    SOURCE_SUMMARY_TRIMMED_MEAN as SOURCE_SUMMARY_TRIMMED_MEAN,
+    _ManifestConditionGroup,
+    _ManifestMethodGroup,
+    _group_manifest_conditions as _group_manifest_conditions,
+    _group_manifest_methods,
+    _manifest_entry_condition_id,
+    _manifest_entry_condition_label as _manifest_entry_condition_label,
+    _manifest_entry_raw_id as _manifest_entry_raw_id,
+    _manifest_entry_source_method_id as _manifest_entry_source_method_id,
+    _manifest_entry_summary_id as _manifest_entry_summary_id,
+    _ordered_source_summary_ids,
+    _source_method_label,
+    _source_summary_label,
+    exact_summary_entries,
+)
 from Tools.LORETA_Visualizer.method_info import LORETA_METHOD_INFO
 from Tools.LORETA_Visualizer.group_comparison import (
     GroupComparisonUnavailable,
@@ -99,6 +126,14 @@ from Tools.LORETA_Visualizer.scalar_fields import (
     scalar_colors,
 )
 from Tools.LORETA_Visualizer.scalar_range_control import ScientificDoubleSpinBox
+from Tools.LORETA_Visualizer.source_build_result import (
+    PROJECT_SOURCE_EXPORT_ALL_ZSCORE, PROJECT_SOURCE_EXPORT_DEFAULT_MODES, PROJECT_SOURCE_EXPORT_ELORETA_SOURCE_PSD,
+    PROJECT_SOURCE_EXPORT_ELORETA_VOLUME, PROJECT_SOURCE_EXPORT_HAUK_SOURCE_PSD, PROJECT_SOURCE_EXPORT_HAUK_ZSCORE,
+    PROJECT_ZSCORE_MODEL_PARTICIPANT_FIRST, ProjectSourceMapExportBatchResult, ProjectSourceMapExportFailure,
+    _source_export_mode_label, summarize_source_build,
+)
+from Tools.LORETA_Visualizer.source_display import activation_display_payload as _activation_display_payload
+from Tools.LORETA_Visualizer.source_display import load_mri_reference_payload
 from Tools.LORETA_Visualizer.source_build_progress import SourceBuildProgress
 from Tools.LORETA_Visualizer.source_producers.hauk_source_psd import (
     SOURCE_ORIENTATION_MODE_CORTICAL_NORMAL,
@@ -112,9 +147,6 @@ from Tools.LORETA_Visualizer.source_payloads import (
     SOURCE_KIND_VOLUME_POINTS,
     SourcePayload,
     empty_source_payload,
-    filter_source_payload_by_mask,
-    filter_source_payload_values_above,
-    make_source_payload,
     source_payload_is_signed,
 )
 from Tools.LORETA_Visualizer.stats_ready_workbook import (
@@ -141,15 +173,6 @@ MRI_SLICE_PREVIEW_MAX_PIXELS = (2400, 1600)
 MRI_SLICE_PREVIEW_MAX_DEVICE_SCALE = 2.0
 MRI_SLICE_RESIZE_DEBOUNCE_MS = 180
 DEFAULT_DISPLAY_MODE = DISPLAY_MODE_SPLIT_HEMISPHERE
-PROJECT_SOURCE_EXPORT_HAUK_SOURCE_PSD = "l2_mne_source_psd"
-PROJECT_SOURCE_EXPORT_ELORETA_SOURCE_PSD = "eloreta_volume_source_psd"
-PROJECT_SOURCE_EXPORT_HAUK_ZSCORE = "hauk_zscore"
-PROJECT_SOURCE_EXPORT_ELORETA_VOLUME = "eloreta_volume_hauk_zscore"
-PROJECT_SOURCE_EXPORT_ALL_ZSCORE = "all_zscore"
-PROJECT_SOURCE_EXPORT_DEFAULT_MODES = (
-    PROJECT_SOURCE_EXPORT_HAUK_SOURCE_PSD,
-    PROJECT_SOURCE_EXPORT_ELORETA_SOURCE_PSD,
-)
 _REPEATED_SESSION_SOURCE_LIMITATION = "Source maps currently support single-session projects."
 PROJECT_SOURCE_EXPORT_PROGRESS_LABELS = {
     PROJECT_SOURCE_EXPORT_HAUK_SOURCE_PSD: "L2-MNE cortical maps",
@@ -169,7 +192,6 @@ CLUSTER_MASK_EMPTY_WARNING_TEMPLATE = (
 CLUSTER_MASK_DISABLED_WARNING_TEMPLATE = (
     "Cluster mask disabled. Displayed {source_points} are exploratory."
 )
-PROJECT_ZSCORE_MODEL_PARTICIPANT_FIRST = "participant_first"
 PROJECT_ZSCORE_MODEL_DEPRECATED_GROUP_FIRST = "deprecated_group_first"
 SOURCE_OPTIONS_ACTION_LOAD_PAYLOAD = "load_payload"
 SOURCE_OPTIONS_ACTION_LOAD_MANIFEST = "load_manifest"
@@ -196,20 +218,6 @@ DISPLAY_MODE_OPTIONS: tuple[tuple[str, str], ...] = (
     ("3D volume overlay", DISPLAY_MODE_TRANSPARENT_MESH),
     ("MRI slices (recommended for anatomy)", DISPLAY_MODE_MRI_SLICES),
 )
-SOURCE_METHOD_L2_MNE_SOURCE_PSD = "l2_mne_source_psd"
-SOURCE_METHOD_L2_MNE_SURFACE = "l2_mne_surface"
-SOURCE_METHOD_ELORETA_VOLUME_SOURCE_PSD = "eloreta_volume_source_psd"
-SOURCE_METHOD_ELORETA_VOLUME = "eloreta_volume"
-SOURCE_METHOD_PREPARED = "prepared_source"
-SOURCE_METHOD_OPTIONS: tuple[tuple[str, str], ...] = (
-    ("L2-MNE cortical source PSD", SOURCE_METHOD_L2_MNE_SOURCE_PSD),
-    (
-        "eLORETA volumetric source PSD (Toolbox extension)",
-        SOURCE_METHOD_ELORETA_VOLUME_SOURCE_PSD,
-    ),
-    ("Legacy amplitude-derived L2-MNE", SOURCE_METHOD_L2_MNE_SURFACE),
-    ("Legacy amplitude-derived eLORETA", SOURCE_METHOD_ELORETA_VOLUME),
-)
 SOURCE_METHOD_DEFAULT_DISPLAY_MODE = {
     SOURCE_METHOD_L2_MNE_SOURCE_PSD: DISPLAY_MODE_SPLIT_HEMISPHERE,
     SOURCE_METHOD_ELORETA_VOLUME_SOURCE_PSD: DISPLAY_MODE_TRANSPARENT_MESH,
@@ -217,65 +225,6 @@ SOURCE_METHOD_DEFAULT_DISPLAY_MODE = {
     SOURCE_METHOD_ELORETA_VOLUME: DISPLAY_MODE_TRANSPARENT_MESH,
     SOURCE_METHOD_PREPARED: DEFAULT_DISPLAY_MODE,
 }
-SOURCE_SUMMARY_RAW_MEAN = "mean"
-SOURCE_SUMMARY_MEDIAN = "median"
-SOURCE_SUMMARY_TRIMMED_MEAN = "trimmed_mean"
-SOURCE_SUMMARY_DIRECT = "__source_map__"
-SOURCE_SUMMARY_OPTIONS: tuple[tuple[str, str], ...] = (
-    ("Raw mean z-score", SOURCE_SUMMARY_RAW_MEAN),
-    ("Median z-score", SOURCE_SUMMARY_MEDIAN),
-    ("20% trimmed mean z-score", SOURCE_SUMMARY_TRIMMED_MEAN),
-)
-SOURCE_SUMMARY_ORDER = tuple(summary_id for _label, summary_id in SOURCE_SUMMARY_OPTIONS)
-
-
-@dataclass
-class _ManifestConditionGroup:
-    condition_id: str
-    label: str
-    entries_by_summary: dict[str, PreparedSourceManifestEntry]
-
-
-@dataclass
-class _ManifestMethodGroup:
-    method_id: str
-    label: str
-    condition_groups: dict[str, _ManifestConditionGroup]
-
-
-@dataclass(frozen=True)
-class ProjectSourceMapExportFailure:
-    """One failed source-map export within a batch rebuild."""
-
-    export_mode: str
-    message: str
-
-
-@dataclass(frozen=True)
-class ProjectSourceMapExportBatchResult:
-    """One user-facing source-map rebuild action, potentially spanning methods."""
-
-    requested_modes: tuple[str, ...]
-    results: tuple[object, ...]
-    failures: tuple[ProjectSourceMapExportFailure, ...] = ()
-
-    @property
-    def output_dir(self) -> Path | None:
-        for result in reversed(self.results):
-            output_dir = getattr(result, "output_dir", None)
-            if isinstance(output_dir, Path):
-                return output_dir
-        return None
-
-    @property
-    def manifest_path(self) -> Path | None:
-        for result in reversed(self.results):
-            manifest_path = getattr(result, "manifest_path", None)
-            if isinstance(manifest_path, Path):
-                return manifest_path
-        return None
-
-
 class FsaverageLoadWorker(QObject):
     """Load fsaverage mesh data without touching widgets."""
 
@@ -335,26 +284,9 @@ class MriSliceRenderWorker(QObject):
                 anatomy = load_fsaverage_mri_volume(kwargs["fsaverage_dir"])
                 kwargs["anatomy"] = anatomy
             if kwargs.get("slice_indices") is None:
-                points, values = [], []
-                for path in request["reference_paths"]:
-                    payload = load_prepared_source_payload_json(
-                        path, display_transform=kwargs["display_transform"]
-                    )
-                    if payload.kind != SOURCE_KIND_VOLUME_POINTS:
-                        continue
-                    payload = _activation_display_payload(
-                        payload, transparent_mesh_display=True, use_cluster_mask=request["use_cluster_mask"]
-                    )
-                    if len(payload.points):
-                        points.append(payload.points)
-                        values.append(payload.values)
-                reference = kwargs["payload"]
-                if points:
-                    reference = make_source_payload(
-                        points=np.vstack(points), values=np.concatenate(values),
-                        kind=SOURCE_KIND_VOLUME_POINTS, label="MRI plane reference",
-                        normalize_values=False,
-                    )
+                reference = load_mri_reference_payload(
+                    request["reference_paths"], kwargs["display_transform"], use_cluster_mask=request["use_cluster_mask"]
+                ) or kwargs["payload"]
                 kwargs["slice_indices"] = mri_slice_indices_for_payload(
                     reference, display_transform=kwargs["display_transform"], anatomy=anatomy
                 )
@@ -863,136 +795,6 @@ def split_figure_condition_display_label(condition_label: str) -> str:
     return label
 
 
-def _source_summary_label(summary_id: str, metric: str = METRIC_Z_SCORE) -> str:
-    for label, candidate_id in SOURCE_SUMMARY_OPTIONS:
-        if candidate_id == summary_id:
-            return label if metric == METRIC_Z_SCORE else label.replace(" z-score", "")
-    return "Source map"
-
-
-def _source_method_label(method_id: str) -> str:
-    for label, candidate_id in SOURCE_METHOD_OPTIONS:
-        if candidate_id == method_id:
-            return label
-    return "Prepared source"
-
-
-def _manifest_entry_source_method_id(entry: PreparedSourceManifestEntry) -> str:
-    metadata = entry.metadata
-    identifiers = (
-        metadata.get("source_method"),
-        metadata.get("producer_method"),
-        metadata.get("base_producer_method"),
-        metadata.get("source_model"),
-        entry.label,
-        entry.condition_id,
-    )
-    joined = " ".join(str(value).lower() for value in identifiers if value is not None)
-    if "eloreta_volume_hauk_source_psd" in joined or (
-        "eloreta" in joined and "source_psd" in joined
-    ):
-        return SOURCE_METHOD_ELORETA_VOLUME_SOURCE_PSD
-    if "eloreta" in joined or "eloreta_volume" in joined:
-        return SOURCE_METHOD_ELORETA_VOLUME
-    if "l2_mne_hauk_source_psd" in joined or "source_psd" in joined:
-        return SOURCE_METHOD_L2_MNE_SOURCE_PSD
-    if "l2_mne" in joined or "l2-mne" in joined or "hauk_zscore" in joined:
-        return SOURCE_METHOD_L2_MNE_SURFACE
-    return SOURCE_METHOD_PREPARED
-
-
-def _manifest_entry_summary_id(entry: PreparedSourceManifestEntry) -> str:
-    summary_id = str(entry.metadata.get("participant_zscore_aggregation", "")).strip().lower()
-    if summary_id in SOURCE_SUMMARY_ORDER:
-        return summary_id
-    return SOURCE_SUMMARY_DIRECT
-
-
-def _manifest_entry_raw_id(entry: PreparedSourceManifestEntry) -> str:
-    condition_id = str(entry.condition_id).strip()
-    manifest_match = re.match(r"^manifest:\d+:(?P<raw_id>.+)$", condition_id)
-    if manifest_match is not None:
-        return manifest_match.group("raw_id")
-    return condition_id
-
-
-def _manifest_entry_condition_id(entry: PreparedSourceManifestEntry) -> str:
-    cell_id = entry.metadata.get("source_cell_id")
-    if isinstance(cell_id, str) and cell_id.strip():
-        return cell_id.strip()
-    summary_id = _manifest_entry_summary_id(entry)
-    condition_id = _manifest_entry_raw_id(entry)
-    if summary_id != SOURCE_SUMMARY_DIRECT:
-        suffixes = {
-            SOURCE_SUMMARY_RAW_MEAN: ("_raw_mean", "_mean"),
-            SOURCE_SUMMARY_MEDIAN: ("_median",),
-            SOURCE_SUMMARY_TRIMMED_MEAN: ("_20_trimmed_mean", "_trimmed_mean"),
-        }.get(summary_id, (f"_{summary_id}",))
-        for suffix in suffixes:
-            if condition_id.endswith(suffix):
-                return condition_id[: -len(suffix)] or condition_id
-    return condition_id
-
-
-def _manifest_entry_condition_label(entry: PreparedSourceManifestEntry) -> str:
-    canonical_label = entry.metadata.get("source_cell_label")
-    if isinstance(canonical_label, str) and canonical_label.strip():
-        return canonical_label.strip()
-    label = str(entry.label).strip()
-    if _manifest_entry_summary_id(entry) == SOURCE_SUMMARY_DIRECT:
-        return label
-    return re.sub(
-        r"\s+(raw mean|median|\d+%\s+trimmed mean)\s+z-score$",
-        "",
-        label,
-        flags=re.IGNORECASE,
-    ).strip() or label
-
-
-def _group_manifest_conditions(
-    entries: tuple[PreparedSourceManifestEntry, ...],
-) -> dict[str, _ManifestConditionGroup]:
-    groups: dict[str, _ManifestConditionGroup] = {}
-    for entry in entries:
-        condition_id = _manifest_entry_condition_id(entry)
-        summary_id = _manifest_entry_summary_id(entry)
-        group = groups.get(condition_id)
-        if group is None:
-            group = _ManifestConditionGroup(
-                condition_id=condition_id,
-                label=_manifest_entry_condition_label(entry),
-                entries_by_summary={},
-            )
-            groups[condition_id] = group
-        if summary_id in group.entries_by_summary:
-            summary_id = entry.condition_id
-        group.entries_by_summary[summary_id] = entry
-    return groups
-
-
-def _group_manifest_methods(
-    entries: tuple[PreparedSourceManifestEntry, ...],
-) -> dict[str, _ManifestMethodGroup]:
-    grouped_entries: dict[str, list[PreparedSourceManifestEntry]] = {}
-    for entry in entries:
-        grouped_entries.setdefault(_manifest_entry_source_method_id(entry), []).append(entry)
-    methods: dict[str, _ManifestMethodGroup] = {}
-    for method_id, method_entries in grouped_entries.items():
-        method_tuple = tuple(method_entries)
-        methods[method_id] = _ManifestMethodGroup(
-            method_id=method_id,
-            label=_source_method_label(method_id),
-            condition_groups=_group_manifest_conditions(method_tuple),
-        )
-    return methods
-
-
-def _ordered_source_summary_ids(group: _ManifestConditionGroup) -> tuple[str, ...]:
-    known = [summary_id for summary_id in SOURCE_SUMMARY_ORDER if summary_id in group.entries_by_summary]
-    unknown = [summary_id for summary_id in group.entries_by_summary if summary_id not in SOURCE_SUMMARY_ORDER]
-    return tuple(known + unknown)
-
-
 def _safe_export_stem(text: str) -> str:
     stem = re.sub(r"[^A-Za-z0-9._-]+", "_", str(text).strip())
     stem = re.sub(r"_+", "_", stem).strip("._-")
@@ -1109,25 +911,6 @@ def _activation_display_filter_readout(
 
 def _source_payload_uses_zscores(payload: SourcePayload) -> bool:
     return source_payload_uses_zscores(payload)
-
-
-def _activation_display_payload(
-    payload: SourcePayload,
-    *,
-    transparent_mesh_display: bool = False,
-    use_cluster_mask: bool = True,
-) -> SourcePayload:
-    if source_payload_is_signed(payload):
-        return payload
-    if _source_payload_uses_zscores(payload) and (
-        transparent_mesh_display or not uses_cortical_surface_paint(payload)
-    ):
-        if use_cluster_mask:
-            cluster_mask = payload_cluster_mask(payload)
-            if cluster_mask is not None and np.any(cluster_mask):
-                return filter_source_payload_by_mask(payload, cluster_mask, filter_label="cluster_mask")
-        return filter_source_payload_values_above(payload, threshold=0.0)
-    return payload
 
 
 def _activation_scale_values(
@@ -1270,18 +1053,6 @@ def _source_export_status_text(
     zscore_model: str = PROJECT_ZSCORE_MODEL_PARTICIPANT_FIRST,
 ) -> str:
     return LORETA_SOURCE_MAP_BUILD_STATUS
-
-
-def _source_export_mode_label(export_mode: str) -> str:
-    if export_mode == PROJECT_SOURCE_EXPORT_HAUK_SOURCE_PSD:
-        return "Hauk-informed time-domain L2-MNE source maps"
-    if export_mode == PROJECT_SOURCE_EXPORT_ELORETA_SOURCE_PSD:
-        return "Hauk-informed time-domain eLORETA volume source maps"
-    if export_mode == PROJECT_SOURCE_EXPORT_HAUK_ZSCORE:
-        return "legacy amplitude-derived L2-MNE source maps"
-    if export_mode == PROJECT_SOURCE_EXPORT_ELORETA_VOLUME:
-        return "legacy amplitude-derived eLORETA volume source maps"
-    return "source maps"
 
 
 def _project_source_export_failure_text(message: str) -> str:
@@ -3337,12 +3108,14 @@ class LoretaVisualizerWindow(QWidget):
         self._mri_slice_indices_cache_key = None
         return anatomy
 
+    def _mri_slice_reference_entries(self) -> tuple[tuple[str, PreparedSourceManifestEntry], ...]:
+        if getattr(self, "_group_comparison_enabled", False) and getattr(self, "_descriptive_payloads", ()):
+            return ()
+        return exact_summary_entries(self._manifest_condition_groups, self._selected_summary_id)
+
     def _mri_slice_reference_cache_key(self) -> tuple[object, ...]:
         entries = []
-        for condition_id, _label in self._condition_options():
-            entry = self._manifest_entry_for(condition_id, self._selected_summary_id)
-            if entry is None:
-                continue
+        for condition_id, entry in self._mri_slice_reference_entries():
             try:
                 identity = prepared_file_identity(entry.payload_path.stat())
             except OSError:
@@ -3390,41 +3163,10 @@ class LoretaVisualizerWindow(QWidget):
             return self._source_activation_payload
         if not self._manifest_condition_groups and self._source_activation_payload is not None:
             return self._mri_slice_payload_for_current_source()
-        point_chunks: list[np.ndarray] = []
-        value_chunks: list[np.ndarray] = []
-        source_model = "eloreta_volume"
-        value_label = "source-space z-score"
-
-        for condition_id, _label in self._condition_options():
-            entry = self._manifest_entry_for(condition_id, self._selected_summary_id)
-            if entry is None:
-                continue
-            payload = load_prepared_source_payload_json(entry.payload_path, display_transform=display_transform)
-            if payload.kind != SOURCE_KIND_VOLUME_POINTS:
-                continue
-            display_payload = _activation_display_payload(
-                payload,
-                transparent_mesh_display=True,
-                use_cluster_mask=self._use_cluster_mask,
-            )
-            if len(display_payload.points) == 0:
-                continue
-            point_chunks.append(np.asarray(display_payload.points, dtype=float))
-            value_chunks.append(np.asarray(display_payload.values, dtype=float).reshape(-1))
-            source_model = display_payload.source_model
-            value_label = display_payload.value_label
-
-        if point_chunks and value_chunks:
-            return make_source_payload(
-                points=np.vstack(point_chunks),
-                values=np.concatenate(value_chunks),
-                label="Standard eLORETA MRI slice reference",
-                kind=SOURCE_KIND_VOLUME_POINTS,
-                source_model=source_model,
-                value_label=value_label,
-                metadata={"slice_reference": "all_loaded_conditions"},
-                normalize_values=False,
-            )
+        paths = tuple(entry.payload_path for _, entry in self._mri_slice_reference_entries())
+        reference = load_mri_reference_payload(paths, display_transform, use_cluster_mask=self._use_cluster_mask)
+        if reference is not None:
+            return reference
 
         raise RuntimeError(
             "MRI slice rendering requires at least one loaded eLORETA volume condition "
@@ -4087,172 +3829,18 @@ class LoretaVisualizerWindow(QWidget):
     def _on_project_source_maps_exported(self, result: object) -> None:
         if self._closing_requested or self._source_build_is_obsolete:
             return
-        export_results = result.results if isinstance(result, ProjectSourceMapExportBatchResult) else (result,)
-        failures = result.failures if isinstance(result, ProjectSourceMapExportBatchResult) else ()
-        valid_manifest_paths: list[Path] = []
-        total_payload_count = 0
-        last_output_dir: Path | None = None
-        method_ids: list[str] = []
-        included_participant_ids: set[str] = set()
-        source_ineligible_by_id: dict[str, object] = {}
-        source_condition_omissions_by_key: dict[tuple[str, str], object] = {}
-        for export_result in export_results:
-            output_dir = getattr(export_result, "output_dir", None)
-            manifest_path = getattr(export_result, "manifest_path", None)
-            producer_result = getattr(export_result, "producer_result", None)
-            payloads = tuple(getattr(producer_result, "payloads", ()) or ())
-            if not isinstance(output_dir, Path) or not isinstance(manifest_path, Path):
-                continue
-            valid_manifest_paths.append(manifest_path)
-            total_payload_count += len(payloads)
-            last_output_dir = output_dir
-            method_id = str(getattr(producer_result, "method_id", ""))
-            if method_id:
-                method_ids.append(method_id)
-            project_inputs = getattr(export_result, "project_inputs", None)
-            export_model = str(getattr(export_result, "export_model", PROJECT_ZSCORE_MODEL_PARTICIPANT_FIRST))
-            flagged_subjects = tuple(
-                getattr(
-                    export_result,
-                    "flagged_subjects",
-                    getattr(project_inputs, "flagged_subjects", ()),
-                )
-                or ()
-            )
-            excluded_subjects = tuple(
-                getattr(
-                    export_result,
-                    "excluded_subjects",
-                    getattr(project_inputs, "excluded_subjects", ()),
-                )
-                or ()
-            )
-            included_participants = tuple(
-                getattr(export_result, "included_participants", ()) or ()
-            )
-            source_ineligible = tuple(
-                getattr(export_result, "source_ineligible_participants", ()) or ()
-            )
-            source_condition_omissions = tuple(
-                getattr(
-                    export_result,
-                    "source_condition_omissions",
-                    getattr(project_inputs, "source_condition_omissions", ()),
-                )
-                or ()
-            )
-            included_participant_ids.update(
-                str(participant_id).strip()
-                for participant_id in included_participants
-                if str(participant_id).strip()
-            )
-            for item in source_ineligible:
-                participant_id = str(
-                    getattr(item, "participant_id", "")
-                ).strip()
-                if participant_id:
-                    source_ineligible_by_id[participant_id] = item
-            for item in source_condition_omissions:
-                participant_id = str(
-                    getattr(item, "participant_id", "")
-                ).strip()
-                condition_id = str(
-                    getattr(item, "condition_id", "")
-                ).strip()
-                if participant_id and condition_id:
-                    source_condition_omissions_by_key[
-                        (participant_id, condition_id)
-                    ] = item
-            logger.info(
-                "loreta_project_source_maps_export_complete",
-                extra={
-                    "manifest_path": str(manifest_path),
-                    "method_id": method_id,
-                    "condition_count": len(payloads),
-                    "include_flagged_subjects": self._include_flagged_subjects,
-                    "zscore_model": export_model,
-                    "flagged_subject_count": len(flagged_subjects),
-                    "excluded_subject_count": len(excluded_subjects),
-                    "source_ineligible_participant_count": len(source_ineligible),
-                    "source_condition_omission_count": len(
-                        source_condition_omissions
-                    ),
-                },
-            )
-        if not valid_manifest_paths or last_output_dir is None:
-            self._set_source_export_status(
-                "Project source export failed: unexpected export result.",
-                variant="warning",
-            )
-            return
-        self._last_import_dir = last_output_dir
-        if failures:
-            failure_labels = ", ".join(_source_export_mode_label(failure.export_mode) for failure in failures)
-            status_variant = "warning"
-            status_text = (
-                f"Prepared {total_payload_count} source-map condition summaries, but {failure_labels} failed. "
-                "Loaded available regenerated maps."
-            )
-        elif source_condition_omissions_by_key or source_ineligible_by_id:
-            status_variant = "warning"
-            eligible_text = (
-                " using condition-specific cohorts from "
-                f"{len(included_participant_ids)} participant(s)"
-                if included_participant_ids
-                else ""
-            )
-            omission_parts: list[str] = []
-            if source_condition_omissions_by_key:
-                omission_parts.append(
-                    f"Omitted {len(source_condition_omissions_by_key)} unavailable "
-                    "participant-condition input(s)"
-                )
-            if source_ineligible_by_id:
-                omission_parts.append(
-                    f"excluded {len(source_ineligible_by_id)} participant(s) "
-                    "from every source condition"
-                )
-            status_text = (
-                f"Prepared {total_payload_count} source-map condition summaries"
-                f"{eligible_text}. "
-                + "; ".join(omission_parts)
-                + ". See the validation report. "
-                "Loaded regenerated maps."
-            )
-        else:
-            status_variant = "success"
-            status_text = (
-                f"Prepared Hauk-informed time-domain source-space z-score maps for "
-                f"{total_payload_count} condition summaries. Loaded regenerated maps."
-            )
-        self._set_source_export_status(status_text, variant=status_variant)
-        joined_methods = " ".join(method_ids).lower()
-        joined_manifests = " ".join(str(path).lower() for path in valid_manifest_paths)
-        preferred_method = self._selected_source_method_id
-        if preferred_method not in {
-            SOURCE_METHOD_L2_MNE_SOURCE_PSD,
-            SOURCE_METHOD_ELORETA_VOLUME_SOURCE_PSD,
-            SOURCE_METHOD_L2_MNE_SURFACE,
-            SOURCE_METHOD_ELORETA_VOLUME,
-        }:
-            preferred_method = SOURCE_METHOD_L2_MNE_SOURCE_PSD
-        if len(valid_manifest_paths) == 1:
-            if (
-                "eloreta_volume_hauk_source_psd" in joined_methods
-                or "eloreta_volume_hauk_source_psd" in joined_manifests
-            ):
-                preferred_method = SOURCE_METHOD_ELORETA_VOLUME_SOURCE_PSD
-            elif "eloreta" in joined_methods or "eloreta" in joined_manifests:
-                preferred_method = SOURCE_METHOD_ELORETA_VOLUME
-            elif "source_psd" in joined_methods or "source psd" in joined_methods:
-                preferred_method = SOURCE_METHOD_L2_MNE_SOURCE_PSD
-            else:
-                preferred_method = SOURCE_METHOD_L2_MNE_SURFACE
-        self._selected_source_method_id = preferred_method
-        self._source_build_warning = status_text if failures else None
-        self._import_prepared_source_manifests(
-            tuple(valid_manifest_paths), preferred_source_method_id=preferred_method
+        summary = summarize_source_build(
+            result, selected_method=self._selected_source_method_id,
+            include_flagged_subjects=self._include_flagged_subjects, logger=logger,
         )
+        if summary is None:
+            self._set_source_export_status("Project source export failed: unexpected export result.", variant="warning")
+            return
+        self._last_import_dir = summary.output_dir
+        self._set_source_export_status(summary.status, variant=summary.variant)
+        self._selected_source_method_id = summary.selected_method
+        self._source_build_warning = summary.status if summary.partial_failure else None
+        self._import_prepared_source_manifests(summary.manifests, preferred_source_method_id=summary.selected_method)
         if self._source_build_warning:
             self._set_source_export_status(self._source_build_warning, variant="warning")
 
@@ -4822,13 +4410,9 @@ class LoretaVisualizerWindow(QWidget):
         indices = self._mri_slice_indices_cache if reference_key == self._mri_slice_indices_cache_key else None
         self._mri_preview_requested_settings = (preview_figsize, preview_dpi)
         self._mri_preview_scalar_range = scalar_range
-        reference_paths = tuple(
-            group.entries_by_summary[self._selected_summary_id].payload_path
-            for group in self._manifest_condition_groups.values()
-            if self._selected_summary_id in group.entries_by_summary
+        reference_paths = () if indices is not None else tuple(
+            entry.payload_path for _, entry in self._mri_slice_reference_entries()
         )
-        if getattr(self, "_group_comparison_enabled", False) and getattr(self, "_descriptive_payloads", ()):
-            reference_paths = ()
         self._mri_render_request_id += 1
         self._mri_render_pending = {
             "id": self._mri_render_request_id,
@@ -5051,9 +4635,8 @@ class LoretaVisualizerWindow(QWidget):
                     and candidate.method_signature == pair.left.method_signature
                 ]
             else:
-                for condition_id, group in self._manifest_condition_groups.items():
-                    if self._selected_summary_id in group.entries_by_summary:
-                        selected.append(self._condition_payload_for_export(condition_id))
+                entries = exact_summary_entries(self._manifest_condition_groups, self._selected_summary_id)
+                selected = [self._condition_payload_for_export(condition_id) for condition_id, _ in entries]
             if selected:
                 payloads = tuple(selected)
         chunks = [

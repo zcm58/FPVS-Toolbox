@@ -10,6 +10,9 @@ import tempfile
 from Main_App.projects import resolve_project_excel_root
 
 
+PREPROCESSED_CACHE_RELATIVE_DIRECTORY = Path(".fpvs_cache") / "preprocessed"
+
+
 @dataclass(frozen=True)
 class CacheLocation:
     label: str
@@ -36,7 +39,7 @@ def checked_path(path: Path, boundary: Path | None = None) -> Path:
 
 def project_cache_locations(root: Path, manifest: dict, check_cancel=lambda: None) -> tuple[CacheLocation, ...]:
     locations = [CacheLocation(label, root, root / relative, kind) for label, relative, kind in (
-        ("Prepared EEG", ".fpvs_cache/preprocessed", "preprocessed"),
+        ("Prepared EEG", PREPROCESSED_CACHE_RELATIVE_DIRECTORY, "preprocessed"),
         ("Prepared kurtosis", ".fpvs_cache/prepared_kurtosis", "kurtosis"),
         ("Preflight QC", ".fpvs_processing/preflight_qc", "preflight"),
         ("Source PSD calculations", ".fpvs_processing/source_psd_cache", "source_psd"),

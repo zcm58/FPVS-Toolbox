@@ -70,7 +70,16 @@ def record_outputs(checkout: Path, work: Path, receipt: Path) -> None:
         if result["status"] == "ok":
             case = path.parent.parent.name
             key = f"{case}/{result['preproc_cache_status']}"
-            snapshots[key] = snapshot_outputs(path.parent)
+            audit = result["audit"]
+            snapshots[key] = {
+                **snapshot_outputs(path.parent),
+                "geometry": result["geometry"],
+                "events": result["events_info"],
+                "source_analysis_spans": audit["source_analysis_span_plan"],
+                "realized_analysis_spans": audit["realized_analysis_span_plan"],
+                "raw_qc": {name: value for name, value in audit.items() if name.startswith("raw_qc_")},
+            }
+            print(f"{checkout.name} {key}: {result['elapsed_ms']} ms", flush=True)
         return result
 
     # Observe the real pipeline at the fixture's call site, before its warm
@@ -86,12 +95,21 @@ def record_outputs(checkout: Path, work: Path, receipt: Path) -> None:
             fixture.test_real_recording_to_spectral_export(case, extension, ram, montage, channels)
             if not all(f"{label}/{phase}" in snapshots for phase in ("stored", "hit")):
                 raise RuntimeError(f"Missing a cold or warm snapshot for {label}")
+            cold, warm = snapshots[f"{label}/stored"], snapshots[f"{label}/hit"]
+            if cold != warm:
+                different = differing_artifacts(cold, warm)
+                raise RuntimeError(f"{label} changed after cache reload: {', '.join(different)}")
     snapshots["source-writers"] = source_output_hashes(work / "source-writers")
     snapshots["source-FullFFT"] = fullfft_input_hashes(work / "source-FullFFT")
     snapshots["FHC-publication"] = fhc_publication_outputs(work / "FHC-publication")
     snapshots["project-contracts"] = project_parity_outputs(work / "project-contracts")
     snapshots["stats"] = stats_parity_outputs(work / "stats")
     receipt.write_text(json.dumps(snapshots, sort_keys=True), encoding="utf-8")
+
+
+def differing_artifacts(before: dict, after: dict) -> list[str]:
+    missing = object()
+    return sorted(key for key in before.keys() | after.keys() if before.get(key, missing) != after.get(key, missing))
 
 
 def main() -> int:
@@ -120,9 +138,7 @@ def main() -> int:
     differences = []
     for case in sorted(before.keys() | after.keys()):
         left, right = before.get(case, {}), after.get(case, {})
-        for artifact in sorted(left.keys() | right.keys()):
-            if left.get(artifact) != right.get(artifact):
-                differences.append(f"{case}/{artifact}")
+        differences.extend(f"{case}/{artifact}" for artifact in differing_artifacts(left, right))
     if differences:
         print("Different or missing outputs:\n" + "\n".join(differences), file=sys.stderr)
         return 1

@@ -240,11 +240,11 @@ def build_processing_estimate(
     a capacity error based on a loose estimate. Host availability is not cached.
     """
     try:
-        from Main_App.workers.process_runner import (
-            _preflight_event_plan_for_file,
-            _project_frequency_protocol,
-            _recording_id_for_file,
-            _settings_for_file,
+        from Main_App.processing.recording_job_settings import (
+            preflight_event_plan_for_file,
+            project_frequency_protocol,
+            recording_id_for_file,
+            settings_for_file,
         )
         from Main_App.processing.analysis_spans import validate_source_analysis_span_context
         from Main_App.processing.fft_multinotch import resolve_effective_centers
@@ -258,7 +258,7 @@ def build_processing_estimate(
                                        for label in event_map):
             return None
         metadata_size = plain_metadata_bytes((settings, event_map))
-        file_settings = _settings_for_file(path, settings)
+        file_settings = settings_for_file(path, settings)
         plan = resolve_pipeline_plan(file_settings)
         if any(len(str(file_settings.get(key) or "").encode("utf-8")) > 256 for key in
                ("_fpvs_recording_id", "_fpvs_participant_id", "_fpvs_session_id", "output_recording_stem")):
@@ -270,11 +270,11 @@ def build_processing_estimate(
         # need their native exclusive path rather than inferred array geometry.
         if geometry.retained_channels != geometry.scored_channels + 1:
             return None
-        protocol = _project_frequency_protocol(file_settings)
+        protocol = project_frequency_protocol(file_settings)
         source = validate_source_analysis_span_context(
-            event_plan_payload=_preflight_event_plan_for_file(path, file_settings),
+            event_plan_payload=preflight_event_plan_for_file(path, file_settings),
             event_map=event_map, protocol=protocol,
-            recording_id=(_recording_id_for_file(path, file_settings)
+            recording_id=(recording_id_for_file(path, file_settings)
                           or (file_settings.get("_fpvs_participant_id")
                               if protocol.condition_trigger_maps is not None else None)),
         )

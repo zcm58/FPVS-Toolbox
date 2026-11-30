@@ -12,8 +12,8 @@ import pytest
 SOURCE = Path(__file__).resolve().parents[2] / "src/Main_App/gui/settings_panel.py"
 
 
-def _source_class(name):
-    tree = ast.parse(SOURCE.read_text(encoding="utf-8"))
+def _source_class(name, source=SOURCE):
+    tree = ast.parse(source.read_text(encoding="utf-8"))
     return next(
         node for node in tree.body
         if isinstance(node, ast.ClassDef) and node.name == name
@@ -39,7 +39,7 @@ def _bridge_type(events):
         def deleteLater(self):
             events.append("delete bridge")
 
-    bridge = _source_class("_SettingsWorkerUiBridge")
+    bridge = _source_class("_SettingsWorkerUiBridge", SOURCE.with_name("settings_post_processing.py"))
     bridge.bases = [ast.Name(id="ObjectStub", ctx=ast.Load())]
     for node in bridge.body:
         if isinstance(node, ast.FunctionDef):

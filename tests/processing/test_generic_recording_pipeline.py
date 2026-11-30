@@ -111,6 +111,8 @@ def test_explicit_metadata_pipeline_matches_independent_mne_without_hardware_res
     "src/Main_App/processing/preflight_qc.py",
     "src/Main_App/processing/kurtosis_review_scan.py",
     "src/Main_App/workers/process_runner.py",
+    "src/Main_App/processing/recording_job_settings.py",
+    "src/Main_App/processing/preprocessed_cache.py",
 ])
 def test_shared_processing_imports_no_manufacturer_implementations(relative_path):
     root = Path(__file__).resolve().parents[2]

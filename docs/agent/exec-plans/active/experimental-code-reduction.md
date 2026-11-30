@@ -29,6 +29,13 @@ volumetric source-map files, seeded sign-flip and label-shuffle results, progres
 callbacks and QC-released BCA values. Round two adds FullFFT workbook inputs
 for both source aggregation orders, FHC publication bundles, project metadata
 migrations and selection, and additional statistical inference cases.
+The Settings, runner and LORETA ownership pass uses `021451a0` as its immediate
+reference. Compare recording geometry, event summaries, analysis spans and QC
+evidence passed downstream for both cache states. Separate regressions cover
+Settings retrying after a missing or damaged manifest is restored, preserving
+legacy trigger assignments during migration, recovering from unreadable repair
+snapshots, and MRI export and preview choosing the same automatic planes for
+the exact selected summary.
 The command exits with a failure if the
 outputs differ or a required stage fails. A matching result
 qualifies the exercised cases. When trimming another workflow, add an input

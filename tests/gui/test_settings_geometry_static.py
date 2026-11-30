@@ -11,6 +11,8 @@ from unittest.mock import Mock
 
 import pytest
 
+from Main_App.projects.settings_commit import require_current_triggers, save_project_settings, trigger_baseline
+from Main_App.settings.editor_preferences import PREPROCESSING_OPTIONS
 from Main_App.projects import Project
 from Main_App.projects import preprocessing_settings
 from Tools.Stats.analysis import dv_policy_settings
@@ -42,7 +44,9 @@ def _load_methods(panel):
                  and node.name == "SettingsDialog")
     namespace = {
         **vars(preprocessing_settings), **vars(dv_policy_settings),
-        "copy": copy, "json": json,
+        "copy": copy, "require_current_triggers": require_current_triggers,
+        "save_project_settings": save_project_settings, "trigger_baseline": trigger_baseline,
+        "PREPROCESSING_FIELDS": tuple(PREPROCESSING_OPTIONS),
         "config": SimpleNamespace(DEFAULT_STIM_CHANNEL="Status"),
         "REMOVED_ELECTRODE_DETECTION_MODE_AUTO": "auto",
         "QMessageBox": panel.messages,
@@ -81,7 +85,7 @@ def _panel(tmp_path, mapping):
 
     panel = SimpleNamespace(
         project=project, messages=Mock(), _project_cache=dict(defaults),
-        _trigger_protocol_baseline=(project.frequency_protocol.to_manifest(), copy.deepcopy(project.event_map)),
+        _trigger_protocol_baseline=trigger_baseline(project),
         _electrode_geometry_control_baseline={
             "electrode_montage": "biosemi64", "electrode_mapping_profile": mapping,
         },
