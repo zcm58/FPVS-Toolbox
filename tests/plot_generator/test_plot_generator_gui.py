@@ -58,6 +58,36 @@ def test_finish_all_reports_success_inline_without_modal(qtbot, monkeypatch, tmp
     assert window.progress_bar.isHidden()
 
 
+def test_generate_button_reports_duplicate_electrodes_in_selected_workbook(qtbot, monkeypatch, tmp_path):
+    import pandas as pd
+
+    monkeypatch.setattr(plot_gui, "load_rois_from_settings", lambda *_: {"ROI": ["Cz", "Pz"]})
+    source = tmp_path / "input"
+    condition = source / "Faces"
+    condition.mkdir(parents=True)
+    pd.DataFrame({"Electrode": ["Cz", "cz", "Pz"], "1_Hz": [1, 1, 9]}).to_excel(
+        condition / "P01_Faces_Results.xlsx", sheet_name="FullSNR", index=False,
+    )
+    output = tmp_path / "plots"
+    output.mkdir()
+    window = PlotGeneratorWindow(plot_mgr=PlotSettingsManager(tmp_path / "plot.ini"))
+    qtbot.addWidget(window)
+    window.show()
+    qtbot.waitExposed(window)
+    window.folder_edit.setText(str(source))
+    window._populate_conditions(str(source))
+    window.out_edit.setText(str(output))
+    window.condition_combo.setCurrentText("Faces")
+    window.roi_combo.setCurrentText("ROI")
+    assert window.gen_btn.isEnabled()
+    qtbot.mouseClick(window.gen_btn, Qt.LeftButton)
+    qtbot.waitUntil(lambda: "duplicate electrode" in window.log.toPlainText(), timeout=15000)
+    qtbot.waitUntil(lambda: not window.has_active_generation())
+    assert window.workflow_status.property("statusVariant") == "error"
+    assert window.gen_btn.isEnabled()
+    assert not list(output.glob("*.png"))
+
+
 def test_late_cancel_after_saved_figure_reports_warning(qtbot, tmp_path):
     window = PlotGeneratorWindow()
     qtbot.addWidget(window)

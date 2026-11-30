@@ -33,6 +33,7 @@ from Tools.Sensitivity_Analysis.calculator import (
     SensitivityResult,
     calculate_paired_ttest_sensitivity,
     calculate_rm_anova_sensitivity,
+    format_effect,
 )
 from Tools.Sensitivity_Analysis.lmm_simulation import (
     LmmSensitivityConfig,
@@ -810,7 +811,7 @@ class SensitivityAnalysisWindow(QWidget):
         worker.cancelled.connect(self._on_lmm_cancelled)
         worker.finished.connect(thread.quit)
         worker.finished.connect(worker.deleteLater)
-        worker.finished.connect(self._on_lmm_finished)
+        thread.finished.connect(self._on_lmm_finished)
         thread.finished.connect(thread.deleteLater)
         self._lmm_thread = thread
         self._lmm_worker = worker
@@ -911,6 +912,7 @@ class SensitivityAnalysisWindow(QWidget):
             "interaction": "condition × ROI difference-in-differences",
         }
         target_label = target_labels[result.target]
+        effect = format_effect(result.effect_size)
         self._show_result_metric("Standardized contrast", result.effect_size)
         self.magnitude_label.setText(
             f"Simulated effect: {target_label} in residual-SD units"
@@ -923,7 +925,7 @@ class SensitivityAnalysisWindow(QWidget):
         self.equivalent_label.show()
         self.plain_language_label.setText(
             f"The simulation estimated that a standardized {target_label} of "
-            f"approximately {result.effect_size:.2f} corresponds to the requested "
+            f"approximately {effect} corresponds to the requested "
             f"power under this model. At that value, {result.estimated_power:.1%} "
             f"of {result.simulations} simulated studies produced a significant "
             "omnibus Wald test. The final simulations were independent of the "
@@ -944,20 +946,20 @@ class SensitivityAnalysisWindow(QWidget):
             "independent confirmation replicates of a random-intercept linear "
             "mixed model estimated a "
             f"minimum standardized {target_label} of approximately "
-            f"{result.effect_size:.2f} for {self.power_spin.value():.0%} power at "
+            f"{effect} for {self.power_spin.value():.0%} power at "
             f"alpha = {self.alpha_spin.value():g}. Final simulated power was "
             f"{result.estimated_power:.1%} (95% Monte Carlo interval "
             f"{result.power_ci_low:.1%}–{result.power_ci_high:.1%}); "
             f"{result.successful_fits}/{result.simulations} final models converged. "
             f"The adaptive search used {result.search_simulations} model fits, "
-            f"finished with a {result.search_effect_low:.3f} to "
-            f"{result.search_effect_high:.3f} effect bracket, and ran on "
+            f"finished with a {format_effect(result.search_effect_low, 3)} to "
+            f"{format_effect(result.search_effect_high, 3)} effect bracket, and ran on "
             f"{result.workers_used} worker process(es)."
         )
         self.result_details.show()
 
     def _show_result_metric(self, name: str, value: float) -> None:
-        self.result_banner.setText(f"{name} = {value:.2f}")
+        self.result_banner.setText(f"{name} = {format_effect(value)}")
         apply_font_role(self.result_banner, "update_title")
         self.result_details.show()
 
@@ -968,7 +970,7 @@ class SensitivityAnalysisWindow(QWidget):
         )
         if result.equivalent_eta_squared is not None:
             self.equivalent_label.setText(
-                f"Equivalent eta-squared: {result.equivalent_eta_squared:.3f}"
+                f"Equivalent eta-squared: {format_effect(result.equivalent_eta_squared, 3)}"
             )
             self.equivalent_label.show()
         else:
@@ -983,14 +985,15 @@ class SensitivityAnalysisWindow(QWidget):
         sample_size = self.sample_size_spin.value()
         power = self.power_spin.value()
         alpha = self.alpha_spin.value()
+        effect = format_effect(result.effect_size)
         return (
             f"With {sample_size} analyzable participants, this model reaches "
             f"{power:.0%} power at approximately {result.effect_metric} = "
-            f"{result.effect_size:.2f} with alpha = {alpha:g}. If the true "
-            f"effect were {result.effect_size:.2f}, repeating the same study "
+            f"{effect} with alpha = {alpha:g}. If the true "
+            f"effect were {effect}, repeating the same study "
             "many times under these assumptions would be expected to produce "
             f"a statistically significant result about {power:.0%} of the "
-            f"time. If the true effect were smaller than {result.effect_size:.2f}, "
+            f"time. If the true effect were smaller than {effect}, "
             f"that percentage would be below {power:.0%}, but detection would "
             "still be possible. A non-significant result would not prove that "
             "no effect exists."

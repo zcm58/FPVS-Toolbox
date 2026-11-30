@@ -24,6 +24,7 @@ from Tools.Publication_Maps.rendering import (
     _draw_topomap,
     _metric_limits,
     _save_figure,
+    _scalp_figure,
     _style_colorbar,
     _wrap_text_to_width,
     colormap_for_metric,
@@ -193,7 +194,9 @@ def _reserve_repeated_session_label_space(
             if top <= REPEATED_SESSION_LAYOUT.bottom:
                 break
             if top < grid.top - 1e-9:
-                grid.update(top=top)
+                # GridSpec.update only repositions pyplot-managed figures.
+                grid.top = top
+                fig.subplots_adjust()
                 continue
 
             width_pixels = 0.0
@@ -223,7 +226,8 @@ def _reserve_repeated_session_label_space(
             left = grid.left + (needed_left - frame_left) / (1.0 - center_fraction)
             if left >= grid.right:
                 break
-            grid.update(left=left)
+            grid.left = left
+            fig.subplots_adjust()
         raise PublicationMapInputError(
             "Labels are too long to fit the session figure. Use shorter group or session labels."
         )
@@ -457,7 +461,7 @@ def _render_session_panel_set(
         cancel_check()
     include_difference = request.export_paired_session_difference
     row_count = 3 if include_difference else 2
-    fig = plt.figure(
+    fig = _scalp_figure(
         figsize=REPEATED_SESSION_LAYOUT.figsize(
             include_difference=include_difference
         ),

@@ -361,9 +361,21 @@ class PlotDataCollectionMixin(PlotSpectralQcWorkflowMixin):
                 processed_files += 1
                 continue
 
-            electrode_upper = df["Electrode"].astype(str).str.upper()
+            if len(set(ordered_freqs)) != len(ordered_freqs):
+                raise RuntimeError(
+                    f"{excel_path.name}: FullSNR contains duplicate frequency bins. "
+                    "Use a workbook with one column per frequency."
+                )
+            electrode_upper = df["Electrode"].astype(str).str.strip().str.upper()
             plot_frame = df.loc[electrode_upper.isin(read_electrodes)]
-            plot_electrode_upper = electrode_upper.loc[plot_frame.index].to_numpy()
+            plot_labels = electrode_upper.loc[plot_frame.index]
+            repeated = plot_labels[plot_labels.duplicated()]
+            if not repeated.empty:
+                raise RuntimeError(
+                    f"{excel_path.name}: FullSNR contains duplicate electrode rows for "
+                    f"{', '.join(repeated.unique())}. Use a workbook with one row per electrode."
+                )
+            plot_electrode_upper = plot_labels.to_numpy()
             snr_values = plot_frame[ordered_cols].to_numpy(dtype=float, copy=False)
             for roi in roi_names:
                 chans = roi_channels_upper.get(roi, set())

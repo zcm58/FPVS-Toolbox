@@ -29,6 +29,70 @@ def _build_page(qtbot) -> SensitivityAnalysisWindow:
     return page
 
 
+@pytest.mark.parametrize("participants", [3, 100_000])
+def test_small_and_large_repeated_designs_show_achievable_nonzero_effect(qtbot, participants):
+    page = _build_page(qtbot)
+    page.analysis_combo.setCurrentIndex(page.RM_ANOVA)
+    page.sample_size_spin.setValue(participants)
+    qtbot.mouseClick(page.calculate_button, Qt.LeftButton)
+    assert page.result_details.isVisibleTo(page)
+    text = page.result_banner.text().split(" = ")[1]
+    effect = float(text)
+    assert (effect > 1 if participants == 3 else 0 < effect < 0.005)
+    assert text in page.plain_language_label.text()
+    assert f"f = {text} " in page.reporting_label.text()
+    assert float(page.equivalent_label.text().split(": ")[1]) > 0
+
+
+def test_oversize_mixed_model_can_be_corrected_without_launching_a_worker(qtbot, monkeypatch):
+    from types import SimpleNamespace
+    from Tools.Sensitivity_Analysis import lmm_simulation
+
+    monkeypatch.setattr(lmm_simulation.psutil, "virtual_memory", lambda: SimpleNamespace(available=16 * 2**30))
+    page = _build_page(qtbot)
+    page.analysis_combo.setCurrentIndex(page.LMM_SIMULATION)
+    page.lmm_sample_size_spin.setValue(100_000)
+    page.lmm_conditions_spin.setValue(20)
+    page.lmm_rois_spin.setValue(20)
+    qtbot.mouseClick(page.calculate_button, Qt.LeftButton)
+    assert page._lmm_thread is None
+    assert "design matrices" in page.validation_banner.text()
+    page.lmm_sample_size_spin.setValue(12)
+    page.lmm_conditions_spin.setValue(2)
+    page.lmm_rois_spin.setValue(2)
+    assert page.calculate_button.isEnabled()
+    assert not page.validation_banner.isVisibleTo(page)
+
+
+def test_cancel_during_last_fit_does_not_publish_a_completed_result(qtbot, monkeypatch):
+    from threading import Event
+    from Tools.Sensitivity_Analysis import gui
+
+    started, release = Event(), Event()
+    def runner(config, *, progress, should_cancel):
+        started.set()
+        release.wait(5)
+        assert should_cancel()
+        return object()  # A cancelled result must never reach the display.
+
+    monkeypatch.setattr(gui, "LmmSensitivityWorker", lambda config: LmmSensitivityWorker(config, runner=runner))
+    page = _build_page(qtbot)
+    page.analysis_combo.setCurrentIndex(page.LMM_SIMULATION)
+    page.lmm_sample_size_spin.setValue(12)
+    page.lmm_conditions_spin.setValue(2)
+    page.lmm_rois_spin.setValue(2)
+    qtbot.mouseClick(page.calculate_button, Qt.LeftButton)
+    try:
+        qtbot.waitUntil(started.is_set)
+        qtbot.mouseClick(page.cancel_button, Qt.LeftButton)
+    finally:
+        release.set()
+        qtbot.waitUntil(lambda: page._lmm_thread is None)
+    assert "cancelled" in page.simulation_status.text()
+    assert page.calculate_button.isEnabled()
+    assert not page.result_details.isVisibleTo(page)
+
+
 def test_defaults_and_paired_result_are_visible(qtbot) -> None:
     page = _build_page(qtbot)
 

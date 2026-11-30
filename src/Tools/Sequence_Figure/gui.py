@@ -37,6 +37,7 @@ from .renderer import (
     MAX_CONDITION_LABEL_LENGTH,
     SequenceFigureResult,
     SequenceFigureSpec,
+    validate_timing_rates,
 )
 from .tool_info import SEQUENCE_FIGURE_TOOL_INFO
 from .worker import SequenceFigureWorker
@@ -299,6 +300,13 @@ class SequenceFigureWindow(QWidget):
         if not self._output_folder:
             show_error(self, "Missing Output Folder", "Select an output folder.")
             return None
+        base_rate = self.base_frequency_edit.text().strip() or "6"
+        oddball_rate = self.oddball_frequency_edit.text().strip() or "1.2"
+        try:
+            validate_timing_rates(base_rate, oddball_rate)
+        except ValueError as exc:
+            show_error(self, "Check timing rates", str(exc))
+            return None
         return SequenceFigureSpec(
             image_paths=tuple(
                 tuple(Path(path) for path in image_paths)
@@ -306,8 +314,8 @@ class SequenceFigureWindow(QWidget):
             ),
             output_dir=Path(self._output_folder),
             basename=self.basename_edit.text(),
-            base_frequency_hz=self.base_frequency_edit.text().strip() or "6",
-            oddball_frequency_hz=self.oddball_frequency_edit.text().strip() or "1.2",
+            base_frequency_hz=base_rate,
+            oddball_frequency_hz=oddball_rate,
             condition_labels=tuple(
                 edit.text().strip() or f"Condition {index + 1}"
                 for index, edit in enumerate(self.condition_label_edits[: self._condition_count])

@@ -178,12 +178,18 @@ def align_render_values(
     diagnostics: list[Diagnostic] = []
     unmapped = 0
     nonfinite = 0
+    seen: set[int] = set()
     for row in values.itertuples(index=False):
         electrode = normalize_electrode_name(getattr(row, "electrode"))
         idx = name_to_idx.get(electrode)
         if idx is None:
             unmapped += 1
             continue
+        if idx in seen:
+            raise PublicationMapInputError(
+                f"Scalp-map data repeats electrode {electrode}. Provide one value per sensor."
+            )
+        seen.add(idx)
         try:
             value = float(getattr(row, value_column))
         except (TypeError, ValueError):

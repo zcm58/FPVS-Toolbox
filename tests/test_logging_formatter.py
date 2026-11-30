@@ -49,8 +49,9 @@ def test_structured_formatter_appends_extra_fields() -> None:
 
 
 def test_gui_log_route_appends_visible_line_and_warning_reaches_backend(caplog) -> None:
+    lines = []
     host = SimpleNamespace(
-        text_log=[],
+        text_log=SimpleNamespace(appendPlainText=lines.append),
         settings=SimpleNamespace(debug_enabled=lambda: False),
     )
     logger = logging.getLogger("tests.gui_log_route")
@@ -63,8 +64,8 @@ def test_gui_log_route_appends_visible_line_and_warning_reaches_backend(caplog) 
             level=logging.WARNING,
         )
 
-    assert len(host.text_log) == 1
-    assert "[GUI]: visible warning" in host.text_log[0]
+    assert len(lines) == 1
+    assert "[GUI]: visible warning" in lines[0]
     assert "visible warning" in caplog.text
 
 

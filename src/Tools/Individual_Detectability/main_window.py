@@ -392,7 +392,7 @@ class IndividualDetectabilityWindow(QWidget):
         self.snr_ymax_spin.setRange(0.1, 50.0)
         self.snr_ymax_spin.setValue(settings.snr_ymax_fixed)
         self.snr_ymax_spin.valueChanged.connect(self._update_summary_text)
-        self.show_mid_xtick_check = QCheckBox("Show 0 Hz tick")
+        self.show_mid_xtick_check = QCheckBox("Add ticks halfway between 0 Hz and each endpoint")
         self.show_mid_xtick_check.setChecked(settings.snr_show_mid_xtick)
         self.show_mid_xtick_check.stateChanged.connect(self._update_summary_text)
 
@@ -785,7 +785,7 @@ class IndividualDetectabilityWindow(QWidget):
             f"FDR alpha: {settings.fdr_alpha}",
             f"SNR half window: {settings.half_window_hz}",
             f"SNR y-limits: {settings.snr_ymin_fixed} to {settings.snr_ymax_fixed}",
-            f"Show 0 Hz tick: {settings.snr_show_mid_xtick}",
+            f"Additional halfway ticks: {settings.snr_show_mid_xtick}",
             f"Grid columns: {settings.grid_ncols}",
             f"Letter portrait: {settings.use_letter_portrait}",
         ]

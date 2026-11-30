@@ -558,9 +558,12 @@ compact rebuild summaries, but source-estimation math still belongs only to
   payloads and source-payload manifests. Payload files include coordinates,
   scalar values, faces, coordinate-space labels, and metadata; manifest files map
   condition labels to relative payload JSON files. This is user-selected file
-  input only, not project-output discovery. Prepared payload imports may be
-  cached in memory by file mtime, file size, and display-transform signature so
-  repeated condition switching does not re-read unchanged payload files.
+  input only, not project-output discovery. Prepared JSON accepts UTF-8 with
+  or without a byte-order mark. The payload cache checks file identity, size,
+  modification time, and the display transform when switching conditions.
+  A condition that fails to load clears the displayed map. Opening a single
+  payload clears prior manifest selections and uses that payload for its
+  figure label and MRI plane reference.
 - `prepared_payload_validator.py`: producer-facing validation for prepared
   payload and manifest JSON. It owns format constants, schema descriptors, and
   cross-field checks. It does not render, calculate source estimates, or inspect

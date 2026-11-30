@@ -203,6 +203,91 @@ def test_group_comparison_toggle_preserves_single_view_controls(qtbot, monkeypat
     assert window.close()
 
 
+def test_import_select_failed_condition_recover_and_open_independent_map(qtbot, monkeypatch, tmp_path):
+    import json
+    from unittest.mock import Mock
+
+    from PySide6.QtCore import Qt
+    from PySide6.QtWidgets import QTabWidget
+    from Tools.LORETA_Visualizer import gui
+    from Tools.LORETA_Visualizer.comparison_selection import METRIC_SAVED
+    from Tools.LORETA_Visualizer.prepared_payload_importer import (
+        prepared_source_manifest_example, prepared_source_payload_example,
+    )
+    from Tools.LORETA_Visualizer.transforms import MeshDisplayTransform
+
+    class DisplayDouble(QWidget):
+        def __init__(self, parent=None, **_kwargs):
+            super().__init__(parent)
+            self.mesh_display_transform = MeshDisplayTransform.identity
+            self.current_brain_mesh = lambda: None
+            self.set_activation_payload = Mock()
+            self.set_display_mode = Mock()
+            self.set_activation_scalar_range = Mock()
+            self.set_activation_visible = Mock()
+            self.set_activation_opacity = Mock()
+            self.set_cortical_paint_cluster_mask_enabled = Mock()
+            self.set_transparent_spin_enabled = Mock()
+            self.shutdown = Mock()
+
+    monkeypatch.setattr(gui, "BrainRendererWidget", DisplayDouble)
+    monkeypatch.setattr(LoretaVisualizerWindow, "_start_fsaverage_load", lambda *_a, **_kw: None)
+    window = LoretaVisualizerWindow()
+    qtbot.addWidget(window)
+    window.show()
+    window._fsaverage_dir = tmp_path
+
+    def load_file(button_name, path):
+        def choose_action(dialog):
+            dialog.show()
+            tabs = dialog.findChild(QTabWidget, "loreta_source_options_tabs")
+            tabs.setCurrentIndex(1)
+            qtbot.mouseClick(getattr(dialog, button_name), Qt.LeftButton)
+            return dialog.result()
+        monkeypatch.setattr(gui.SourceMapOptionsDialog, "exec", choose_action)
+        monkeypatch.setattr(gui.QFileDialog, "getOpenFileName", lambda *_args: (str(path), ""))
+        qtbot.mouseClick(window.source_options_btn, Qt.LeftButton)
+
+    payload = prepared_source_payload_example()
+    payload.update(kind=SOURCE_KIND_VOLUME_POINTS, label="First map")
+    payload.pop("faces")
+    first = tmp_path / "condition_a_source.json"
+    second = tmp_path / "condition_b_source.json"
+    first.write_text(json.dumps(payload), encoding="utf-8-sig")
+    second.write_bytes(b'{"label":"\xff"}')
+    manifest = tmp_path / "manifest.json"
+    manifest.write_text(json.dumps(prepared_source_manifest_example()), encoding="utf-8-sig")
+    load_file("load_source_manifest_btn", manifest)
+    assert window._source_activation_payload.label == "First map"
+    assert window.export_figures_btn.isEnabled()
+    qtbot.keyClick(window.condition_combo, Qt.Key_Down)
+    assert window.condition_combo.currentText() == "Condition B"
+    assert window._source_activation_payload is None
+    assert window.renderer.set_activation_payload.call_args.args[0].values.size == 0
+    assert not window.export_figures_btn.isEnabled()
+    assert "UTF-8" in window.mesh_status.text()
+
+    qtbot.keyClick(window.condition_combo, Qt.Key_Up)
+    assert window._source_activation_payload.label == "First map"
+    assert window.export_figures_btn.isEnabled()
+
+    window.metric_combo.setCurrentIndex(window.metric_combo.findData(gui.METRIC_AMPLITUDE))
+    assert window._source_activation_payload is None
+    load_file("load_source_manifest_btn", manifest)
+    assert window._source_activation_payload.label == "First map"
+    assert window.metric_combo.currentData() == METRIC_SAVED
+
+    independent = tmp_path / "independent.json"
+    payload["label"] = "Independent map"
+    independent.write_text(json.dumps(payload), encoding="utf-8")
+    load_file("load_source_payload_btn", independent)
+    assert window.condition_combo.count() == 0
+    assert not window.compare_groups_check.isEnabled()
+    assert window._selected_condition_label() == "Independent map"
+    assert window._mri_slice_reference_payload(window.renderer.mesh_display_transform()).label == "Independent map"
+    assert window.close()
+
+
 def test_metric_and_canonical_comparison_controls_preserve_source_selection(qtbot, monkeypatch, tmp_path):
     from Tools.LORETA_Visualizer import gui
     from Tools.LORETA_Visualizer.prepared_payload_importer import PreparedSourceManifestEntry

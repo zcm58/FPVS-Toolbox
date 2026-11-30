@@ -126,7 +126,7 @@ def emit_gui_log(
     formatted = gui_log_line(message)
     text_log = getattr(host, "text_log", None)
     if text_log is not None:
-        text_log.append(formatted)
+        text_log.appendPlainText(formatted)
 
     try:
         debug_enabled = bool(host.settings.debug_enabled())

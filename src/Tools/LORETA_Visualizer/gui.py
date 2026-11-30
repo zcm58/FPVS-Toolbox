@@ -76,6 +76,7 @@ from Tools.LORETA_Visualizer.prepared_payload_importer import (
     PreparedSourcePayloadImportError,
     load_prepared_source_manifest_json,
     load_prepared_source_payload_json,
+    prepared_file_identity,
     prepared_source_payload_from_mapping,
 )
 from Tools.LORETA_Visualizer.renderer import (
@@ -3337,16 +3338,16 @@ class LoretaVisualizerWindow(QWidget):
         return anatomy
 
     def _mri_slice_reference_cache_key(self) -> tuple[object, ...]:
-        entries: list[tuple[str, str, int]] = []
+        entries = []
         for condition_id, _label in self._condition_options():
             entry = self._manifest_entry_for(condition_id, self._selected_summary_id)
             if entry is None:
                 continue
             try:
-                modified_ns = entry.payload_path.stat().st_mtime_ns
+                identity = prepared_file_identity(entry.payload_path.stat())
             except OSError:
-                modified_ns = 0
-            entries.append((condition_id, str(entry.payload_path), int(modified_ns)))
+                identity = None
+            entries.append((condition_id, str(entry.payload_path), identity))
         return (
             str(self._fsaverage_dir) if self._fsaverage_dir is not None else "",
             self._selected_source_method_id,
@@ -3387,6 +3388,8 @@ class LoretaVisualizerWindow(QWidget):
     def _mri_slice_reference_payload(self, display_transform) -> SourcePayload:
         if getattr(self, "_group_comparison_enabled", False) and getattr(self, "_descriptive_payloads", ()):
             return self._source_activation_payload
+        if not self._manifest_condition_groups and self._source_activation_payload is not None:
+            return self._mri_slice_payload_for_current_source()
         point_chunks: list[np.ndarray] = []
         value_chunks: list[np.ndarray] = []
         source_model = "eloreta_volume"
@@ -3504,7 +3507,8 @@ class LoretaVisualizerWindow(QWidget):
         if group is not None:
             metric = getattr(self, "_selected_metric", METRIC_Z_SCORE)
             return f"{group.label} · {METRIC_LABELS[METRIC_AMPLITUDE]}" if metric == METRIC_AMPLITUDE else group.label
-        return "source map"
+        payload = self._source_activation_payload
+        return payload.label if payload is not None else "source map"
 
     def _choose_pdf_export_path(self, title: str, default_path: str) -> Path | None:
         file_name, _selected_filter = QFileDialog.getSaveFileName(
@@ -4306,8 +4310,12 @@ class LoretaVisualizerWindow(QWidget):
         self._last_import_dir = path.parent
         self._project_source_maps_loaded = False
         self._source_build_warning = "Explicitly imported source output; current project provenance is unverified."
+        self._selected_condition_id = ""
+        self._replace_manifest_conditions(())
         if getattr(self, "_group_comparison_enabled", False):
             self._set_group_comparison_enabled(False)
+        self._mri_slice_indices_cache = None
+        self._mri_slice_indices_cache_key = None
         self._set_activation_payload(payload)
         self._set_payload_display_status(payload)
 
@@ -4322,7 +4330,7 @@ class LoretaVisualizerWindow(QWidget):
         self._project_source_maps_loaded = False
         self._source_build_warning = "Explicitly imported source output; current project provenance is unverified."
         entries = tuple(replace(entry, metadata={**entry.metadata, "_loaded_manifest_path": str(path.resolve())}) for entry in entries)
-        self._replace_manifest_conditions(entries)
+        self._replace_manifest_conditions(entries, select_available_metric=True)
         self._select_first_condition_if_needed()
         self._refresh_current_activation()
 
@@ -4356,11 +4364,16 @@ class LoretaVisualizerWindow(QWidget):
         self._project_source_maps_loaded = True
         if preferred_source_method_id:
             self._selected_source_method_id = preferred_source_method_id
-        self._replace_manifest_conditions(tuple(entries))
+        self._replace_manifest_conditions(tuple(entries), select_available_metric=True)
         self._select_first_condition_if_needed()
         self._refresh_current_activation()
 
-    def _replace_manifest_conditions(self, entries: tuple[PreparedSourceManifestEntry, ...]) -> None:
+    def _replace_manifest_conditions(
+        self,
+        entries: tuple[PreparedSourceManifestEntry, ...],
+        *,
+        select_available_metric: bool = False,
+    ) -> None:
         if hasattr(self, "_group_comparison_request_id"):
             self._invalidate_group_comparison()
         self._all_manifest_entries = entries
@@ -4368,16 +4381,18 @@ class LoretaVisualizerWindow(QWidget):
             previous_metric = self.metric_combo.blockSignals(True)
             try:
                 self.metric_combo.clear()
-                available = set(entry_metric(entry) for entry in entries)
-                metrics = [metric for metric in METRIC_LABELS if metric in available or metric == METRIC_AMPLITUDE]
+                available = {entry_metric(entry) for entry in entries}
+                offered = available | {METRIC_AMPLITUDE} if available else set()
+                metrics = [metric for metric in METRIC_LABELS if metric in offered]
                 metrics.extend(sorted(available.difference(metrics)))
                 for metric in metrics:
                     label = METRIC_LABELS.get(metric, metric)
                     if metric == METRIC_AMPLITUDE and metric not in available:
                         label += " (rebuild needed)"
                     self.metric_combo.addItem(label, metric)
-                if self._selected_metric not in metrics:
-                    self._selected_metric = next(iter(available), METRIC_Z_SCORE)
+                preferred_metrics = available if select_available_metric else offered
+                if self._selected_metric not in preferred_metrics:
+                    self._selected_metric = next((metric for metric in metrics if metric in available), METRIC_Z_SCORE)
                 self.metric_combo.setCurrentIndex(self.metric_combo.findData(self._selected_metric))
             finally:
                 self.metric_combo.blockSignals(previous_metric)
@@ -4632,6 +4647,7 @@ class LoretaVisualizerWindow(QWidget):
             return
         display_transform = renderer.mesh_display_transform()
         if display_transform is None:
+            self._clear_activation_payload()
             self._set_source_export_status(
                 "Imported source condition failed: no mesh transform is available.",
                 variant="warning",
@@ -4644,6 +4660,7 @@ class LoretaVisualizerWindow(QWidget):
                 "loreta_manifest_condition_payload_failed",
                 extra={"path": str(entry.payload_path), "condition": entry.condition_id, "error": str(exc)},
             )
+            self._clear_activation_payload()
             self._set_source_export_status(f"Imported source condition failed: {exc}", variant="warning")
             return
         payload.metadata.update(

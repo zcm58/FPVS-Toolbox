@@ -157,6 +157,41 @@ def test_worker_count_is_serial_for_small_runs_and_capped_for_large_runs() -> No
     assert _resolve_worker_count(_config(simulations=10_000), requested=99) == 8
 
 
+def test_matrix_memory_bound_prevents_unrunnable_design_and_limits_parallel_fits(monkeypatch):
+    from types import SimpleNamespace
+
+    config = _config(sample_size=100_000, conditions=20, rois=20)
+    required = 8 * 100_000 * 400 * (3 * 400 + 1)
+    memory = SimpleNamespace(available=required - 1)
+    monkeypatch.setattr(lmm_simulation.psutil, "virtual_memory", lambda: memory)
+    with pytest.raises(ValueError, match="Reduce the participants"):
+        calculate_lmm_sensitivity(config)
+    memory.available = 2 * required
+    assert _resolve_worker_count(config, requested=8) == 2
+
+
+@pytest.mark.parametrize("field", ["sample_size", "rois", "conditions", "simulations", "seed", "search_iterations"])
+def test_fractional_dimensions_and_seeds_fail_before_simulation(field):
+    with pytest.raises(ValueError, match="whole number"):
+        validate_lmm_config(_config(**{field: 5.5}))
+
+
+def test_pool_worker_stops_between_fits(monkeypatch):
+    from threading import Event
+
+    stop = Event()
+    calls = []
+    def finish_one_fit(config, effect, seed):
+        calls.append(seed)
+        stop.set()
+        return _SimulationOutcome(0.04, True, False)
+
+    monkeypatch.setattr(lmm_simulation, "_simulate_one", finish_one_fit)
+    monkeypatch.setattr(lmm_simulation, "_batch_stop", stop)
+    lmm_simulation._simulate_batch(_config(), 0.2, (1, 2, 3))
+    assert calls == [1]
+
+
 def test_simulation_can_be_cancelled(monkeypatch) -> None:
     calls = 0
 

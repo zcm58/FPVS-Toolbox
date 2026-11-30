@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from PySide6.QtWidgets import QDialogButtonBox, QTextEdit, QWidget
+from PySide6.QtWidgets import QDialogButtonBox, QPlainTextEdit, QWidget
 
 from Main_App.gui.components import AppDialog, SurfaceSize, fixed_width_font
 
@@ -19,7 +19,7 @@ class ProcessingLogDialog(AppDialog):
         self.setObjectName("processing_log_dialog")
         self.setModal(True)
 
-        self.viewer = QTextEdit(self)
+        self.viewer = QPlainTextEdit(self)
         self.viewer.setObjectName("log_surface")
         self.viewer.setProperty("logSurface", True)
         self.viewer.setAccessibleName("Processing log details")

@@ -110,7 +110,7 @@ def validate_prepared_source_payload_json(path: str | Path) -> PreparedSourcePay
     payload_path = Path(path)
     if payload_path.suffix.lower() != ".json":
         raise PreparedSourcePayloadValidationError("Prepared source payload files must use the .json extension.")
-    raw_payload = _load_json(payload_path, description="prepared source payload")
+    raw_payload = read_prepared_json(payload_path, description="prepared source payload")
     return validate_prepared_source_payload_mapping(raw_payload)
 
 
@@ -187,7 +187,7 @@ def validate_prepared_source_manifest_json(
     manifest_path = Path(path)
     if manifest_path.suffix.lower() != ".json":
         raise PreparedSourcePayloadValidationError("Prepared source manifests must use the .json extension.")
-    raw_manifest = _load_json(manifest_path, description="prepared source manifest")
+    raw_manifest = read_prepared_json(manifest_path, description="prepared source manifest")
     return validate_prepared_source_manifest_mapping(
         raw_manifest,
         manifest_path=manifest_path,
@@ -247,12 +247,15 @@ def validate_prepared_source_manifest_mapping(
     return PreparedSourceManifestSpec(label=label, conditions=tuple(conditions))
 
 
-def _load_json(path: Path, *, description: str) -> Any:
+def read_prepared_json(path: Path, *, description: str) -> Any:
+    """Read the UTF-8 interchange format used by producer preflight and import."""
     try:
-        with path.open("r", encoding="utf-8") as handle:
+        with path.open("r", encoding="utf-8-sig") as handle:
             return json.load(handle)
+    except UnicodeDecodeError as exc:
+        raise PreparedSourcePayloadValidationError(f"{description.capitalize()} must use UTF-8 encoding: {path.name}") from exc
     except json.JSONDecodeError as exc:
-        raise PreparedSourcePayloadValidationError(f"{description.title()} is not valid JSON: {exc}") from exc
+        raise PreparedSourcePayloadValidationError(f"{description.capitalize()} is not valid JSON: {exc}") from exc
     except OSError as exc:
         raise PreparedSourcePayloadValidationError(f"Unable to read {description}: {exc}") from exc
 
@@ -271,10 +274,19 @@ def _optional_string(raw_payload: dict[str, Any], key: str, default: str) -> str
     return value.strip()
 
 
+def _numeric_array(data: Any, field: str, *, dtype: Any = None) -> np.ndarray:
+    try:
+        return np.asarray(data, dtype=dtype)
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise PreparedSourcePayloadValidationError(
+            f"Prepared source payload {field!r} requires a rectangular numeric array."
+        ) from exc
+
+
 def _array_field(raw_payload: dict[str, Any], key: str, *, expected_columns: int, dtype: Any) -> np.ndarray:
     if key not in raw_payload:
         raise PreparedSourcePayloadValidationError(f"Prepared source payload requires {key!r}.")
-    values = np.asarray(raw_payload[key], dtype=dtype)
+    values = _numeric_array(raw_payload[key], key, dtype=dtype)
     if values.ndim != 2 or values.shape[1] != expected_columns or len(values) == 0:
         raise PreparedSourcePayloadValidationError(
             f"Prepared source payload {key!r} must be a non-empty N x {expected_columns} array."
@@ -288,7 +300,7 @@ def _values_field(raw_payload: dict[str, Any]) -> np.ndarray:
     if "values" not in raw_payload:
         raise PreparedSourcePayloadValidationError("Prepared source payload requires 'values'.")
     raw_values = raw_payload["values"]
-    values = np.asarray(raw_values, dtype=float).reshape(-1)
+    values = _numeric_array(raw_values, "values", dtype=float).reshape(-1)
     if len(values) == 0:
         raise PreparedSourcePayloadValidationError("Prepared source payload 'values' must not be empty.")
     try:
@@ -305,7 +317,11 @@ def _values_field(raw_payload: dict[str, Any]) -> np.ndarray:
 def _faces_field(raw_faces: Any, *, point_count: int) -> np.ndarray | None:
     if raw_faces is None:
         return None
-    faces = np.asarray(raw_faces, dtype=np.int64)
+    faces = _numeric_array(raw_faces, "faces")
+    if faces.dtype.kind not in "iu":
+        if faces.dtype.kind != "f" or not np.all(np.isfinite(faces)) or not np.all(faces == np.trunc(faces)):
+            raise PreparedSourcePayloadValidationError("Prepared source payload faces must contain integer indices.")
+    faces = faces.astype(np.int64, copy=False)
     if faces.ndim == 1:
         if len(faces) % 4 != 0:
             raise PreparedSourcePayloadValidationError("Flat faces must use VTK-style [3, i, j, k] records.")

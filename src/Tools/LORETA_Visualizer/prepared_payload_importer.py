@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from collections import OrderedDict
 from dataclasses import dataclass, replace
-import json
+import os
 from pathlib import Path
 import threading
 from typing import Any
@@ -17,6 +17,7 @@ from Tools.LORETA_Visualizer.prepared_payload_validator import (
     PREPARED_SOURCE_MANIFEST_FORMAT,
     PREPARED_SOURCE_PAYLOAD_FORMAT,
     PreparedSourcePayloadValidationError,
+    read_prepared_json,
     validate_prepared_source_manifest_mapping,
     validate_prepared_source_payload_mapping,
 )
@@ -62,23 +63,14 @@ def load_prepared_source_payload_json(
     except OSError as exc:
         raise PreparedSourcePayloadImportError(f"Unable to read prepared source payload: {exc}") from exc
 
-    cache_key = _prepared_payload_cache_key(
-        payload_path,
-        stat_mtime_ns=int(stat.st_mtime_ns),
-        stat_size=int(stat.st_size),
-        display_transform=display_transform,
+    cache_key = (
+        str(payload_path.resolve()), prepared_file_identity(stat), _display_transform_cache_key(display_transform),
     )
     cached_payload = _get_cached_prepared_payload(cache_key)
     if cached_payload is not None:
         return _copy_source_payload_for_caller(cached_payload)
 
-    try:
-        with payload_path.open("r", encoding="utf-8") as handle:
-            raw_payload = json.load(handle)
-    except json.JSONDecodeError as exc:
-        raise PreparedSourcePayloadImportError(f"Prepared source payload is not valid JSON: {exc}") from exc
-    except OSError as exc:
-        raise PreparedSourcePayloadImportError(f"Unable to read prepared source payload: {exc}") from exc
+    raw_payload = _read_prepared_json(payload_path, "payload")
     payload = prepared_source_payload_from_mapping(
         raw_payload,
         display_transform=display_transform,
@@ -93,14 +85,15 @@ def load_prepared_source_manifest_json(path: str | Path) -> tuple[PreparedSource
     manifest_path = Path(path)
     if manifest_path.suffix.lower() != ".json":
         raise PreparedSourcePayloadImportError("Prepared source manifests must use the .json extension.")
-    try:
-        with manifest_path.open("r", encoding="utf-8") as handle:
-            raw_manifest = json.load(handle)
-    except json.JSONDecodeError as exc:
-        raise PreparedSourcePayloadImportError(f"Prepared source manifest is not valid JSON: {exc}") from exc
-    except OSError as exc:
-        raise PreparedSourcePayloadImportError(f"Unable to read prepared source manifest: {exc}") from exc
+    raw_manifest = _read_prepared_json(manifest_path, "manifest")
     return prepared_source_manifest_from_mapping(raw_manifest, manifest_path=manifest_path)
+
+
+def _read_prepared_json(path: Path, kind: str) -> Any:
+    try:
+        return read_prepared_json(path, description=f"prepared source {kind}")
+    except PreparedSourcePayloadValidationError as exc:
+        raise PreparedSourcePayloadImportError(str(exc)) from exc
 
 
 def prepared_source_manifest_from_mapping(
@@ -174,19 +167,9 @@ def _required_payload_path(payload_path: Path | None) -> Path:
     return payload_path
 
 
-def _prepared_payload_cache_key(
-    payload_path: Path,
-    *,
-    stat_mtime_ns: int,
-    stat_size: int,
-    display_transform: MeshDisplayTransform,
-) -> tuple[object, ...]:
-    return (
-        str(payload_path.expanduser().resolve()),
-        int(stat_mtime_ns),
-        int(stat_size),
-        _display_transform_cache_key(display_transform),
-    )
+def prepared_file_identity(stat: os.stat_result) -> tuple[int, int, int, int]:
+    """Detect edits and replacement files that preserve size and modification time."""
+    return stat.st_dev, stat.st_ino, stat.st_mtime_ns, stat.st_size
 
 
 def _display_transform_cache_key(display_transform: MeshDisplayTransform) -> tuple[object, ...]:

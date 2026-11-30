@@ -45,7 +45,9 @@ the next available numbered name. A failed save removes the incomplete files
 from that attempt.
 
 Keep the fixed 13.333 x 7.5 inch figure and existing 600-DPI PNG/PDF/SVG export
-surface. Grayscale-safe styling affects markers, not stimulus pixels. Optional
+surface. The schematic shows one oddball per five presentations. Both Hz
+labels must be finite and positive, with the oddball rate one fifth of the
+presentation rate. Grayscale-safe styling affects markers, not stimulus pixels. Optional
 transparency applies only to PDF; PNG/SVG stay white. Wrap long condition labels
 inside the figure margin without shrinking the shared Arial type size.
 

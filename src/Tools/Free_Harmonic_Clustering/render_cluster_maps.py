@@ -231,7 +231,7 @@ def create_harmonic_figure(
     FigureCanvasAgg(figure)
     figure.text(
         0.5, 1.0 - 0.10 / height, header, ha="center", va="top",
-        linespacing=1.2, **figure_text_kwargs("condition_label"),
+        linespacing=1.2, parse_math=False, **figure_text_kwargs("condition_label"),
     )
     grid = figure.add_gridspec(
         rows, columns, left=0.025, right=0.975,

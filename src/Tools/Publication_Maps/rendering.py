@@ -8,10 +8,9 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 
 import matplotlib
-
-matplotlib.use("Agg")
-
 import matplotlib.pyplot as plt
+from matplotlib.backends.backend_agg import FigureCanvasAgg
+from matplotlib.figure import Figure
 import mne
 import numpy as np
 import pandas as pd
@@ -748,6 +747,13 @@ def _assert_unique_figure_stems(
         seen[safe_stem.casefold()] = raw_stem
 
 
+def _scalp_figure(*, figsize: tuple[float, float], dpi: int) -> Figure:
+    """Create a worker-owned figure without switching the desktop backend."""
+    figure = Figure(figsize=figsize, dpi=dpi)
+    FigureCanvasAgg(figure)
+    return figure
+
+
 def render_topomap(
     values: pd.DataFrame,
     *,
@@ -767,10 +773,8 @@ def render_topomap(
         figsize = _surface_layout(SINGLE_GROUP_LAYOUT_STYLE).single_map_figsize
     elif scalp_view == "3d_2d":
         figsize = (JOURNAL_TEXT_WIDTH_IN, 3.8)
-    fig, ax = plt.subplots(
-        figsize=figsize,
-        dpi=dpi,
-    )
+    fig = _scalp_figure(figsize=figsize, dpi=dpi)
+    ax = fig.subplots()
     try:
         _checkpoint(cancel_check)
         cmap = colormap_for_metric(metric, bounds, scalp_view=scalp_view)
@@ -1063,7 +1067,7 @@ def _render_stacked_pair(frames, titles, geometry, metric, bounds, output_path, 
     vlim = _metric_limits(np.concatenate([panel[0] for panel in panels]), metric=metric, bounds=bounds)
     norm = matplotlib.colors.Normalize(*vlim)
     cmap = colormap_for_metric(metric, bounds, scalp_view="2d")
-    fig = plt.figure(figsize=(6.1, 9.8), dpi=dpi)
+    fig = _scalp_figure(figsize=(6.1, 9.8), dpi=dpi)
     try:
         vertical_scale = _stacked_pair_header(fig, titles, panels)
         for x, (data, info, _, _) in zip((.27, .73), panels, strict=True):
@@ -1121,12 +1125,8 @@ def _render_paired_topomap(
         layout_style = _surface_layout(layout_style)
     elif scalp_view == "3d_2d":
         layout_style = replace(layout_style, paired_map_figsize=(JOURNAL_TEXT_WIDTH_IN, 5.0))
-    fig, axes = plt.subplots(
-        1,
-        2,
-        figsize=layout_style.paired_map_figsize,
-        dpi=dpi,
-    )
+    fig = _scalp_figure(figsize=layout_style.paired_map_figsize, dpi=dpi)
+    axes = fig.subplots(1, 2)
     try:
         cmap = colormap_for_metric(metric, bounds, scalp_view=scalp_view)
         shared_vlim = _paired_vlim(
@@ -1201,7 +1201,7 @@ def _render_combined_paired_topomap(
     _checkpoint(cancel_check)
     if scalp_view in ("3d", "3d_2d"):
         layout_style = _surface_layout(layout_style)
-    fig = plt.figure(
+    fig = _scalp_figure(
         figsize=_combined_paired_figsize(
             metrics,
             layout_style=layout_style,
@@ -1510,11 +1510,6 @@ def _save_figure(
     for path in paths:
         _checkpoint(cancel_check)
         transparent = path.suffix.lower() == ".pdf"
-        if transparent:
-            fig.patch.set_alpha(0)
-            for ax in fig.axes:
-                ax.set_facecolor("none")
-                ax.patch.set_alpha(0)
         fig.savefig(path, dpi=dpi, transparent=transparent)
         _checkpoint(cancel_check)
 

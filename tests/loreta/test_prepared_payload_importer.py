@@ -55,7 +55,7 @@ def test_prepared_source_payload_json_cache_reuses_unchanged_file(monkeypatch, t
     with prepared_payload_importer._PREPARED_PAYLOAD_JSON_CACHE_LOCK:
         prepared_payload_importer._PREPARED_PAYLOAD_JSON_CACHE.clear()
 
-    original_load = prepared_payload_importer.json.load
+    original_load = json.load
     load_calls = 0
 
     def counting_load(handle):
@@ -63,7 +63,7 @@ def test_prepared_source_payload_json_cache_reuses_unchanged_file(monkeypatch, t
         load_calls += 1
         return original_load(handle)
 
-    monkeypatch.setattr(prepared_payload_importer.json, "load", counting_load)
+    monkeypatch.setattr(json, "load", counting_load)
 
     first = load_prepared_source_payload_json(
         payload_path,
@@ -96,6 +96,47 @@ def test_prepared_source_payload_json_cache_reuses_unchanged_file(monkeypatch, t
     assert load_calls == 2
     assert third.label == "Updated prepared source payload"
     assert third.metadata["changed"] is True
+
+
+def test_cache_recognizes_atomic_replacement_with_preserved_timestamp(tmp_path) -> None:
+    path = tmp_path / "source.json"
+    raw = prepared_source_payload_example()
+    path.write_text(json.dumps(raw), encoding="utf-8")
+    transform = MeshDisplayTransform.identity()
+    first = load_prepared_source_payload_json(path, display_transform=transform)
+    original = path.stat()
+    raw["values"][0] = 0.9
+    replacement = tmp_path / "replacement.json"
+    replacement.write_text(json.dumps(raw), encoding="utf-8")
+    os.utime(replacement, ns=(original.st_atime_ns, original.st_mtime_ns))
+    replacement.replace(path)
+    assert (path.stat().st_mtime_ns, path.stat().st_size) == (original.st_mtime_ns, original.st_size)
+    second = load_prepared_source_payload_json(path, display_transform=transform)
+    assert first.values[0] == 0.2
+    assert second.values[0] == 0.9
+
+
+@pytest.mark.parametrize("manifest", [False, True])
+def test_invalid_utf8_uses_prepared_import_error(tmp_path, manifest) -> None:
+    path = tmp_path / "invalid.json"
+    path.write_bytes(b'{"label":"\xff"}')
+    with pytest.raises(PreparedSourcePayloadImportError, match="UTF-8"):
+        if manifest:
+            load_prepared_source_manifest_json(path)
+        else:
+            load_prepared_source_payload_json(path, display_transform=MeshDisplayTransform.identity())
+
+
+@pytest.mark.parametrize(("field", "bad_data"), [
+    ("values", [1.5, {}, 3.0]),
+    ("points", [[0, 1, 2], [1, 0]]),
+    ("faces", [[0, 1.5, 2]]),
+])
+def test_unusable_geometry_reports_a_prepared_import_error(field, bad_data):
+    raw = prepared_source_payload_example()
+    raw[field] = bad_data
+    with pytest.raises(PreparedSourcePayloadImportError, match=field):
+        prepared_source_payload_from_mapping(raw, display_transform=MeshDisplayTransform.identity())
 
 
 def test_prepared_source_payload_imports_fsaverage_like_native_coordinates() -> None:
@@ -209,11 +250,11 @@ def test_prepared_source_manifest_loads_relative_condition_payloads(tmp_path) ->
     payload_b = prepared_source_payload_example()
     payload_b["label"] = "Objects source"
     payload_b["points"] = [[-0.1, 0.25, 0.1], [0.0, 0.3, 0.15], [0.1, 0.25, 0.1]]
-    (tmp_path / "condition_a_source.json").write_text(json.dumps(payload_a), encoding="utf-8")
+    (tmp_path / "condition_a_source.json").write_text(json.dumps(payload_a), encoding="utf-8-sig")
     (tmp_path / "condition_b_source.json").write_text(json.dumps(payload_b), encoding="utf-8")
     manifest = prepared_source_manifest_example()
     manifest_path = tmp_path / "source_manifest.json"
-    manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+    manifest_path.write_text(json.dumps(manifest), encoding="utf-8-sig")
 
     entries = load_prepared_source_manifest_json(manifest_path)
 

@@ -7,6 +7,8 @@ from contextlib import nullcontext
 from dataclasses import dataclass
 import math
 from multiprocessing import get_context
+from multiprocessing.synchronize import Event as ProcessEvent
+from numbers import Integral
 import os
 from typing import Callable, Literal
 import warnings
@@ -34,6 +36,7 @@ _SEARCH_INITIAL_SIMULATIONS = 200
 _SEARCH_BATCH_SIZE = 200
 _SEARCH_MAX_SIMULATIONS = 2_000
 _MAX_CONFIRMATION_ROUNDS = 2
+_batch_stop: ProcessEvent | None = None
 
 LmmEffectTarget = Literal["condition", "roi", "interaction"]
 ProgressCallback = Callable[[int, str], None]
@@ -105,6 +108,12 @@ class _PowerEstimate:
 def validate_lmm_config(config: LmmSensitivityConfig) -> None:
     """Validate assumptions required by the supported FPVS LMM simulation."""
 
+    for field in ("sample_size", "conditions", "rois", "simulations", "search_iterations", "seed"):
+        value = getattr(config, field)
+        if isinstance(value, bool) or not isinstance(value, Integral):
+            raise ValueError(f"{field.replace('_', ' ').capitalize()} must be a whole number.")
+    if config.seed < 0:
+        raise ValueError("Seed must be nonnegative.")
     if config.sample_size < 3:
         raise ValueError("Analyzable participants must be at least 3.")
     if config.conditions < 2 or config.rois < 2:
@@ -117,6 +126,8 @@ def validate_lmm_config(config: LmmSensitivityConfig) -> None:
         raise ValueError("Desired power must be between 0 and 1.")
     if not 0 < config.alpha < 1:
         raise ValueError("Alpha must be between 0 and 1.")
+    if config.power <= config.alpha:
+        raise ValueError("Desired power must exceed alpha for a positive detectable effect.")
     if not 0 <= config.correlation < 0.95:
         raise ValueError(
             "Within-participant correlation must be at least 0 and less than 0.95."
@@ -125,6 +136,22 @@ def validate_lmm_config(config: LmmSensitivityConfig) -> None:
         raise ValueError("Simulations must be between 100 and 50,000.")
     if not 3 <= config.search_iterations <= 12:
         raise ValueError("Search iterations must be between 3 and 12.")
+    _memory_worker_limit(config)
+
+
+def _memory_worker_limit(config: LmmSensitivityConfig) -> int:
+    # MixedLM keeps exog, per-group exog copies, and a per-group cache
+    # combining exog and the response in get_fe_params().
+    cells = int(config.conditions) * int(config.rois)
+    observations = int(config.sample_size) * cells
+    matrix_bytes = np.dtype(np.float64).itemsize * observations * (3 * cells + 1)
+    available = psutil.virtual_memory().available
+    if matrix_bytes > available:
+        raise ValueError(
+            f"One model fit needs at least {matrix_bytes / 2**30:.1f} GiB for its "
+            "design matrices. Reduce the participants, conditions, or ROIs."
+        )
+    return max(1, available // matrix_bytes)
 
 
 def _fixed_cell_pattern(
@@ -256,9 +283,11 @@ def _simulate_one(
     )
 
 
-def _simulation_worker_init() -> None:
+def _simulation_worker_init(stop: ProcessEvent) -> None:
     """Configure child processes for predictable mixed-model throughput."""
 
+    global _batch_stop
+    _batch_stop = stop
     set_blas_threads_multiprocess()
 
 
@@ -275,6 +304,8 @@ def _simulate_batch(
     outcomes: list[_SimulationOutcome | None] = []
     with limit_context:
         for seed in seeds:
+            if _batch_stop is not None and _batch_stop.is_set():
+                break
             try:
                 outcomes.append(_simulate_one(config, effect_size, seed))
             except Exception:  # noqa: BLE001 - replicate failure boundary
@@ -288,8 +319,9 @@ def _resolve_worker_count(
 ) -> int:
     """Choose a conservative process count for repeated MixedLM fits."""
 
+    limit = min(_MAX_PARALLEL_WORKERS, _memory_worker_limit(config))
     if requested is not None:
-        return max(1, min(int(requested), _MAX_PARALLEL_WORKERS))
+        return max(1, min(int(requested), limit))
     if config.simulations < _PARALLEL_MINIMUM_SIMULATIONS:
         return 1
     try:
@@ -300,7 +332,7 @@ def _resolve_worker_count(
         )
     except Exception:  # pragma: no cover - defensive host inspection fallback
         recommended = max(1, (os.cpu_count() or 2) - 1)
-    return max(1, min(recommended, _MAX_PARALLEL_WORKERS))
+    return max(1, min(recommended, limit))
 
 
 def _spawn_seed_values(sequence: np.random.SeedSequence, count: int) -> list[int]:
@@ -380,13 +412,11 @@ def calculate_lmm_sensitivity(
     }
     last_progress = -1
     search_attempts_total = 0
-    cancelled_run = False
+    batch_stop = None
     executor: ProcessPoolExecutor | None = None
 
     def check_cancelled() -> None:
-        nonlocal cancelled_run
         if should_cancel is not None and should_cancel():
-            cancelled_run = True
             raise LmmSimulationCancelled("Linear mixed-model simulation cancelled.")
 
     def emit_attempt_progress(stage: str, increment: int, phase: str) -> None:
@@ -540,10 +570,13 @@ def calculate_lmm_sensitivity(
     if progress is not None:
         progress(0, f"Preparing {worker_count} simulation worker(s)")
     if worker_count > 1:
+        context = get_context("spawn")
+        batch_stop = context.Event()
         executor = ProcessPoolExecutor(
             max_workers=worker_count,
-            mp_context=get_context("spawn"),
+            mp_context=context,
             initializer=_simulation_worker_init,
+            initargs=(batch_stop,),
         )
 
     try:
@@ -605,7 +638,8 @@ def calculate_lmm_sensitivity(
             )
     finally:
         if executor is not None:
-            executor.shutdown(wait=not cancelled_run, cancel_futures=True)
+            batch_stop.set()
+            executor.shutdown(wait=True, cancel_futures=True)
 
     ci_low, ci_high = _wilson_interval(
         final_estimate.detected,

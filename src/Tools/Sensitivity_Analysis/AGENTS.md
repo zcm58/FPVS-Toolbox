@@ -12,6 +12,10 @@
 - Keep study assumptions and results side by side in the full-width workspace.
   The calculation-specific controls and mixed-model tabs fit inside the page
   without workspace scrolling.
+- Verify analytical effect estimates against the forward power model and keep
+  positive effects distinguishable from zero in the display and copied text.
+  Validate the mixed-model design matrix memory requirement before starting
+  simulations. Cancellation lets active fits finish before a new run starts.
 
 The [hardware, pipeline, and Studio roadmap](../../../docs/agent/architecture/hardware-pipeline-studio-roadmap.md)
 does not change this input-only boundary. Hardware support or successful Studio

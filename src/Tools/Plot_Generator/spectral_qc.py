@@ -232,7 +232,7 @@ def read_full_fft_sheet_read_only(
                 electrode = values[0] if values else None
                 if (
                     included_electrodes_upper is not None
-                    and str(electrode).upper() not in included_electrodes_upper
+                    and str(electrode).strip().upper() not in included_electrodes_upper
                 ):
                     row.clear()
                     continue
@@ -263,6 +263,8 @@ def electrode_snr_data(
         electrode = str(row.get("Electrode") or "").strip().upper()
         if not electrode:
             continue
+        if electrode in data:
+            raise ValueError(f"FullSNR contains duplicate electrode rows for {electrode}.")
         data[electrode] = [
             float(value) if pd.notna(value) else math.nan
             for value in row[list(snr_cols)].tolist()
@@ -284,6 +286,8 @@ def interpolate_fullfft_electrode_data(
         return {}
 
     source_freqs = np.asarray(list(fft_freqs), dtype=float)
+    if len(set(fft_freqs)) != len(fft_freqs):
+        raise ValueError("FullFFT contains duplicate frequency bins.")
     target = np.asarray(list(target_freqs), dtype=float)
     data: dict[str, list[float]] = {}
     for _, row in df.iterrows():
@@ -292,6 +296,8 @@ def interpolate_fullfft_electrode_data(
             continue
         if electrodes_upper is not None and electrode not in electrodes_upper:
             continue
+        if electrode in data:
+            raise ValueError(f"FullFFT contains duplicate electrode rows for {electrode}.")
         values = row[list(fft_cols)].to_numpy(dtype=float, copy=True)
         data[electrode] = np.interp(target, source_freqs, values).tolist()
     return data

@@ -785,13 +785,14 @@ def test_processing_log_opens_in_focused_modal(
 ) -> None:
     win = _build_window(tmp_path, qtbot, monkeypatch)
     win.stacked.setCurrentIndex(1)
-    win.text_log.append("Visible processing detail")
+    detail = "Condition <b>sad</b> &amp; <i>neutral</i>"
+    win.log(detail)
 
     _menu_action(win, "toolsMenu", "actionProcessingLog").trigger()
     qtbot.waitUntil(win.processing_log_dialog.isVisible)
 
     assert win.processing_log_dialog.isModal()
-    assert "Visible processing detail" in win.text_log.toPlainText()
+    assert detail in win.text_log.toPlainText()
     clear_button = win.processing_log_dialog.findChild(
         QPushButton,
         "processing_log_clear",

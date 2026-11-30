@@ -100,6 +100,21 @@ def test_image_picker_targets_condition_and_cancel_preserves_selection(
     assert page._image_paths[1][4] == str(image_path)
 
 
+def test_export_button_rejects_rate_that_disagrees_with_oddball_spacing(page, tmp_path, qtbot, monkeypatch):
+    errors = []
+    monkeypatch.setattr(gui, "show_error", lambda _page, _title, message: errors.append(message))
+    page.condition_count_spin.setValue(1)
+    page._image_paths[0] = [str(tmp_path / "slot.png")] * 5
+    page._set_output_folder(tmp_path)
+    page.oddball_frequency_edit.setText("2")
+    qtbot.mouseClick(page.export_btn, Qt.LeftButton)
+    assert "1.2 Hz" in errors[0]
+    assert not page.has_active_generation()
+    assert page.export_btn.isEnabled()
+    page.base_frequency_edit.setText("10")
+    assert page._build_spec().oddball_frequency_hz == "2"
+
+
 def test_project_default_and_cancelled_output_picker_preserve_folder(
     tmp_path, qtbot, monkeypatch,
 ) -> None:

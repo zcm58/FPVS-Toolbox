@@ -29,6 +29,136 @@ from Tools.Stats.analysis.canonical_harmonics import (
 )
 
 
+def test_pool_interruption_retries_only_uncollected_participants(tmp_path, monkeypatch) -> None:
+    import concurrent.futures
+
+    import numpy as np
+    from matplotlib.figure import Figure
+
+    from Tools.Individual_Detectability import core
+
+    class InterruptedPool:
+        def __init__(self, max_workers):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+        def submit(self, fn, path, pid, *args):
+            future = concurrent.futures.Future()
+            if pid == "P1":
+                future.set_result(core._ParticipantResult(pid, True, z_topo=np.ones(64)))
+            else:
+                future.set_exception(RuntimeError("worker interrupted"))
+            return future
+
+    retried = []
+
+    def process_one(path, pid, *args):
+        retried.append(pid)
+        return core._ParticipantResult(pid, True, z_topo=np.ones(64))
+
+    from openpyxl import Workbook
+
+    files = [tmp_path / f"{pid}_Faces_Results.xlsx" for pid in ("P1", "P2")]
+    for path in files:
+        Workbook().save(path)
+    monkeypatch.setattr(concurrent.futures, "ProcessPoolExecutor", InterruptedPool)
+    monkeypatch.setattr(concurrent.futures, "as_completed", iter)
+    monkeypatch.setattr(core, "_process_one_participant", process_one)
+    monkeypatch.setattr(core, "_get_montage_info", lambda: (None, []))
+    monkeypatch.setattr(core, "_plot_topomap_compat", lambda *args, **kwargs: None)
+    monkeypatch.setattr(Figure, "savefig", lambda *args, **kwargs: None)
+    counts = core.generate_condition_figure(
+        ConditionInfo("Faces", tmp_path, files), tmp_path / "out", "Faces", set(),
+        DetectabilitySettings(grid_ncols=2), False, lambda _message: None,
+    )
+    assert counts == (2, 2)
+    assert retried == ["P2"]
+
+
+def test_damaged_projectless_workbook_is_reported_alongside_a_valid_figure(tmp_path, monkeypatch) -> None:
+    import numpy as np
+    from openpyxl import Workbook
+
+    from Tools.Individual_Detectability import core
+
+    broken = tmp_path / "P7_Condition_Results.xlsx"
+    broken.write_bytes(b"incomplete workbook")
+    healthy = tmp_path / "P8_Condition_Results.xlsx"
+    Workbook().save(healthy)
+    settings = DetectabilitySettings(grid_ncols=1)
+    cache = core._cache_path_for(healthy, settings, tmp_path / core._CACHE_DIRNAME)
+    core._save_cache_npz(
+        cache, pid="P8", n_sig=0, z_topo=np.full(64, settings.z_threshold), snr_x=None, snr_y=None,
+    )
+    monkeypatch.setattr(core, "FIG_DPI", 75)
+    messages = []
+    count = core.generate_condition_figure(
+        ConditionInfo("Condition", tmp_path, [broken, healthy]), tmp_path / "out", "grid", set(),
+        settings, True, messages.append,
+    )
+    assert count == (1, 2)
+    assert any(broken.name in message for message in messages)
+    assert (tmp_path / "out" / "grid.pdf").read_bytes().startswith(b"%PDF")
+    assert (tmp_path / "out" / "grid.png").read_bytes().startswith(b"\x89PNG")
+
+
+def test_empty_detectability_export_preserves_other_tools_plot_backend(tmp_path) -> None:
+    import matplotlib as mpl
+    import matplotlib.pyplot as plt
+
+    original_backend = mpl.get_backend()
+    try:
+        mpl.use("svg")
+        figure = plt.figure()
+        request = RunRequest(
+            input_root=tmp_path, output_root=tmp_path / "out", project_root=None,
+            conditions=[], output_stems={}, excluded_participants=set(), settings=DetectabilitySettings(),
+        )
+        def discard(_message):
+            pass
+
+        assert export_run.run_detectability_export(request, log=discard, status=discard, progress=discard) is None
+        assert mpl.get_backend().lower() == "svg"
+        assert plt.fignum_exists(figure.number)
+    finally:
+        plt.close(figure)
+        mpl.use(original_backend)
+
+
+def test_short_snr_half_window_labels_show_actual_frequencies(tmp_path, monkeypatch) -> None:
+    import numpy as np
+    from matplotlib.figure import Figure
+    from openpyxl import Workbook
+
+    from Tools.Individual_Detectability import core
+
+    path = tmp_path / "P9_Reward_Results.xlsx"
+    Workbook().save(path)
+    settings = DetectabilitySettings(grid_ncols=1, half_window_hz=0.025)
+    ticks = np.array([-0.025, 0.0, 0.025])
+    cache = core._cache_path_for(path, settings, tmp_path / core._CACHE_DIRNAME)
+    core._save_cache_npz(
+        cache, pid="P9", n_sig=1, z_topo=np.linspace(1.64, 2, 64),
+        snr_x=ticks, snr_y=np.array([0.9, 1.6, 1.1]),
+    )
+    rendered = []
+
+    def read_tick_labels(figure, *args, **kwargs):
+        rendered.extend(label.get_text() for label in figure.axes[1].get_xticklabels())
+
+    monkeypatch.setattr(Figure, "savefig", read_tick_labels)
+    assert core.generate_condition_figure(
+        ConditionInfo("Reward", tmp_path, [path]), tmp_path / "out", "grid", set(),
+        settings, False, lambda _message: None,
+    ) == (1, 1)
+    assert [float(value) for value in rendered] == list(ticks)
+
+
 def test_parse_participant_id_scp_variants() -> None:
     assert parse_participant_id("SCP7_condition_Results.xlsx") == "P7"
     assert parse_participant_id("SCP07_condition_Results.xlsx") == "P7"

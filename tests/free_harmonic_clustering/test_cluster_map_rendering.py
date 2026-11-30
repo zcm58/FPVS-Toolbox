@@ -59,6 +59,17 @@ def _markers(ax, sign: str):
     return next(item for item in ax.collections if item.get_gid() == f"fhc-cluster-{sign}")
 
 
+def test_condition_and_group_labels_are_literal_in_exported_maps(tmp_path) -> None:
+    data = replace(synthetic_map_data(1), run_label="Reward $$", arm_a_label="$20 vs $5")
+    paths = rendering.export_cluster_map_figures(data, tmp_path)
+    assert {path.suffix for path in paths if path.stat().st_size} == {".pdf", ".png"}
+    figure = rendering.create_harmonic_figure(data)
+    header = figure.texts[0]
+    assert "Reward $$" in header.get_text()
+    assert "$20 vs $5" in header.get_text()
+    assert not header.get_parse_math()
+
+
 def test_positions_are_nose_up_participant_left_and_follow_sensor_order() -> None:
     positions = rendering.sensor_positions(("Oz", "Fp1", "Cz", "Fp2"))
     assert positions[0, 1] < 0 < positions[1, 1]

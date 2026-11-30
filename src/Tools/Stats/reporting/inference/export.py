@@ -30,7 +30,7 @@ def sanitize_sheet_name(requested: object, used: set[str]) -> str:
 
     name = INVALID_SHEET_CHARS.sub(" ", str(requested))
     name = re.sub(r"\s+", " ", name).strip().strip("'") or "Sheet"
-    base = name[:31]
+    base = name[:31].rstrip("'")
     candidate = base
     index = 2
     while candidate.casefold() in used:
@@ -155,9 +155,7 @@ def _write_frames_atomic(
                         str(column_name),
                         header,
                     )
-                    rendered = (
-                        safe.iloc[:, column_index].fillna("").astype(str)
-                    )
+                    rendered = safe.iloc[:, column_index].dropna().astype(str)
                     max_width = (
                         int(rendered.map(len).max()) if len(rendered) else 0
                     )

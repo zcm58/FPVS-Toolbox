@@ -393,6 +393,16 @@ def test_spectral_qc_with_zero_evaluated_cells_is_unavailable_not_complete(
     assert any("Spectral QC unavailable" in message for message in messages)
 
 
+@pytest.mark.parametrize("electrodes, frequencies, reason", [
+    (["Cz", " cz "], [1., 2.], "duplicate electrode"),
+    (["Cz", "Pz"], [1., 1.], "duplicate frequency"),
+])
+def test_optional_fullfft_qc_rejects_ambiguous_source_coordinates(electrodes, frequencies, reason):
+    frame = pd.DataFrame({"Electrode": electrodes, "a": [1., 2.], "b": [3., 4.]})
+    with pytest.raises(ValueError, match=reason):
+        interpolate_fullfft_electrode_data(frame, frequencies, ["a", "b"], [1.])
+
+
 def test_fullfft_electrode_data_uses_interpolated_plot_grid():
     df = pd.DataFrame(
         {

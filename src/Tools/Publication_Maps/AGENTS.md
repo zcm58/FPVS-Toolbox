@@ -100,7 +100,8 @@ Rules:
   interpolation in every 2D top view. **3D back + 2D top** draws the two
   methods independently from the same electrodes, with one palette and scale.
   Label each method and give the combined figure a distinct output filename.
-  Keep electrode alignment, missing-data
+  Require one input value per normalized montage electrode in each rendered
+  panel. Keep electrode alignment, missing-data
   coverage and observer orientation covered by tests. Keep 3D exports distinct
   from 2D files for every supported figure layout. **View in 3D** opens a
   native trackball viewer from the same qualified request without writing

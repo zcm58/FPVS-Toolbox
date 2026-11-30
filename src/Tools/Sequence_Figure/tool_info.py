@@ -26,7 +26,7 @@ convert the stimulus images themselves to grayscale.
 
 <h3>Review Before Use</h3>
 <p>
-The rate fields are figure labels and are not checked against project triggers.
+The oddball rate must be one fifth of the presentation rate to match the illustrated sequence.
 Compare the exported schematic with the actual experiment before using it in a
 manuscript or study material.
 </p>

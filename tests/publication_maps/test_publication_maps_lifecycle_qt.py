@@ -247,6 +247,45 @@ def test_stacked_export_follows_selected_pair(qtbot, monkeypatch, tmp_path):
 
 
 @pytest.mark.qt
+def test_generate_stacked_pair_publishes_real_png_and_pdf(qtbot, monkeypatch, tmp_path):
+    from PIL import Image
+    from tests.publication_maps.test_bca_publication_maps import (
+        _configure_synthetic_release,
+        _write_project_workbooks,
+    )
+
+    _configure_synthetic_release(monkeypatch)
+    _, excel = _write_project_workbooks(tmp_path, subjects=("S1",), conditions=("Faces", "Objects"))
+    index = publication_maps_gui.load_project_dataset_index(excel)
+    _, page = _build_page(qtbot, monkeypatch, tmp_path, dataset_index=index)
+    errors = []
+    monkeypatch.setattr(publication_maps_gui, "show_error", lambda _p, _t, msg: errors.append(msg))
+    monkeypatch.setattr(publication_maps_gui, "confirm", lambda *_: False)
+    page.select_all_btn.click()
+    page.metric_snr_check.setChecked(False)
+    page.metric_z_check.setChecked(False)
+    page.paired_figures_check.setChecked(True)
+    page.paired_condition_a_combo.setCurrentText("Objects")
+    page.paired_condition_b_combo.setCurrentText("Faces")
+    page.scalp_view_combo.setCurrentIndex(page.scalp_view_combo.findData("stacked_pair"))
+    assert page.run_btn.isEnabled()
+    with qtbot.waitSignal(page.generation_idle, timeout=90000):
+        qtbot.mouseClick(page.run_btn, Qt.LeftButton)
+    assert not errors, page.log_box.toPlainText()
+    folder = Path(page.output_root_edit.text())
+    files = list(folder.rglob("*stacked_pair.png"))
+    assert len(files) == 1, page.log_box.toPlainText()
+    png, = files
+    pdf = png.with_suffix(".pdf")
+    assert png.name.startswith("Objects_and_Faces")
+    assert pdf.read_bytes().startswith(b"%PDF")
+    with Image.open(png) as image:
+        assert image.height > image.width
+        image.thumbnail((128, 256))
+        assert len(image.convert("RGB").getcolors(128 * 256)) > 32
+
+
+@pytest.mark.qt
 def test_color_swatches_follow_export_view_and_keep_custom_endpoint(qtbot, monkeypatch, tmp_path):
     from PySide6.QtGui import QColor
     from Tools.Publication_Maps.colormaps import scalp_color_endpoints

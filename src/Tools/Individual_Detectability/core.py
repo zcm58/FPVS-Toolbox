@@ -141,6 +141,13 @@ class DetectabilitySettings:
     # Keep original Word-friendly page layout
     use_letter_portrait: bool = True
 
+    def __post_init__(self) -> None:
+        if not (
+            math.isfinite(self.snr_ymin_fixed) and math.isfinite(self.snr_ymax_fixed)
+            and self.snr_ymin_fixed < self.snr_ymax_fixed
+        ):
+            raise ValueError("Set the SNR y-min below the y-max using finite values.")
+
 
 @dataclass(frozen=True)
 class FullFftHarmonicPlan:
@@ -650,10 +657,9 @@ def _make_thresholded_cmap(base_name: str = "YlOrRd", white_frac: float = 0.08):
     Colormap with a white floor at the minimum, so vmin==Z_THRESHOLD renders white.
     """
     import matplotlib as mpl
-    import matplotlib.pyplot as plt
     import numpy as np
 
-    base = plt.get_cmap(base_name)
+    base = mpl.colormaps[base_name]
     n = 256
     n_white = max(1, int(round(n * float(white_frac))))
     cols = base(np.linspace(0, 1, n))
@@ -1254,11 +1260,9 @@ def generate_condition_figure(
       - Excel reads are minimized via usecols on both sheets
     """
     import numpy as np
-    import matplotlib
-
-    matplotlib.use("Agg", force=True)
-    import matplotlib.pyplot as plt
     import matplotlib as mpl
+    from matplotlib.backends.backend_agg import FigureCanvasAgg
+    from matplotlib.figure import Figure
 
     apply_matplotlib_figure_style()
 
@@ -1311,27 +1315,36 @@ def generate_condition_figure(
                 excel_path,
                 managed_coverage_by_workbook,
             )
-        cache_path = _cache_path_for(
-            excel_path,
-            settings,
-            cache_dir,
-            managed_coverage,
-        )
-        if managed_coverage is None and cache_path.exists():
+        if managed_coverage is None:
             try:
-                cached = _load_cache_npz(cache_path)
-                if cached.ok and cached.z_topo is not None:
-                    records.append((cached.pid, cached.n_sig, cached.z_topo, cached.snr_x, cached.snr_y))
-                    continue
-            except Exception:
+                cache_path = _cache_path_for(excel_path, settings, cache_dir)
+            except (OSError, ValueError) as error:
+                log(f"Skipping {excel_path.name}: {error}")
+                continue
+            if cache_path.exists():
                 try:
-                    cache_path.unlink()
+                    cached = _load_cache_npz(cache_path)
+                    if cached.ok and cached.z_topo is not None:
+                        records.append((cached.pid, cached.n_sig, cached.z_topo, cached.snr_x, cached.snr_y))
+                        continue
                 except Exception:
-                    pass
+                    try:
+                        cache_path.unlink()
+                    except OSError:
+                        pass
 
         tasks.append((excel_path, pid, managed_coverage))
 
     if tasks:
+        def collect(res: _ParticipantResult) -> None:
+            if res.fatal_integrity_error:
+                raise ManagedDetectabilityInputError(res.err)
+            if not res.ok or res.z_topo is None:
+                log(f"Error processing participant file: {res.pid} | {res.err or 'Missing z_topo'}")
+                return
+            records.append((res.pid, res.n_sig, res.z_topo, res.snr_x, res.snr_y))
+
+        completed: set[int] = set()
         try:
             from concurrent.futures import ProcessPoolExecutor, as_completed
 
@@ -1339,7 +1352,7 @@ def generate_condition_figure(
             max_workers = min(max_workers, 3)  # hard cap requested
 
             with ProcessPoolExecutor(max_workers=max_workers) as ex:
-                futs = [
+                futs = {
                     ex.submit(
                         _process_one_participant,
                         str(path),
@@ -1347,25 +1360,19 @@ def generate_condition_figure(
                         settings,
                         str(cache_dir),
                         managed_coverage,
-                    )
-                    for path, pid, managed_coverage in tasks
-                ]
+                    ): index
+                    for index, (path, pid, managed_coverage) in enumerate(tasks)
+                }
                 for fut in as_completed(futs):
-                    res = fut.result()
-                    if not res.ok:
-                        if res.fatal_integrity_error:
-                            raise ManagedDetectabilityInputError(res.err)
-                        log(f"Error processing participant file: {res.pid} | {res.err}")
-                        continue
-                    if res.z_topo is None:
-                        log(f"Error processing participant file: {res.pid} | Missing z_topo")
-                        continue
-                    records.append((res.pid, res.n_sig, res.z_topo, res.snr_x, res.snr_y))
+                    collect(fut.result())
+                    completed.add(futs[fut])
         except ManagedDetectabilityInputError:
             raise
         except Exception as e:
             log(f"Parallel processing unavailable; falling back to sequential. Reason: {e}")
-            for path, pid, managed_coverage in tasks:
+            for index, (path, pid, managed_coverage) in enumerate(tasks):
+                if index in completed:
+                    continue
                 res = _process_one_participant(
                     str(path),
                     pid,
@@ -1373,15 +1380,7 @@ def generate_condition_figure(
                     str(cache_dir),
                     managed_coverage,
                 )
-                if not res.ok:
-                    if res.fatal_integrity_error:
-                        raise ManagedDetectabilityInputError(res.err)
-                    log(f"Error processing participant file: {res.pid} | {res.err}")
-                    continue
-                if res.z_topo is None:
-                    log(f"Error processing participant file: {res.pid} | Missing z_topo")
-                    continue
-                records.append((res.pid, res.n_sig, res.z_topo, res.snr_x, res.snr_y))
+                collect(res)
 
     if not records:
         log(f"No participants to plot for {condition.name}.")
@@ -1394,7 +1393,8 @@ def generate_condition_figure(
     nrows = int(math.ceil(n / ncols))
 
     fig_w, fig_h = _figure_size(ncols, nrows, settings.use_letter_portrait)
-    fig = plt.figure(figsize=(fig_w, fig_h))
+    fig = Figure(figsize=(fig_w, fig_h))
+    FigureCanvasAgg(fig)
 
     if settings.use_letter_portrait:
         left = float(PAGE_MARGIN_IN) / fig_w
@@ -1446,7 +1446,7 @@ def generate_condition_figure(
         pid, n_sig, z_topo, snr_x, snr_y = records[i]
 
         _plot_topomap_compat(z_topo, info, ax_topo, cmap, vmin=vmin, vmax=vmax)
-        ax_topo.set_title(f"{pid}", pad=1, **figure_text_kwargs("annotation"))
+        ax_topo.set_title(pid, pad=1, parse_math=False, **figure_text_kwargs("annotation"))
         ax_topo.text(
             0.5,
             -0.10,
@@ -1479,10 +1479,9 @@ def generate_condition_figure(
                 ]
             )
         else:
-            ax_snr.set_xticks([-float(settings.half_window_hz), 0.0, float(settings.half_window_hz)])
-            ax_snr.set_xticklabels(
-                [f"{-float(settings.half_window_hz):.1f}", "0", f"{float(settings.half_window_hz):.1f}"]
-            )
+            half_window = float(settings.half_window_hz)
+            endpoint = str(half_window)
+            ax_snr.set_xticks([-half_window, 0.0, half_window], labels=[f"-{endpoint}", "0", endpoint])
 
         ax_snr.tick_params(labelsize=FIGURE_TEXT_SIZE_PT)
         for tick_label in [*ax_snr.get_xticklabels(), *ax_snr.get_yticklabels()]:
@@ -1516,7 +1515,7 @@ def generate_condition_figure(
         cbar_bottom = 0.06
 
     cax = fig.add_axes([cbar_left, cbar_bottom, cbar_w, cbar_h])
-    sm = plt.cm.ScalarMappable(cmap=cmap, norm=mpl.colors.Normalize(vmin=vmin, vmax=vmax))
+    sm = mpl.cm.ScalarMappable(cmap=cmap, norm=mpl.colors.Normalize(vmin=vmin, vmax=vmax))
     sm.set_array([])
     cb = fig.colorbar(sm, cax=cax, orientation="horizontal")
     cb.set_ticks([])
@@ -1548,5 +1547,5 @@ def generate_condition_figure(
         png_path = output_dir / f"{sanitize_filename_stem(output_stem)}.png"
         fig.savefig(png_path, format="png", dpi=FIG_DPI)
 
-    plt.close(fig)
+    fig.clear()
     return n, total

@@ -53,7 +53,10 @@ class LmmSensitivityWorker(QObject):
         except Exception as exc:
             self.failed.emit(str(exc))
         else:
-            self.completed.emit(result)
+            if self._cancel_event.is_set():
+                self.cancelled.emit()
+            else:
+                self.completed.emit(result)
         finally:
             self.finished.emit()
 

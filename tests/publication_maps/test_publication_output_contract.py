@@ -141,6 +141,31 @@ def test_figure_electrodes_are_dots_without_channel_names(montage: str) -> None:
         assert [text.get_text() for text in child.texts] == [view]
 
 
+def test_direct_map_frame_rejects_two_values_at_one_sensor():
+    frame = pd.DataFrame({
+        "electrode": ["O1", "O2", "Fz", "F3", " o1 "],
+        "render_value": [1.0, 2.0, 3.0, 4.0, -9.0],
+    })
+    from Tools.Publication_Maps.models import PublicationMapInputError
+    with pytest.raises(PublicationMapInputError, match="O1"):
+        align_render_values(frame)
+
+
+def test_pdf_then_png_keeps_png_and_reusable_figure_opaque(tmp_path):
+    from PIL import Image
+    from Tools.Publication_Maps.rendering import _scalp_figure, _save_figure
+
+    figure = _scalp_figure(figsize=(2, 2), dpi=36)
+    ax = figure.subplots()
+    ax.set_facecolor("yellow")
+    pdf, png = tmp_path / "map.pdf", tmp_path / "map.png"
+    _save_figure(figure, (pdf, png), dpi=36)
+    with Image.open(png) as image:
+        assert image.getpixel((0, 0))[3] == 255
+    assert ax.get_facecolor() == (1.0, 1.0, 0.0, 1.0)
+    assert pdf.read_bytes().startswith(b"%PDF")
+
+
 def test_alignment_omits_missing_sensors_without_zero_fill() -> None:
     values = pd.DataFrame(
         {

@@ -91,6 +91,10 @@ def test_metric_reducers_match_pandas_bit_for_bit(series: pd.Series) -> None:
 
 @pytest.fixture(autouse=True)
 def _stable_processing_harmonic_settings(monkeypatch: pytest.MonkeyPatch) -> None:
+    _configure_synthetic_release(monkeypatch)
+
+
+def _configure_synthetic_release(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(
         harmonic_selection_qc,
         "load_rois_from_settings",

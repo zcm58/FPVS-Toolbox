@@ -3,6 +3,8 @@ from __future__ import annotations
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 import re
+import subprocess
+import sys
 from threading import Barrier
 from typing import IO, Any
 
@@ -44,6 +46,44 @@ def _image_paths(tmp_path: Path, size: tuple[int, int] = (1200, 1200)) -> tuple[
         _make_image(tmp_path / f"slot_{index}.png", size, color)
         for index, color in enumerate(colors, start=1)
     )
+
+
+@pytest.mark.parametrize("base, oddball", [("6", "2"), ("-6", "-1.2"), ("nan", "nan"), ("6", "high")])
+def test_rate_labels_must_describe_the_drawn_sequence(tmp_path, base, oddball):
+    with pytest.raises(ValueError, match="rate"):
+        render_sequence_figure(SequenceFigureSpec(
+            image_paths=_image_paths(tmp_path, (16, 16)), output_dir=tmp_path,
+            base_frequency_hz=base, oddball_frequency_hz=oddball, png_dpi=20,
+        ))
+    assert not list(tmp_path.glob("fpvs_sequence_figure.*"))
+
+
+@pytest.mark.parametrize("settings", [
+    {"figure_size_in": (2,)}, {"figure_size_in": (3, float("inf"))}, {"png_dpi": float("nan")},
+])
+def test_invalid_direct_render_dimensions_are_rejected_before_image_loading(tmp_path, settings):
+    with pytest.raises(ValueError, match="Figure size|PNG DPI"):
+        render_sequence_figure(SequenceFigureSpec(
+            image_paths=(tmp_path / "missing.png",) * 5, output_dir=tmp_path, **settings,
+        ))
+
+
+def test_figure_tool_imports_preserve_host_matplotlib_backend():
+    # Use a fresh interpreter so prior test collection cannot mask an import side effect.
+    script = """
+import sys
+sys.path.insert(0, sys.argv[1])
+import matplotlib
+matplotlib.use("svg")
+from matplotlib import pyplot
+original = pyplot.figure()
+from Tools.Sequence_Figure import renderer
+from Tools.Publication_Maps import rendering
+assert matplotlib.get_backend().lower() == "svg"
+assert pyplot.gcf() is original
+"""
+    src = Path(__file__).resolve().parents[2] / "src"
+    subprocess.run([sys.executable, "-c", script, str(src)], check=True)
 
 
 def test_render_sequence_figure_exports_png_pdf_and_svg(tmp_path: Path) -> None:
@@ -322,6 +362,22 @@ def test_rate_label_font_uses_publication_figure_annotation_role() -> None:
     assert kwargs["fontsize"] > FIGURE_TEXT_SIZE_PT
     assert kwargs["fontweight"] == role_kwargs["fontweight"]
     assert kwargs["fontfamily"] == FIGURE_FONT_FAMILY
+
+
+@pytest.mark.parametrize("rates", [("6.000000", "1.200000"), ("5.123456789", "1.0246913578")])
+def test_decimal_rate_labels_fit_inside_exported_figure(tmp_path, rates):
+    spec = SequenceFigureSpec(
+        image_paths=_image_paths(tmp_path, (16, 16)), output_dir=tmp_path,
+        base_frequency_hz=rates[0], oddball_frequency_hz=rates[1],
+    )
+    images, _ = _load_slot_images(spec)
+    figure = _build_figure(spec, images)
+    renderer = figure.canvas.get_renderer()
+    labels = [artist for artist in figure.axes[0].texts if artist.get_text().endswith(" Hz")]
+    assert len(labels) == 2
+    for label, rate in zip(labels, rates, strict=True):
+        assert float(label.get_text().split()[2]) == float(rate)
+        assert label.get_window_extent(renderer).x1 <= figure.bbox.x1
 
 
 def test_render_sequence_figure_uses_publication_schematic_sizing() -> None:

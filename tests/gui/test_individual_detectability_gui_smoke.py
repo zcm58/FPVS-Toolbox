@@ -277,6 +277,58 @@ def test_custom_harmonics_rejects_invalid_entries_without_using_a_partial_list(q
     assert window.run_btn.isEnabled()
 
 
+def test_snr_limits_block_inverted_or_flat_figure_and_recover(qtbot, tmp_path):
+    excel = tmp_path / "1 - Excel Data Files" / "A"
+    excel.mkdir(parents=True)
+    (excel / "P1_A_Results.xlsx").touch()
+    window = IndividualDetectabilityWindow(project_root=str(tmp_path))
+    qtbot.addWidget(window)
+    window.output_root_edit.setText(str(tmp_path / "out"))
+    for lower_limit in (2.0, 3.0):
+        window.snr_ymin_spin.setValue(lower_limit)
+        assert not window.run_btn.isEnabled()
+        assert "SNR" in window.status_label.text()
+    window.snr_ymax_spin.setValue(4.0)
+    assert window.run_btn.isEnabled()
+
+
+def test_generate_then_view_log_identifies_a_damaged_projectless_workbook(qtbot, tmp_path, monkeypatch):
+    excel = tmp_path / "inputs" / "Reward"
+    excel.mkdir(parents=True)
+    broken = excel / "P7_Reward_Results.xlsx"
+    broken.write_bytes(b"incomplete workbook")
+    monkeypatch.delenv("FPVS_PROJECT_ROOT", raising=False)
+    choices = iter([str(excel.parent), str(tmp_path / "out")])
+    monkeypatch.setattr(
+        "Tools.Individual_Detectability.main_window.QFileDialog.getExistingDirectory",
+        lambda *_args: next(choices),
+    )
+    errors = []
+    monkeypatch.setattr(
+        "Tools.Individual_Detectability.main_window.show_error",
+        lambda _window, title, message: errors.append((title, message)),
+    )
+    window = IndividualDetectabilityWindow()
+    qtbot.addWidget(window)
+    window.show()
+    qtbot.waitExposed(window)
+    window.input_root_btn.click()
+    window.output_root_btn.click()
+    window.tabs.setCurrentWidget(window.advanced_tab)
+    window.use_custom_harmonics_check.click()
+    window.harmonics_edit.setText("1.2")
+    window.tabs.setCurrentWidget(window.basic_tab)
+    assert window.run_btn.isEnabled()
+    window.run_btn.click()
+    qtbot.waitUntil(lambda: window._thread is None, timeout=10000)
+    assert not errors
+    assert window.status_label.property("statusVariant") == "warning"
+    window.view_generation_log_btn.click()
+    assert window.log_dialog.isVisible()
+    assert broken.name in window.log_box.toPlainText()
+    assert "processed 0 of 1" in window.log_box.toPlainText()
+
+
 def test_switch_project_keeps_running_export_until_finished(qtbot, tmp_path, monkeypatch):
     from PySide6.QtWidgets import QStackedWidget
 

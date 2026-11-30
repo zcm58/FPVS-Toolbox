@@ -19,6 +19,26 @@ def _import_module():
     return module
 
 
+@pytest.mark.parametrize("duplicate", ["electrode", "frequency"])
+def test_duplicate_fullsnr_coordinates_block_roi_plot(tmp_path, duplicate):
+    cond_dir = tmp_path / "Cond"
+    cond_dir.mkdir()
+    frame = pd.DataFrame({
+        "Electrode": ["Cz", "Pz", " cz " if duplicate == "electrode" else "Fz"],
+        "1_Hz": [1, 3, 1],
+        "1.0_Hz" if duplicate == "frequency" else "2_Hz": [2, 4, 2],
+    })
+    frame.to_excel(cond_dir / "sub1.xlsx", sheet_name="FullSNR", index=False)
+    worker = _import_module()._Worker(
+        folder=str(tmp_path), condition="Cond", roi_map={"All": ["Cz", "Pz"]},
+        selected_roi="All", title="t", xlabel="x", ylabel="y", x_min=0.0,
+        x_max=3.0, y_min=0, y_max=5, out_dir=str(tmp_path), spectral_qc_enabled=False,
+    )
+    with pytest.raises(RuntimeError, match=rf"sub1.xlsx.*duplicate {duplicate}"):
+        worker._run()
+    assert not list(tmp_path.glob("*.png"))
+
+
 def test_full_snr_roi_averaging(tmp_path, monkeypatch):
     module = _import_module()
 

@@ -285,7 +285,7 @@ def read_full_snr_sheet(
                 electrode = _row_electrode_value(row, shared_strings, electrode_index)
                 if (
                     included_electrodes_upper is not None
-                    and str(electrode).upper() not in included_electrodes_upper
+                    and str(electrode).strip().upper() not in included_electrodes_upper
                 ):
                     row.clear()
                     continue
@@ -351,7 +351,7 @@ def _read_companion_selection(
     selected = frame.loc[:, ["Electrode", *columns]]
     if included_electrodes_upper is not None:
         selected = selected.loc[
-            selected["Electrode"].map(lambda value: str(value).upper()).isin(
+            selected["Electrode"].map(lambda value: str(value).strip().upper()).isin(
                 included_electrodes_upper
             )
         ]

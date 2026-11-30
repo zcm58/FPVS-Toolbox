@@ -150,6 +150,9 @@ v2.1 project contract:
   absent from the active workbook cohort.
 - Treat every non-finite FullSNR value (`NaN`, `+inf`, or `-inf`) as missing for
   electrode, participant, and group means.
+- Require one FullSNR column per selected frequency and one row per selected
+  electrode after trimming whitespace and normalizing case. Report ambiguous
+  optional QC evidence without discarding a valid ROI curve.
 - Read already-calculated FullSNR from the declared NumPy companion when
   present. Never recreate it from FullFFT. Both spectral sheets in a plot run
   must use the captured input snapshot, and source checks must validate the

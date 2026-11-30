@@ -53,6 +53,13 @@ choices start fresh. Enter a typo or duplicate in a custom harmonic list and
 confirm Generate Figures becomes available only after the list is corrected
 or canonical harmonics are selected. Switch projects during generation and
 confirm Toolbox keeps the previous export alive through completion.
+Use a projectless condition with one damaged workbook and one usable workbook.
+Generate figures and check that the log identifies the skipped file and the
+figure contains the usable participant once. During a worker interruption,
+retry only inputs whose results have yet to be collected.
+Enter equal or reversed SNR limits and check that correcting the limits
+re-enables generation. A 0.025 Hz half window should label both endpoints
+at the selected precision; the halfway-tick option adds two intermediate ticks.
 At the shared workspace size, check that the Advanced harmonic controls, SNR
 and layout forms, and parameters summary fit with the custom-harmonics warning
 visible. Open and close View Generation Log while a run is active, then reopen

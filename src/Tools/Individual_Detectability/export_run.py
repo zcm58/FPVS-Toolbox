@@ -49,9 +49,6 @@ def run_detectability_export(
     progress: Callable[[int], None],
 ) -> Path | None:
     """Return the output directory if this run produced a figure, otherwise None."""
-    import matplotlib
-
-    matplotlib.use("Agg", force=True)
     req, managed_coverage = _require_current_project_inputs(req)
     total_conditions = len(req.conditions)
     if not total_conditions or (

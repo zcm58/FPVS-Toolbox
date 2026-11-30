@@ -5,17 +5,14 @@ from __future__ import annotations
 from contextlib import ExitStack
 from dataclasses import dataclass, field
 from itertools import count
+import math
 import os
 import re
 import textwrap
 from pathlib import Path
 from typing import Iterable, TypeAlias
 
-import matplotlib
-
-matplotlib.use("Agg")
-
-from matplotlib import pyplot as plt
+from matplotlib.backends.backend_agg import FigureCanvasAgg
 from matplotlib.figure import Figure
 from matplotlib.font_manager import FontProperties
 from matplotlib.patches import Rectangle
@@ -99,10 +96,7 @@ def render_sequence_figure(spec: SequenceFigureSpec) -> SequenceFigureResult:
     _validate_spec(spec)
     images, warnings = _load_slot_images(spec)
     fig = _build_figure(spec, images)
-    try:
-        paths = _save_new_outputs(fig, spec)
-    finally:
-        plt.close(fig)
+    paths = _save_new_outputs(fig, spec)
 
     return SequenceFigureResult(
         png_path=paths[0],
@@ -147,6 +141,22 @@ def _save_new_outputs(fig: Figure, spec: SequenceFigureSpec) -> tuple[Path, ...]
         return paths
 
 
+def validate_timing_rates(base_text: str, oddball_text: str) -> None:
+    """Check the labels against the fixed four-base, one-oddball schematic."""
+    try:
+        base, oddball = float(base_text), float(oddball_text)
+    except (ValueError, TypeError):
+        raise ValueError("Enter both rates as positive numbers in Hz.") from None
+    if not all(math.isfinite(rate) and rate > 0 for rate in (base, oddball)):
+        raise ValueError("Enter both rates as finite positive numbers in Hz.")
+    if not math.isclose(oddball, base / DEFAULT_IMAGE_COUNT, rel_tol=1e-10):
+        raise ValueError(
+            f"This figure shows every fifth stimulus as an oddball. "
+            f"For a {base:g} Hz presentation rate, enter an oddball rate of "
+            f"{base / DEFAULT_IMAGE_COUNT:.12g} Hz."
+        )
+
+
 def _validate_spec(spec: SequenceFigureSpec) -> None:
     condition_paths = _condition_image_paths(spec)
     if not condition_paths:
@@ -167,10 +177,13 @@ def _validate_spec(spec: SequenceFigureSpec) -> None:
             raise ValueError(
                 f"Condition {condition_index} requires exactly {DEFAULT_IMAGE_COUNT} stimulus images."
             )
-    if spec.png_dpi <= 0:
+    validate_timing_rates(spec.base_frequency_hz, spec.oddball_frequency_hz)
+    if not math.isfinite(spec.png_dpi) or spec.png_dpi <= 0:
         raise ValueError("PNG DPI must be greater than zero.")
-    if spec.figure_size_in[0] <= 0 or spec.figure_size_in[1] <= 0:
-        raise ValueError("Figure size must be greater than zero.")
+    if len(spec.figure_size_in) != 2 or not all(
+        math.isfinite(size) and size > 0 for size in spec.figure_size_in
+    ):
+        raise ValueError("Figure size must have a finite positive width and height.")
     if not spec.output_dir.exists() or not spec.output_dir.is_dir():
         raise ValueError("Select an existing output folder.")
     for image_paths in condition_paths:
@@ -238,7 +251,8 @@ def _center_crop_square(image: Image.Image) -> Image.Image:
 
 def _build_figure(spec: SequenceFigureSpec, images: Iterable[Iterable[Image.Image]]) -> Figure:
     condition_images = [list(row) for row in images]
-    fig = plt.figure(figsize=spec.figure_size_in, facecolor="white", constrained_layout=False)
+    fig = Figure(figsize=spec.figure_size_in, facecolor="white", constrained_layout=False)
+    FigureCanvasAgg(fig)
     ax = fig.add_axes((0, 0, 1, 1))
     ax.set_xlim(0, _CANVAS_WIDTH)
     ax.set_ylim(0, _CANVAS_HEIGHT)
@@ -352,8 +366,6 @@ def _draw_stimulus_timing(ax, spec: SequenceFigureSpec) -> None:
     line_color = _GRAYSCALE_BASE_COLOR if spec.grayscale_safe else _BASE_COLOR
     oddball_color = _GRAYSCALE_ODDBALL_COLOR if spec.grayscale_safe else _ODDBALL_COLOR
     oddball_line_style = "--" if spec.grayscale_safe else "-"
-    label_kwargs = _rate_label_kwargs(line_color)
-    oddball_label_kwargs = _rate_label_kwargs(oddball_color)
     pulse_y = 3.18
     pulse_top = 3.94
     pulse_half_width = 0.36
@@ -375,14 +387,7 @@ def _draw_stimulus_timing(ax, spec: SequenceFigureSpec) -> None:
         linestyle="-",
     )
 
-    ax.text(
-        _RATE_LABEL_X,
-        _midpoint(pulse_y, pulse_top),
-        f"F = {spec.base_frequency_hz} Hz",
-        ha="left",
-        va="center",
-        **label_kwargs,
-    )
+    _draw_rate_label(ax, "F", spec.base_frequency_hz, _midpoint(pulse_y, pulse_top), line_color)
 
     oddball_y = 1.42
     oddball_top = 2.18
@@ -400,15 +405,24 @@ def _draw_stimulus_timing(ax, spec: SequenceFigureSpec) -> None:
         color=oddball_color,
         linestyle=oddball_line_style,
     )
-    ax.text(
-        _RATE_LABEL_X,
-        _midpoint(oddball_y, oddball_top),
-        f"f = {spec.oddball_frequency_hz} Hz",
-        ha="left",
-        va="center",
-        **oddball_label_kwargs,
-    )
+    _draw_rate_label(ax, "f", spec.oddball_frequency_hz, _midpoint(oddball_y, oddball_top), oddball_color)
     _draw_oddball_arrows(ax, oddball_edges, oddball_y, color=oddball_color)
+
+
+def _draw_rate_label(ax, symbol: str, rate: str, y: float, color: str) -> None:
+    label = ax.text(
+        _RATE_LABEL_X, y, f"{symbol} = {rate} Hz",
+        ha="left", va="center", **_rate_label_kwargs(color),
+    )
+    renderer = ax.figure.canvas.get_renderer()
+    bounds = label.get_window_extent(renderer)
+    available = ax.bbox.x1 - bounds.x0 - 2 * ax.figure.dpi / 72
+    if bounds.width > available:
+        compact_rate = str(float(rate)).removesuffix(".0")
+        label.set_text(f"{symbol} = {compact_rate} Hz")
+        width = label.get_window_extent(renderer).width
+        if width > available:
+            label.set_fontsize(max(1, label.get_fontsize() * 0.98 * available / width))
 
 
 def _draw_square_wave(

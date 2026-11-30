@@ -19,6 +19,51 @@ from Tools.Stats.reporting.inference_report import (
 from Tools.Stats.reporting.inference.language import finding_line
 
 
+def test_numeric_workbook_preserves_missing_typed_results(tmp_path) -> None:
+    from openpyxl import load_workbook
+
+    frame = pd.DataFrame({
+        "rank": pd.array([2, None], dtype="Int64"),
+        "included": pd.array([True, None], dtype="boolean"),
+        "condition": pd.Categorical(["A", None]),
+    })
+    original = frame.copy()
+    path = write_native_numeric_workbook(None, {"Results": frame}, tmp_path / "ranks.xlsx")
+    workbook = load_workbook(path, read_only=True)
+    try:
+        rows = list(workbook["Results"].values)
+        assert rows[0] == ("rank", "included", "condition")
+        assert rows[1] == (2, True, "A")
+        assert not any(any(value is not None for value in row) for row in rows[2:])
+    finally:
+        workbook.close()
+    pd.testing.assert_frame_equal(frame, original)
+
+
+def test_sparse_leave_one_out_and_truncated_sheet_name_survive_export(tmp_path) -> None:
+    from Tools.Stats.analysis.stability import run_one_sample_leave_one_out_stability
+
+    observations = pd.DataFrame({
+        "participant": ["P1", "P2", "P3", "P1"],
+        "condition": ["Faces", "Faces", "Faces", "Objects"],
+        "roi": ["Occipital"] * 4,
+        "value": [0.3, 1.2, 0.6, 0.7],
+    })
+    result = run_one_sample_leave_one_out_stability(
+        observations, dv_col="value", subject_col="participant",
+        condition_col="condition", roi_col="roi", analysis_scope="available_case",
+    )
+    long_title = "A" * 30 + "'s details"
+    path = write_native_numeric_workbook(
+        None, {"Sensitivity": result, long_title: observations}, tmp_path / "sparse.xlsx",
+    )
+    with pd.ExcelFile(path) as workbook:
+        ranks = workbook.parse("LOO Omission Details")
+        assert any(title.casefold() == "a" * 30 for title in workbook.sheet_names)
+    missing = ranks[ranks["shift_rank"].isna()]
+    assert list(zip(missing["condition"], missing["omitted_participant"], strict=True)) == [("Objects", "P1")]
+
+
 def _prepared_design(*, excluded: str = "incomplete") -> dict[str, pd.DataFrame]:
     return {
         "Analysis Design": pd.DataFrame(
