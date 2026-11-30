@@ -240,6 +240,15 @@ def _is_named_method_call(
     )
 
 
+class _ObservedPipeline(PostProcessingPipeline):
+    def __init__(self, project):
+        self.phases = []
+        super().__init__(
+            project, selection_metadata={"selection_fingerprint": "accepted"},
+            phase_progress_callback=lambda *event: self.phases.append(event),
+        )
+
+
 def _pipeline_without_qt(tmp_path, *, failed_step="", review_error="", repeated_session=False):
     """Use the same operation as the desktop with inexpensive stand-in exporters."""
     (tmp_path / "project.json").write_text(
@@ -259,11 +268,7 @@ def _pipeline_without_qt(tmp_path, *, failed_step="", review_error="", repeated_
         "visit_1": {"label": "Visit 1", "visit_index": 1},
         "visit_2": {"label": "Visit 2", "visit_index": 2},
     } if repeated_session else {}
-    worker = PostProcessingPipeline(
-        SimpleNamespace(project_root=tmp_path, sessions=sessions),
-        selection_metadata={"selection_fingerprint": "accepted"},
-        phase_progress_callback=Mock(),
-    )
+    worker = _ObservedPipeline(SimpleNamespace(project_root=tmp_path, sessions=sessions))
     worker._selection_changed = True
     worker._capture_previous_selection_fingerprint = Mock()
     worker._run_frequency_domain_qc_review = review
@@ -290,7 +295,7 @@ def test_workbook_release_does_not_import_source_map_producers(tmp_path, monkeyp
     assert [step["name"] for step in result["steps"]][-2:] == [
         "stats_ready_summed_bca", "analysis_ready_full_audit",
     ]
-    assert worker._on_phase.call_args.args[:3] == ("post_processing_complete", 3, 3)
+    assert worker.phases[-1][:3] == ("post_processing_complete", 3, 3)
 
 
 def test_prerequisite_failure_persists_reason_and_never_reports_completion(tmp_path):
@@ -299,7 +304,7 @@ def test_prerequisite_failure_persists_reason_and_never_reports_completion(tmp_p
 
     payload = worker.run()
 
-    phases = [call.args for call in worker._on_phase.call_args_list]
+    phases = worker.phases
     assert payload["ok"] is False
     assert payload["failure_reason"] == reason
     assert [(phase, completed) for phase, completed, _, _ in phases] == [
@@ -350,7 +355,7 @@ def test_required_output_failure_preserves_progress_and_upstream_independence(tm
 
     payload = worker.run()
 
-    phases = [call.args for call in worker._on_phase.call_args_list]
+    phases = worker.phases
     assert payload["ok"] is False
     assert payload["failure_reason"] == f"{failed_step} failed"
     assert phases[-1][0] == "post_processing_failed"
@@ -407,7 +412,7 @@ def test_optional_export_failure_leaves_frequency_outputs_current(tmp_path):
 
     payload = worker.run()
 
-    phase, completed, total, _message = worker._on_phase.call_args.args
+    phase, completed, total, _message = worker.phases[-1]
     assert payload["ok"] is False
     assert payload["failure_reason"] == ""
     assert (phase, completed, total) == ("post_processing_complete", 3, 3)
@@ -432,7 +437,7 @@ def test_full_audit_failure_is_required_only_for_repeated_stats(
 
     assert result["ok"] is False
     assert bool(result["failure_reason"]) is repeated_session
-    phase, completed, total, message = worker._on_phase.call_args.args
+    phase, completed, total, message = worker.phases[-1]
     if repeated_session:
         assert "Repeated-session Stats requires the full-audit" in result["failure_reason"]
         assert "analysis_ready_full_audit failed" in result["failure_reason"]
