@@ -1,0 +1,122 @@
+[
+  {
+    "source": "source_letswave5/LW_downsample.m",
+    "url": "https://raw.githubusercontent.com/NOCIONS/letswave5/d56679cf23c9eaca6e33044f8b7d9afb75ffb3c8/LW/LW_downsample.m",
+    "sha256": "8db044f6f4e50ceca78e22aa23e35815e8f565be9636871f585b7fed0d3c955a"
+  },
+  {
+    "source": "source_letswave5/LW_FFT.m",
+    "url": "https://raw.githubusercontent.com/NOCIONS/letswave5/d56679cf23c9eaca6e33044f8b7d9afb75ffb3c8/LW/LW_FFT.m",
+    "sha256": "516a500579c713ee75e06762846b2018148793665c1770165a0e26ccac98160b"
+  },
+  {
+    "source": "source_letswave5/LW_buildFFTbandpass.m",
+    "url": "https://raw.githubusercontent.com/NOCIONS/letswave5/d56679cf23c9eaca6e33044f8b7d9afb75ffb3c8/LW/LW_buildFFTbandpass.m",
+    "sha256": "5882bd80d9ca99dbf5170e0a66a78efad6b147e08e43d2ad06bf76ab97fb81ec"
+  },
+  {
+    "source": "source_letswave5/LW_multiplyvector.m",
+    "url": "https://raw.githubusercontent.com/NOCIONS/letswave5/d56679cf23c9eaca6e33044f8b7d9afb75ffb3c8/LW/LW_multiplyvector.m",
+    "sha256": "9bd8e1f2c861edeea24e7f4bc4a42d6e1269af7c6993225315830ec2a2c467a4"
+  },
+  {
+    "source": "source_letswave5/LW_iFFT.m",
+    "url": "https://raw.githubusercontent.com/NOCIONS/letswave5/d56679cf23c9eaca6e33044f8b7d9afb75ffb3c8/LW/LW_iFFT.m",
+    "sha256": "6e15814b2979d68b816a1b3be1a34a4148ae2c19ce8632e9f5ad6b582f2b07bf"
+  },
+  {
+    "source": "source_letswave5/LW_FFTnotch.m",
+    "url": "https://raw.githubusercontent.com/NOCIONS/letswave5/d56679cf23c9eaca6e33044f8b7d9afb75ffb3c8/LW/LW_FFTnotch.m",
+    "sha256": "8a6509e2caf1e773b8670fa974e2d24592925ea2b6d70039cee7de6b9e0b81ac"
+  },
+  {
+    "source": "source_letswave5/LW_butter.m",
+    "url": "https://raw.githubusercontent.com/NOCIONS/letswave5/d56679cf23c9eaca6e33044f8b7d9afb75ffb3c8/LW/LW_butter.m",
+    "sha256": "725fb98f79d4324163ed261096e918a1b14825b574b5f9ab1ade6e9721875bff"
+  },
+  {
+    "source": "source_letswave5/LW_load.m",
+    "url": "https://raw.githubusercontent.com/NOCIONS/letswave5/d56679cf23c9eaca6e33044f8b7d9afb75ffb3c8/LW/LW_load.m",
+    "sha256": "482d649a11f2cd613f8348739df1befbe320b7cf4234b037d551d45a45aa002c"
+  },
+  {
+    "source": "source_letswave5/LW_save.m",
+    "url": "https://raw.githubusercontent.com/NOCIONS/letswave5/d56679cf23c9eaca6e33044f8b7d9afb75ffb3c8/LW/LW_save.m",
+    "sha256": "5a729d6f5dce04d57e0efd2d61590003a22e4f18a0d5a2fa59fd0c722a30b834"
+  },
+  {
+    "source": "source_letswave5/GLW_FFTfilter.m",
+    "url": "https://raw.githubusercontent.com/NOCIONS/letswave5/d56679cf23c9eaca6e33044f8b7d9afb75ffb3c8/GLW/GLW_FFTfilter.m",
+    "sha256": "d17192d5ac27a0445cdfccd4f2b1f758996436b746d45d9b2b033dca0ce9a6b6"
+  },
+  {
+    "source": "source_letswave5/GLW_FFTfilter.fig",
+    "url": "https://raw.githubusercontent.com/NOCIONS/letswave5/d56679cf23c9eaca6e33044f8b7d9afb75ffb3c8/GLW/GLW_FFTfilter.fig",
+    "sha256": "68336b757b8ac307336d61ad93489710ceab871b6a8319364c6d95dee2e80967"
+  },
+  {
+    "source": "source_letswave5/GLW_FFTmultinotch.m",
+    "url": "https://raw.githubusercontent.com/NOCIONS/letswave5/d56679cf23c9eaca6e33044f8b7d9afb75ffb3c8/GLW/GLW_FFTmultinotch.m",
+    "sha256": "120bf889ce36213906208aae327be1f3737bd11af9899d1b201a9121aca27e56"
+  },
+  {
+    "source": "source_letswave5/GLW_FFTmultinotch.fig",
+    "url": "https://raw.githubusercontent.com/NOCIONS/letswave5/d56679cf23c9eaca6e33044f8b7d9afb75ffb3c8/GLW/GLW_FFTmultinotch.fig",
+    "sha256": "450d8c25eae69202ab1f181f0a3e59e275625735b22576289b9d619b41880cc4"
+  },
+  {
+    "source": "source_letswave6/RLW_segmentation.m",
+    "url": "https://raw.githubusercontent.com/NOCIONS/letswave6/f8121bdfe512312647ce46a93f1849272f2d671f/RLW/RLW_segmentation.m",
+    "sha256": "ce404d11e774f9a3855cc366f437d8d5cc7f40b6b82209b7c327bef0aa1a219c"
+  },
+  {
+    "source": "source_letswave6/RLW_arrange_channels.m",
+    "url": "https://raw.githubusercontent.com/NOCIONS/letswave6/f8121bdfe512312647ce46a93f1849272f2d671f/RLW/RLW_arrange_channels.m",
+    "sha256": "9aea7bb43ac3faaec040c1a1296e732add5f9aeef653e7a7a1fd6313168a60e8"
+  },
+  {
+    "source": "source_letswave6/RLW_ICA_apply_filter.m",
+    "url": "https://raw.githubusercontent.com/NOCIONS/letswave6/f8121bdfe512312647ce46a93f1849272f2d671f/RLW/RLW_ICA_apply_filter.m",
+    "sha256": "b469ecc57bd891f1fc71e9eaaa64a2f693ff72aba1f0fd52dcd572d804165436"
+  },
+  {
+    "source": "source_letswave6/RLW_interpolate_channel.m",
+    "url": "https://raw.githubusercontent.com/NOCIONS/letswave6/f8121bdfe512312647ce46a93f1849272f2d671f/RLW/RLW_interpolate_channel.m",
+    "sha256": "3c8a2e3ab19c863b92772a2f49c9a4fa6ec399461e61689cbfef42e5abc5383e"
+  },
+  {
+    "source": "source_letswave6/RLW_rereference.m",
+    "url": "https://raw.githubusercontent.com/NOCIONS/letswave6/f8121bdfe512312647ce46a93f1849272f2d671f/RLW/RLW_rereference.m",
+    "sha256": "a2707edce109385177ea32774f071cd25888c2e520e324079569279f7fa01b02"
+  },
+  {
+    "source": "source_letswave6/RLW_segmentation2.m",
+    "url": "https://raw.githubusercontent.com/NOCIONS/letswave6/f8121bdfe512312647ce46a93f1849272f2d671f/RLW/RLW_segmentation2.m",
+    "sha256": "fb99f66e39ff039a697223a02ab5f9bf23e4229d131f1c5e0a724e5f9cdb943b"
+  },
+  {
+    "source": "source_letswave6/RLW_average_epochs.m",
+    "url": "https://raw.githubusercontent.com/NOCIONS/letswave6/f8121bdfe512312647ce46a93f1849272f2d671f/RLW/RLW_average_epochs.m",
+    "sha256": "8ce88176fc89310fd0e3c600d9b0547b8913a41e8b7c97e0fd2743af0376c741"
+  },
+  {
+    "source": "source_letswave6/RLW_FFT.m",
+    "url": "https://raw.githubusercontent.com/NOCIONS/letswave6/f8121bdfe512312647ce46a93f1849272f2d671f/RLW/RLW_FFT.m",
+    "sha256": "8b642f2542e365fe25638c90b0e1c33f6ff213963037dbb6232157815a6a7aa8"
+  },
+  {
+    "source": "source_letswave6/RLW_import_LW5.m",
+    "url": "https://raw.githubusercontent.com/NOCIONS/letswave6/f8121bdfe512312647ce46a93f1849272f2d671f/RLW/RLW_import_LW5.m",
+    "sha256": "acc98993d04fe82f43845bf110780b130901c8eebf211aa55eddfe774fddb623"
+  },
+  {
+    "source": "source_letswave6/CLW_save.m",
+    "url": "https://raw.githubusercontent.com/NOCIONS/letswave6/f8121bdfe512312647ce46a93f1849272f2d671f/core_functions/CLW_save.m",
+    "sha256": "a5b302112f63ce3bff3b46bbfa6d8eea78881478e19531fc69a0d7210fd79aae"
+  },
+  {
+    "source": "source_letswave6/CLW_load.m",
+    "url": "https://raw.githubusercontent.com/NOCIONS/letswave6/f8121bdfe512312647ce46a93f1849272f2d671f/core_functions/CLW_load.m",
+    "sha256": "b8bfa789c1fae04e3451a62b1bb0c9c10c48db446237403073949ce522128845"
+  }
+]
