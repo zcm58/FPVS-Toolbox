@@ -245,10 +245,12 @@ class _SortedCell:
             np.argsort(values[finite_indices], kind="stable")
         ]
         participants = frame[subject_col].iloc[ordered_indices]
-        # Project participant IDs are strings and the input grain is unique.
-        # Index their positions once; pandas retains comparison semantics for other ID types.
+        # Index unique string labels. Aliased input columns can repeat labels
+        # in the prepared cell, in which case every matching row must be omitted.
         ids = participants.tolist()
         positions = {name: i for i, name in enumerate(ids)} if all(type(name) is str for name in ids) else None
+        if positions is not None and len(positions) != len(ids):
+            positions = None
         return cls(values[ordered_indices], participants, positions)
 
     def without(self, participant: object) -> tuple[np.ndarray, bool]:
@@ -812,7 +814,7 @@ def _leave_one_out(
                 "roi": roi,
                 **group_fields,
                 "omitted_participant": omitted,
-                "omitted_group": participant_groups.get(omitted, pd.NA),
+                "omitted_group": participant_groups[omitted] if groups is not None else pd.NA,
                 "omitted_participant_had_finite_value": any(present for _, present in remaining),
                 "estimand": estimand,
                 **null_fields,

@@ -218,7 +218,7 @@ def _build_fullfft_inputs(
             require_nonempty_groups=dataset_index.is_multi_group,
         ):
             participants: list[L2MNEHaukParticipantSourceInput] = []
-            group_topographies: list[_WorkbookFullFftTopographies] = []
+            group_topographies = None if participant_first else _GroupTopographies(selected_harmonics)
             group_id = None if group is None else group.group_id
             group_label = None if group is None else group.label
             included_subjects: list[str] = []
@@ -256,7 +256,7 @@ def _build_fullfft_inputs(
                         "target/noise-bin plan."
                     )
                 included_subjects.append(subject_id)
-                if participant_first:
+                if group_topographies is None:
                     participant = _participant_hauk_condition(
                         condition_id=source_condition_id, condition_label=source_condition_label,
                         canonical_condition=condition, participant_id=subject_id, root=root,
@@ -303,13 +303,13 @@ def _build_fullfft_inputs(
                 "group_label": group_label,
                 "group_split_applied": dataset_index.is_multi_group,
             }
-            if participant_first:
+            if group_topographies is None:
                 source_condition = L2MNEHaukParticipantGroupCondition(
                     condition_id=source_condition_id, label=source_condition_label, participants=tuple(participants),
                     sensor_value_unit="raw FFT amplitude uV", metadata=metadata,
                 )
             else:
-                means = _group_mean_topographies(group_topographies, condition_plan, source_condition_label)
+                means = group_topographies.means(condition_plan, source_condition_label)
                 source_condition = L2MNEHaukZScoreCondition(
                     condition_id=source_condition_id, label=source_condition_label,
                     harmonic_bins=_harmonic_bins(means, selected_harmonics),
@@ -345,27 +345,38 @@ def _build_fullfft_inputs(
     )
 
 
-def _group_mean_topographies(
-    workbooks: list[_WorkbookFullFftTopographies], plan: ProjectFullFftBinPlan, condition_label: str,
-) -> _WorkbookFullFftTopographies:
-    targets = {}
-    noise_means = {}
-    for bins in plan.harmonic_plans:
-        harmonic = bins.harmonic_hz
-        offsets = {}
-        for noise in bins.noise_bins:
-            try:
-                vectors = [item.noise_by_harmonic_offset[harmonic][noise.offset] for item in workbooks]
-            except KeyError:
-                raise ProjectFullFftInputError(
-                    f"Condition {condition_label!r} harmonic {harmonic:g} Hz offset {noise.offset} "
-                    "is missing participant topographies."
-                ) from None
-            offsets[noise.offset] = np.mean(np.vstack(vectors), axis=0).astype(float)
-        noise_means[harmonic] = offsets
-        target_vectors = [item.target_by_harmonic[harmonic] for item in workbooks]
-        targets[harmonic] = np.mean(np.vstack(target_vectors), axis=0).astype(float)
-    return _WorkbookFullFftTopographies(plan, targets, noise_means)
+class _GroupTopographies:
+    """Keep vectors in participant order without retaining each workbook's lookup tables."""
+
+    def __init__(self, harmonics: tuple[float, ...]) -> None:
+        self.targets: dict[float, list[np.ndarray]] = {harmonic: [] for harmonic in harmonics}
+        self.noise: dict[float, dict[int, list[np.ndarray]]] = {harmonic: {} for harmonic in harmonics}
+
+    def append(self, workbook: _WorkbookFullFftTopographies) -> None:
+        for harmonic, targets in self.targets.items():
+            targets.append(workbook.target_by_harmonic[harmonic])
+            by_offset = self.noise[harmonic]
+            for offset, vector in workbook.noise_by_harmonic_offset[harmonic].items():
+                by_offset.setdefault(offset, []).append(vector)
+
+    def means(self, plan: ProjectFullFftBinPlan, condition_label: str) -> _WorkbookFullFftTopographies:
+        targets = {}
+        noise_means = {}
+        for bins in plan.harmonic_plans:
+            harmonic = bins.harmonic_hz
+            target_vectors = self.targets[harmonic]
+            offsets = {}
+            for noise in bins.noise_bins:
+                vectors = self.noise[harmonic].get(noise.offset, [])
+                if len(vectors) != len(target_vectors):
+                    raise ProjectFullFftInputError(
+                        f"Condition {condition_label!r} harmonic {harmonic:g} Hz offset {noise.offset} "
+                        "is missing participant topographies."
+                    )
+                offsets[noise.offset] = np.mean(np.vstack(vectors), axis=0).astype(float)
+            noise_means[harmonic] = offsets
+            targets[harmonic] = np.mean(np.vstack(target_vectors), axis=0).astype(float)
+        return _WorkbookFullFftTopographies(plan, targets, noise_means)
 
 
 def _harmonic_bins(

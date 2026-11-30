@@ -436,3 +436,41 @@ def test_result_frames_state_no_formal_multiplicity_correction() -> None:
     assert "does not by itself establish" in frames[
         "LOO Stability Metadata"
     ].loc[0, "largest_shift_definition"]
+
+
+def _aliased_labels(subject_col: str, condition_col: str) -> pd.DataFrame:
+    return pd.DataFrame([
+        {
+            subject_col: participant, condition_col: condition, "roi": "A",
+            "group": "X" if participant in "ABC" else "Y", "value": float(visit * 5 + index),
+        }
+        for index, participant in enumerate("ABCDE")
+        for visit, condition in enumerate(("A", "R"))
+    ])
+
+
+@pytest.mark.parametrize("subject_col", ["_stability_condition", "_stability_roi"])
+def test_aliased_subject_omits_all_matches_and_requires_group_identity(subject_col) -> None:
+    data = _aliased_labels(subject_col, "condition")
+    columns = dict(subject_col=subject_col, condition_col="condition", roi_col="roi", dv_col="value")
+    result = run_one_sample_leave_one_out_stability(data, **columns)
+    omitted = result.details.query("omitted_participant == 'A' and condition == 'A'").iloc[0]
+    assert omitted["n_after_omission"] == 0
+    assert np.isnan(omitted["estimate_after_omission"])
+    with pytest.raises(KeyError) as missing:
+        run_two_group_leave_one_out_stability(data, group_col="group", **columns)
+    assert missing.value.args == ("B",)
+
+
+def test_aliased_condition_omits_every_row_for_a_participant_in_both_designs() -> None:
+    data = _aliased_labels("subject", "_stability_roi")
+    columns = dict(subject_col="subject", condition_col="_stability_roi", roi_col="roi", dv_col="value")
+    single = run_one_sample_leave_one_out_stability(data, **columns)
+    grouped = run_two_group_leave_one_out_stability(data, group_col="group", **columns)
+    for result, count, expected_n, estimate in (
+        (single, "n_after_omission", 8, 5.0),
+        (grouped, "n_group_a_after_omission", 4, -2.0),
+    ):
+        omitted = result.details.query("omitted_participant == 'A' and condition == 'A'").iloc[0]
+        assert omitted[count] == expected_n
+        assert omitted["estimate_after_omission"] == estimate
