@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from PySide6.QtWidgets import QWidget
 
-from Main_App.gui.components import LogDialog
+from Main_App.gui.components.log_dialog import LogDialog
 
 
 class ProcessingLogDialog(LogDialog):

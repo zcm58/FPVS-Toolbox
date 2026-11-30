@@ -4,7 +4,8 @@ from __future__ import annotations
 
 from PySide6.QtWidgets import QTextEdit, QWidget
 
-from Main_App.gui.components import LogDialog, SurfaceSize
+from Main_App.gui.components import SurfaceSize
+from Main_App.gui.components.log_dialog import LogDialog
 
 
 class SNRGenerationLogDialog(LogDialog):

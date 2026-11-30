@@ -9,7 +9,6 @@ from __future__ import annotations
 
 from .actions import ActionRow, make_action_row
 from .column_filter_menu import ColumnFilterMenu
-from .log_dialog import LogDialog
 from .messages import confirm, show_error, show_info, show_warning
 from .post_processing import (
     PostProcessingRequiredDialog,
@@ -44,7 +43,6 @@ __all__ = (
     "BusySpinner",
     "CardHeader",
     "ColumnFilterMenu",
-    "LogDialog",
     "PathPickerRow",
     "PostProcessingRequiredDialog",
     "SectionCard",
