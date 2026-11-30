@@ -80,6 +80,10 @@ fit path, the trained model and a reviewed EEG dataset for checking labels.
 [MNE-ICALabel model requirements](https://mne.tools/mne-icalabel/stable/generated/api/mne_icalabel.iclabel.iclabel_label_components.html)
 and [original ICLabel study](https://doi.org/10.1016/j.neuroimage.2019.05.026).
 
+The [MCCTR comparison](../quality/mcctr-guided-processing-sensitivity.md)
+measured the effects of filter slope, cutoff and manual ICA exclusions on
+exported oddball amplitudes in seven recordings.
+
 ## Where published FPVS methods differ
 
 These are examples of methods used in primary studies. They do not establish
