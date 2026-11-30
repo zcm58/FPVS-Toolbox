@@ -802,7 +802,10 @@ values are source-space z-scores, not arbitrary L2-MNE amplitude. It reads
 workbooks with a user-facing prerequisite message instead of fabricating
 source-space z-scores. FullFFT ingestion uses the shared selected-column XLSX
 XML reader so project source-map generation streams only `Electrode` plus the
-target/noise-bin columns required by the current bin plan. The generated
+target/noise-bin columns required by the current bin plan. The group-first and
+participant-first workbook adapters use the same workbook selection, bin plan,
+and channel validation. Only the group-first adapter averages sensor topographies
+across workbooks before source estimation. The generated
 payloads preserve the signed z-score field
 for QC. The default L2-MNE cortical
 surface view paints those values onto an opaque split-hemisphere display using

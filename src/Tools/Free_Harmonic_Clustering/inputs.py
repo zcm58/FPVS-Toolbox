@@ -959,6 +959,64 @@ def _validate_sensor_matrix(frame: Any, path: Path, plan: FrequencyWindowPlan) -
     return matrix
 
 
+def _read_cohort_grids(
+    records: Iterable[WorkbookRecord], project_root: Path, spec: FreeHarmonicMethodSpec,
+    provenance_grid: str, *, source_description: str, cohort_label: str,
+    progress_total: int, progress_callback: _ProgressCallback | None, cancel_check: _CancelCheck | None,
+) -> tuple[FrequencyWindowPlan, list[tuple[Path, str]], dict[Path, float]]:
+    """Read each source header once before loading any participant amplitudes."""
+    plan = None
+    source_paths = []
+    header_seconds = {}
+    for number, record in enumerate(records, start=1):
+        _check_cancel(cancel_check)
+        path, relative = _resolved_source_path(record.path, project_root)
+        start = perf_counter()
+        try:
+            header = _read_fullfft_header(path)
+        except Exception as exc:
+            raise FreeHarmonicInputError(f"Could not read {FULL_FFT_SHEET!r} header from {path.name}: {exc}") from exc
+        header_seconds[path] = perf_counter() - start
+        try:
+            current = build_frequency_window_plan(header, spec)
+        except FreeHarmonicPreparationError as exc:
+            raise FreeHarmonicInputError(f"Invalid FullFFT grid in {relative}: {exc}") from exc
+        if plan is None:
+            plan = current
+        elif (
+            current.grid_fingerprint != plan.grid_fingerprint
+            or current.selected_columns_fingerprint != plan.selected_columns_fingerprint
+        ):
+            raise FreeHarmonicInputError(
+                f"{source_description} must share one exact FullFFT grid; {relative} differs from the first workbook."
+            )
+        source_paths.append((path, relative))
+        _notify_progress(progress_callback, number, progress_total)
+    if plan is None:  # pragma: no cover - cohort minimums guarantee sources
+        raise FreeHarmonicInputError("No workbooks were available for preparation.")
+    if plan.grid_fingerprint != provenance_grid:
+        raise FreeHarmonicInputError(
+            f"The {cohort_label} FullFFT grid does not match saved neutral FullFFT provenance. "
+            "Rerun post-processing; EEG preprocessing is not required."
+        )
+    return plan, source_paths, header_seconds
+
+
+def _read_cohort_amplitudes(
+    path: Path, relative: str, plan: FrequencyWindowPlan, reader_phase_seconds: defaultdict[str, float],
+) -> tuple[Any, float]:
+    timings = {}
+    start = perf_counter()
+    try:
+        frame = _read_fullfft_selected_columns(path, plan.required_columns, timings)
+    except Exception as exc:
+        raise FreeHarmonicInputError(f"Could not read selected FullFFT columns from {relative}: {exc}") from exc
+    elapsed = perf_counter() - start
+    for phase, seconds in timings.items():
+        reader_phase_seconds[str(phase)] += float(seconds)
+    return frame, elapsed
+
+
 def prepare_project_contrast(
     request: ProjectContrastRequest,
     spec: FreeHarmonicMethodSpec,
@@ -1013,46 +1071,11 @@ def prepare_project_contrast(
     total_workbooks = len(arm_rows)
     progress_total = total_workbooks * 2
 
-    plan: FrequencyWindowPlan | None = None
-    header_seconds_by_path: dict[Path, float] = {}
-    resolved_rows: list[tuple[str, str, WorkbookRecord, Path, str]] = []
-    for index_number, (arm, arm_label, record) in enumerate(arm_rows, start=1):
-        _check_cancel(cancel_check)
-        path, relative = _resolved_source_path(record.path, project_root)
-        header_started = perf_counter()
-        try:
-            header = _read_fullfft_header(path)
-        except Exception as exc:
-            raise FreeHarmonicInputError(f"Could not read {FULL_FFT_SHEET!r} header from {path.name}: {exc}") from exc
-        header_seconds = perf_counter() - header_started
-        try:
-            workbook_plan = build_frequency_window_plan(header, spec)
-        except FreeHarmonicPreparationError as exc:
-            raise FreeHarmonicInputError(f"Invalid FullFFT grid in {relative}: {exc}") from exc
-        if plan is None:
-            plan = workbook_plan
-        elif (
-            workbook_plan.grid_fingerprint != plan.grid_fingerprint
-            or workbook_plan.selected_columns_fingerprint != plan.selected_columns_fingerprint
-        ):
-            raise FreeHarmonicInputError(
-                f"All consumed workbooks must share one exact FullFFT grid; {relative} differs from the first workbook."
-            )
-        header_seconds_by_path[path] = header_seconds
-        resolved_rows.append((arm, arm_label, record, path, relative))
-        _notify_progress(
-            progress_callback,
-            index_number,
-            progress_total,
-        )
-    if plan is None:  # pragma: no cover - guarded by non-empty cohort
-        raise FreeHarmonicInputError("No workbooks were available for preparation.")
-    if plan.grid_fingerprint != full_fft_provenance.grid_fingerprint:
-        raise FreeHarmonicInputError(
-            "The selected-cohort FullFFT grid does not match saved neutral "
-            "FullFFT provenance. Rerun post-processing; EEG preprocessing is "
-            "not required."
-        )
+    plan, source_paths, header_seconds_by_path = _read_cohort_grids(
+        (record for _, _, record in arm_rows), project_root, spec, full_fft_provenance.grid_fingerprint,
+        source_description="All consumed workbooks", cohort_label="selected-cohort",
+        progress_total=progress_total, progress_callback=progress_callback, cancel_check=cancel_check,
+    )
 
     sensor_count = len(DEFAULT_ELECTRODE_NAMES_64)
     candidate_harmonic_count = int(plan.candidate_orders.size)
@@ -1075,25 +1098,12 @@ def prepare_project_contrast(
     source_workbooks: list[CohortWorkbook] = []
     reader_phase_seconds: defaultdict[str, float] = defaultdict(float)
     amplitude_seconds_total = 0.0
-    for read_number, (arm, arm_label, record, path, relative) in enumerate(
-        resolved_rows,
-        start=1,
+    for read_number, ((arm, arm_label, record), (path, relative)) in enumerate(
+        zip(arm_rows, source_paths, strict=True), start=1,
     ):
         _check_cancel(cancel_check)
-        timing_details: dict[str, float] = {}
-        amplitude_started = perf_counter()
-        try:
-            frame = _read_fullfft_selected_columns(
-                path,
-                plan.required_columns,
-                timing_details,
-            )
-        except Exception as exc:
-            raise FreeHarmonicInputError(f"Could not read selected FullFFT columns from {relative}: {exc}") from exc
-        amplitude_seconds = perf_counter() - amplitude_started
+        frame, amplitude_seconds = _read_cohort_amplitudes(path, relative, plan, reader_phase_seconds)
         amplitude_seconds_total += amplitude_seconds
-        for phase, seconds in timing_details.items():
-            reader_phase_seconds[str(phase)] += float(seconds)
 
         numeric_started = perf_counter()
         matrix = _validate_sensor_matrix(frame, path, plan)
@@ -1321,43 +1331,11 @@ def prepare_repeated_session_batch(
     total_workbooks = len(cohort.source_records)
     progress_total = total_workbooks * 2
 
-    plan: FrequencyWindowPlan | None = None
-    header_seconds_by_path: dict[Path, float] = {}
-    resolved_rows: list[tuple[WorkbookRecord, Path, str]] = []
-    for index_number, record in enumerate(cohort.source_records, start=1):
-        _check_cancel(cancel_check)
-        path, relative = _resolved_source_path(record.path, project_root)
-        header_started = perf_counter()
-        try:
-            header = _read_fullfft_header(path)
-        except Exception as exc:
-            raise FreeHarmonicInputError(f"Could not read {FULL_FFT_SHEET!r} header from {path.name}: {exc}") from exc
-        header_seconds = perf_counter() - header_started
-        try:
-            workbook_plan = build_frequency_window_plan(header, spec)
-        except FreeHarmonicPreparationError as exc:
-            raise FreeHarmonicInputError(f"Invalid FullFFT grid in {relative}: {exc}") from exc
-        if plan is None:
-            plan = workbook_plan
-        elif (
-            workbook_plan.grid_fingerprint != plan.grid_fingerprint
-            or workbook_plan.selected_columns_fingerprint != plan.selected_columns_fingerprint
-        ):
-            raise FreeHarmonicInputError(
-                "All repeated-session batch workbooks must share one exact "
-                f"FullFFT grid; {relative} differs from the first workbook."
-            )
-        header_seconds_by_path[path] = header_seconds
-        resolved_rows.append((record, path, relative))
-        _notify_progress(progress_callback, index_number, progress_total)
-    if plan is None:  # pragma: no cover - cohort minimums guarantee sources
-        raise FreeHarmonicInputError("No workbooks were available for preparation.")
-    if plan.grid_fingerprint != full_fft_provenance.grid_fingerprint:
-        raise FreeHarmonicInputError(
-            "The repeated-session FullFFT grid does not match saved neutral "
-            "FullFFT provenance. Rerun post-processing; EEG preprocessing is "
-            "not required."
-        )
+    plan, source_paths, header_seconds_by_path = _read_cohort_grids(
+        cohort.source_records, project_root, spec, full_fft_provenance.grid_fingerprint,
+        source_description="All repeated-session batch workbooks", cohort_label="repeated-session",
+        progress_total=progress_total, progress_callback=progress_callback, cancel_check=cancel_check,
+    )
 
     sensor_count = len(DEFAULT_ELECTRODE_NAMES_64)
     candidate_count = int(plan.candidate_orders.size)
@@ -1377,22 +1355,12 @@ def prepare_repeated_session_batch(
     reader_phase_seconds: defaultdict[str, float] = defaultdict(float)
     amplitude_seconds_total = 0.0
     numeric_seconds_total = 0.0
-    for read_number, (record, path, relative) in enumerate(resolved_rows, start=1):
+    for read_number, (record, (path, relative)) in enumerate(
+        zip(cohort.source_records, source_paths, strict=True), start=1,
+    ):
         _check_cancel(cancel_check)
-        timing_details: dict[str, float] = {}
-        amplitude_started = perf_counter()
-        try:
-            frame = _read_fullfft_selected_columns(
-                path,
-                plan.required_columns,
-                timing_details,
-            )
-        except Exception as exc:
-            raise FreeHarmonicInputError(f"Could not read selected FullFFT columns from {relative}: {exc}") from exc
-        amplitude_seconds = perf_counter() - amplitude_started
+        frame, amplitude_seconds = _read_cohort_amplitudes(path, relative, plan, reader_phase_seconds)
         amplitude_seconds_total += amplitude_seconds
-        for phase, seconds in timing_details.items():
-            reader_phase_seconds[str(phase)] += float(seconds)
 
         numeric_started = perf_counter()
         matrix = _validate_sensor_matrix(frame, path, plan)

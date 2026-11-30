@@ -8,9 +8,7 @@ import os
 import json
 from pathlib import Path
 import platform
-import shutil
 from typing import TYPE_CHECKING, Callable
-from uuid import uuid4
 
 import numpy as np
 from openpyxl import Workbook
@@ -18,7 +16,7 @@ from openpyxl import Workbook
 from config import FPVS_TOOLBOX_VERSION
 from .analysis import global_cluster_two_sided_p_value, holm_adjust_p_values
 from .exports import (
-    _batch_artifact_manifest_row,
+    _RunBundle,
     _check_export_cancelled,
     _cluster_membership_rows,
     _cluster_summary_rows,
@@ -26,9 +24,7 @@ from .exports import (
     _export_cluster_maps,
     _frequency_plan_manifest,
     _node_statistic_rows,
-    _relative_to,
     _resolve_project_root,
-    _sha256_file,
     _source_workbook_rows,
     _validate_result,
     _write_csv,
@@ -36,7 +32,7 @@ from .exports import (
     _write_table_sheet,
     resolve_run_destination,
 )
-from .models import ExportArtifact, ExportReceipt
+from .models import ExportReceipt
 from .planned_reporting import build_analysis_plan_report, build_planned_cluster_map_data, outcome_status
 
 if TYPE_CHECKING:
@@ -162,24 +158,8 @@ def export_analysis_plan_result(
     resolved_id, final_directory = resolve_run_destination(first, run_id=run_id, destination=destination)
     if final_directory.exists():
         raise FileExistsError(f"Free-harmonic run already exists: {final_directory}")
-    parent = final_directory.parent
-    _relative_to(parent.resolve(strict=False), root, label="Output parent")
-    parent.mkdir(parents=True, exist_ok=True)
-    staging = parent / f".{resolved_id}.staging-{uuid4().hex}"
-    _relative_to(staging.resolve(strict=False), root, label="Staging directory")
-    staging.mkdir(exist_ok=False)
-    artifacts: list[dict[str, object]] = []
-
-    def record(path: Path, role: str) -> None:
-        artifacts.append(
-            _batch_artifact_manifest_row(
-                role=role,
-                staging_path=path,
-                staging_root=staging,
-                destination=final_directory,
-                project_root=root,
-            )
-        )
+    bundle = _RunBundle(root, final_directory, resolved_id)
+    staging = bundle.staging
 
     summary = _summary_rows(result)
     clusters: list[dict[str, object]] = []
@@ -188,10 +168,10 @@ def export_analysis_plan_result(
     participants: list[dict[str, object]] = []
     analyses: list[dict[str, object]] = []
     report = build_analysis_plan_report(result)
-    try:
+    with bundle.publishing(cancel_check):
         plan_path = staging / "analysis_plan.json"
         _write_manifest(plan_path, {**result.plan.to_dict(), "plan_fingerprint": result.plan.fingerprint})
-        record(plan_path, "analysis_plan")
+        bundle.record(plan_path, "analysis_plan")
         for index, outcome in enumerate(result.outcomes):
             _check_export_cancelled(cancel_check)
             comparison, prepared, raw = outcome.comparison, outcome.contrast, outcome.result
@@ -227,17 +207,17 @@ def export_analysis_plan_result(
             detail_directory.mkdir(parents=True)
             array_path = detail_directory / "arrays.npz"
             _write_plan_arrays(array_path, outcome)
-            record(array_path, "comparison_arrays")
+            bundle.record(array_path, "comparison_arrays")
             node_path = detail_directory / "node_statistics.csv"
             nodes = _node_statistic_rows(prepared, raw)
             _write_csv(node_path, tuple(nodes[0]), nodes)
-            record(node_path, "node_statistics")
+            bundle.record(node_path, "node_statistics")
             for map_path in _export_cluster_maps(
                 build_planned_cluster_map_data(outcome),
                 detail_directory / "cluster_maps",
                 cancel_check=cancel_check,
             ):
-                record(map_path, "cluster_map_data" if map_path.suffix == ".json" else "cluster_map_figure")
+                bundle.record(map_path, "cluster_map_data" if map_path.suffix == ".json" else "cluster_map_figure")
             analyses.append(
                 {
                     **identity,
@@ -406,7 +386,7 @@ def export_analysis_plan_result(
                 _check_export_cancelled(cancel_check)
                 csv_path = staging / filename
                 _write_csv(csv_path, fields, rows)
-                record(csv_path, filename.removesuffix(".csv"))
+                bundle.record(csv_path, filename.removesuffix(".csv"))
                 _write_table_sheet(
                     workbook.create_sheet(title),
                     title=title,
@@ -419,7 +399,7 @@ def export_analysis_plan_result(
             workbook.save(workbook_path)
         finally:
             workbook.close()
-        record(workbook_path, "human_workbook")
+        bundle.record(workbook_path, "human_workbook")
         exploratory_path = staging / "exploratory_findings.md"
         exploratory = [row.detail_text for row in report.rows if row.is_exploratory]
         exploratory_path.write_text(
@@ -428,7 +408,7 @@ def export_analysis_plan_result(
             + "\n",
             encoding="utf-8",
         )
-        record(exploratory_path, "exploratory_report")
+        bundle.record(exploratory_path, "exploratory_report")
         first_result = result.outcomes[0].result
         payload = {
             "schema_version": PLANNED_EXPORT_SCHEMA_VERSION,
@@ -463,28 +443,8 @@ def export_analysis_plan_result(
             },
             "comparisons": analyses,
             "results": summary,
-            "artifacts": artifacts,
+            "artifacts": bundle.artifacts,
         }
         _write_manifest(staging / "manifest.json", payload)
-        _check_export_cancelled(cancel_check)
-        if final_directory.exists():
-            raise FileExistsError(f"Free-harmonic run appeared during export: {final_directory}")
-        os.replace(staging, final_directory)
-    except BaseException:
-        if staging.exists():
-            # Staging was explicitly resolved and checked inside the project above.
-            shutil.rmtree(staging)
-        raise
-    receipt_rows = [
-        ExportArtifact(
-            role=str(row["role"]),
-            path=root / str(row["path"]),
-            sha256=str(row["sha256"]),
-            size_bytes=int(row["size_bytes"]),
-        )
-        for row in artifacts
-    ]
-    manifest_path = final_directory / "manifest.json"
-    digest, size = _sha256_file(manifest_path)
-    receipt_rows.append(ExportArtifact(role="manifest", path=manifest_path, sha256=digest, size_bytes=size))
-    return ExportReceipt(output_directory=final_directory, manifest_path=manifest_path, artifacts=tuple(receipt_rows))
+
+    return bundle.receipt()

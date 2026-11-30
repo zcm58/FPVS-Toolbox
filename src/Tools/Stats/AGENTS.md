@@ -57,6 +57,10 @@ or focused tests require them. Do not route the primary screening conclusion
 through legacy paired post-hocs, standalone Welch cell tests, selectable
 complete-core inference, or max-|t| resampling.
 
+`analysis/welch.py` owns the interval and Hedges' g calculation for independent
+group contrasts on cell values and on complete visit changes. The repeated-session
+entry point owns pairing, change scores, missingness and its declared Holm family.
+
 ## Locked Harmonic And QC Contract
 
 `data/bca_release.py` owns the common frozen ROI and workbook checks and

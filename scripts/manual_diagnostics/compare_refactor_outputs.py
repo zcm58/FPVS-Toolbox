@@ -55,7 +55,9 @@ def record_outputs(checkout: Path, work: Path, receipt: Path) -> None:
     # selected checkout.
     sys.path[:0] = [str(checkout / "src"), str(CANDIDATE)]
     from tests.processing import test_brain_products_integration as fixture
-    from refactor_source_fixture import source_output_hashes
+    from refactor_fhc_fixture import fhc_publication_outputs
+    from refactor_projects_fixture import project_parity_outputs
+    from refactor_source_fixture import fullfft_input_hashes, source_output_hashes
     from refactor_stats_fixture import stats_parity_outputs
 
     run = fixture._run_full_pipeline_for_file
@@ -85,6 +87,9 @@ def record_outputs(checkout: Path, work: Path, receipt: Path) -> None:
             if not all(f"{label}/{phase}" in snapshots for phase in ("stored", "hit")):
                 raise RuntimeError(f"Missing a cold or warm snapshot for {label}")
     snapshots["source-writers"] = source_output_hashes(work / "source-writers")
+    snapshots["source-FullFFT"] = fullfft_input_hashes(work / "source-FullFFT")
+    snapshots["FHC-publication"] = fhc_publication_outputs(work / "FHC-publication")
+    snapshots["project-contracts"] = project_parity_outputs(work / "project-contracts")
     snapshots["stats"] = stats_parity_outputs(work / "stats")
     receipt.write_text(json.dumps(snapshots, sort_keys=True), encoding="utf-8")
 

@@ -8,7 +8,11 @@ import pickle
 def stats_parity_outputs(work: Path) -> dict[str, str]:
     """Hash complete tables (including dtypes), metadata, progress and BCA values."""
     import numpy as np
-    from Tools.Stats.analysis import resampling
+    from Tools.Stats.analysis import (
+        group_comparisons, lmm_contrasts, repeated_session_analysis, resampling, robust_tests, stability,
+    )
+    from tests.stats.analysis import test_repeated_session_analysis as visits
+    from tests.stats.analysis import test_lmm_contrasts as mixed
     from tests.stats.analysis import test_fixed_predefined_harmonics as bca
     from tests.stats.analysis.test_resampling import _long_group
 
@@ -51,4 +55,31 @@ def stats_parity_outputs(work: Path) -> dict[str, str]:
         log_func=lambda _message: None,
     )
     outputs["released-BCA/values"] = digest(values)
+    cell_args = dict(dv_col="bca", subject_col="participant", condition_col="condition", roi_col="roi")
+    incomplete = observations.drop(index=0)
+    trimmed = matrix[:, 0]
+    reports = {
+        "group-cells": group_comparisons.run_group_cell_comparisons(observations, group_col="group", **cell_args),
+        "visit-changes": repeated_session_analysis.run_repeated_session_analysis(
+            visits._complete_data(), contract=visits._contract(), outcomes=visits.OUTCOMES,
+        ),
+        "one-sample-stability": stability.run_one_sample_leave_one_out_stability(
+            incomplete, analysis_scope="available_case", **cell_args,
+        ),
+        "group-stability": stability.run_two_group_leave_one_out_stability(
+            incomplete, analysis_scope="available_case", group_col="group", group_pair=("B", "A"), **cell_args,
+        ),
+        "one-sample-trimmed": robust_tests.run_one_sample_trimmed_mean_test(trimmed),
+        "two-group-trimmed": robust_tests.run_two_group_trimmed_mean_test(trimmed[:4], trimmed[4:]),
+    }
+    tables = {f"{case}/{sheet}": frame for case, report in reports.items() for sheet, frame in report.to_frames().items()}
+    data = mixed._single_group_data()
+    fit = mixed._fit("value ~ C(condition, Sum) * C(roi, Sum)", data)
+    tables["mixed-model/condition-within-roi"] = lmm_contrasts.estimate_condition_within_roi_contrasts(fit, data)
+    tables["mixed-model/roi-within-condition"] = lmm_contrasts.estimate_roi_within_condition_contrasts(fit, data)
+    for label, frame in tables.items():
+        # Independent cell encodings compare values regardless of Python object sharing.
+        columns = [(name, str(col.dtype), [pickle.dumps(v, protocol=5) for v in col.to_numpy()])
+                   for name, col in frame.items()]
+        outputs[label] = digest((frame.index.tolist(), columns))
     return outputs

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from contextlib import contextmanager
 import csv
 from dataclasses import asdict
 from datetime import UTC, datetime
@@ -14,7 +15,7 @@ import platform
 from pathlib import Path, PurePosixPath, PureWindowsPath
 import re
 import shutil
-from typing import TYPE_CHECKING, Callable, Iterable, Mapping, Sequence
+from typing import TYPE_CHECKING, Callable, Iterable, Iterator, Mapping, Sequence
 from uuid import uuid4
 
 import numpy as np
@@ -1654,21 +1655,55 @@ def _manifest_payload(
     }
 
 
-def _artifact_manifest_row(
-    *,
-    role: str,
-    staging_path: Path,
-    destination: Path,
-    project_root: Path,
-) -> dict[str, object]:
-    digest, size = _sha256_file(staging_path)
-    final_path = destination / staging_path.name
-    return {
-        "role": role,
-        "path": _relative_to(final_path, project_root, label="Artifact").as_posix(),
-        "sha256": digest,
-        "size_bytes": size,
-    }
+class _RunBundle:
+    """Stage one run, record its published paths in order, and return the verified receipt."""
+
+    def __init__(self, project_root: Path, destination: Path, run_id: str) -> None:
+        self.project_root = project_root
+        self.destination = destination
+        self.artifacts: list[dict[str, object]] = []
+        parent = destination.parent
+        _relative_to(parent.resolve(strict=False), project_root, label="Output parent")
+        parent.mkdir(parents=True, exist_ok=True)
+        self.staging = parent / f".{run_id}.staging-{uuid4().hex}"
+        _relative_to(self.staging.resolve(strict=False), project_root, label="Staging directory")
+        self.staging.mkdir(exist_ok=False)
+
+    def record(self, path: Path, role: str) -> None:
+        digest, size = _sha256_file(path)
+        published = self.destination / path.relative_to(self.staging)
+        self.artifacts.append({
+            "role": role,
+            "path": published.relative_to(self.project_root).as_posix(),
+            "sha256": digest,
+            "size_bytes": size,
+        })
+
+    @contextmanager
+    def publishing(self, cancel_check: Callable[[], bool] | None, *, kind: str = "run") -> Iterator[None]:
+        try:
+            yield
+            _check_export_cancelled(cancel_check)
+            if self.destination.exists():
+                raise FileExistsError(f"Free-harmonic {kind} appeared during export: {self.destination}")
+            os.replace(self.staging, self.destination)
+        except BaseException:
+            if self.staging.exists():
+                shutil.rmtree(self.staging)
+            raise
+
+    def receipt(self) -> ExportReceipt:
+        artifacts = [
+            ExportArtifact(
+                role=str(row["role"]), path=self.project_root / str(row["path"]),
+                sha256=str(row["sha256"]), size_bytes=int(row["size_bytes"]),
+            )
+            for row in self.artifacts
+        ]
+        manifest = self.destination / MANIFEST_FILENAME
+        digest, size = _sha256_file(manifest)
+        artifacts.append(ExportArtifact(role="manifest", path=manifest, sha256=digest, size_bytes=size))
+        return ExportReceipt(output_directory=self.destination, manifest_path=manifest, artifacts=tuple(artifacts))
 
 
 def _check_export_cancelled(cancel_check: Callable[[], bool] | None) -> None:
@@ -1755,12 +1790,8 @@ def export_free_harmonic_run(
     if final_directory.exists():
         raise FileExistsError(f"Free-harmonic run already exists: {final_directory}")
 
-    parent = final_directory.parent
-    _relative_to(parent.resolve(strict=False), project_root, label="Output parent")
-    parent.mkdir(parents=True, exist_ok=True)
-    staging = parent / f".{resolved_run_id}.staging-{uuid4().hex}"
-    _relative_to(staging.resolve(strict=False), project_root, label="Staging directory")
-    staging.mkdir(exist_ok=False)
+    bundle = _RunBundle(project_root, final_directory, resolved_run_id)
+    staging = bundle.staging
 
     csv_specs: tuple[tuple[str, str, Sequence[str], Sequence[Mapping[str, object]]], ...] = (
         (
@@ -1851,31 +1882,16 @@ def export_free_harmonic_run(
         ),
     )
 
-    artifact_rows: list[dict[str, object]] = []
-    try:
+    with bundle.publishing(cancel_check):
         for role, filename, fieldnames, rows in csv_specs:
             _check_export_cancelled(cancel_check)
             path = staging / filename
             _write_csv(path, fieldnames, rows)
-            artifact_rows.append(
-                _artifact_manifest_row(
-                    role=role,
-                    staging_path=path,
-                    destination=final_directory,
-                    project_root=project_root,
-                )
-            )
+            bundle.record(path, role)
 
         arrays_path = staging / "arrays.npz"
         _write_npz(arrays_path, prepared, result)
-        artifact_rows.append(
-            _artifact_manifest_row(
-                role="compressed_arrays",
-                staging_path=arrays_path,
-                destination=final_directory,
-                project_root=project_root,
-            )
-        )
+        bundle.record(arrays_path, "compressed_arrays")
 
         workbook_path = staging / HUMAN_WORKBOOK_FILENAME
         _write_human_workbook(
@@ -1891,26 +1907,11 @@ def export_free_harmonic_run(
             node_rows=node_rows,
             null_rows=null_rows,
         )
-        artifact_rows.append(
-            _artifact_manifest_row(
-                role="human_readable_workbook",
-                staging_path=workbook_path,
-                destination=final_directory,
-                project_root=project_root,
-            )
-        )
+        bundle.record(workbook_path, "human_readable_workbook")
 
         map_data = build_cluster_map_data(prepared, result)
         for map_path in _export_cluster_maps(map_data, staging / "cluster_maps", cancel_check=cancel_check):
-            artifact_rows.append(
-                _batch_artifact_manifest_row(
-                    role="cluster_map_data" if map_path.suffix == ".json" else "cluster_map_figure",
-                    staging_path=map_path,
-                    staging_root=staging,
-                    destination=final_directory,
-                    project_root=project_root,
-                )
-            )
+            bundle.record(map_path, "cluster_map_data" if map_path.suffix == ".json" else "cluster_map_figure")
         _check_export_cancelled(cancel_check)
         manifest_payload = _manifest_payload(
             run_id=resolved_run_id,
@@ -1919,46 +1920,14 @@ def export_free_harmonic_run(
             prepared=prepared,
             result=result,
             source_rows=source_rows,
-            artifacts=artifact_rows,
+            artifacts=bundle.artifacts,
             created_at_utc=created_at_utc,
         )
         manifest_staging_path = staging / MANIFEST_FILENAME
         _write_manifest(manifest_staging_path, manifest_payload)
 
-        _check_export_cancelled(cancel_check)
-        if final_directory.exists():
-            raise FileExistsError(f"Free-harmonic run appeared during export: {final_directory}")
-        os.replace(staging, final_directory)
-    except BaseException:
-        if staging.exists():
-            shutil.rmtree(staging)
-        raise
 
-    receipt_artifacts: list[ExportArtifact] = []
-    for artifact in artifact_rows:
-        receipt_artifacts.append(
-            ExportArtifact(
-                role=str(artifact["role"]),
-                path=project_root / str(artifact["path"]),
-                sha256=str(artifact["sha256"]),
-                size_bytes=int(artifact["size_bytes"]),
-            )
-        )
-    manifest_path = final_directory / MANIFEST_FILENAME
-    manifest_sha256, manifest_size = _sha256_file(manifest_path)
-    receipt_artifacts.append(
-        ExportArtifact(
-            role="manifest",
-            path=manifest_path,
-            sha256=manifest_sha256,
-            size_bytes=manifest_size,
-        )
-    )
-    return ExportReceipt(
-        output_directory=final_directory,
-        manifest_path=manifest_path,
-        artifacts=tuple(receipt_artifacts),
-    )
+    return bundle.receipt()
 
 
 def _batch_family_tensor_semantics(
@@ -2809,29 +2778,6 @@ def _write_repeated_session_workbook(
         os.fsync(stream.fileno())
 
 
-def _batch_artifact_manifest_row(
-    *,
-    role: str,
-    staging_path: Path,
-    staging_root: Path,
-    destination: Path,
-    project_root: Path,
-) -> dict[str, object]:
-    digest, size = _sha256_file(staging_path)
-    relative_in_bundle = staging_path.relative_to(staging_root)
-    final_path = destination / relative_in_bundle
-    return {
-        "role": role,
-        "path": _relative_to(
-            final_path,
-            project_root,
-            label="Batch artifact",
-        ).as_posix(),
-        "sha256": digest,
-        "size_bytes": size,
-    }
-
-
 def export_repeated_session_batch(
     prepared: PreparedRepeatedSessionBatch,
     result: "RepeatedSessionBatchResult",
@@ -2947,13 +2893,8 @@ def export_repeated_session_batch(
     )
     created_at_utc = datetime.now(UTC).isoformat()
 
-    parent = final_directory.parent
-    _relative_to(parent.resolve(strict=False), project_root, label="Output parent")
-    parent.mkdir(parents=True, exist_ok=True)
-    staging = parent / f".{resolved_run_id}.staging-{uuid4().hex}"
-    _relative_to(staging.resolve(strict=False), project_root, label="Staging directory")
-    staging.mkdir(exist_ok=False)
-    artifacts: list[dict[str, object]] = []
+    bundle = _RunBundle(project_root, final_directory, resolved_run_id)
+    staging = bundle.staging
 
     csv_specs = (
         ("batch_summary", "batch_summary.csv", tuple(summary_rows[0]) if summary_rows else (), summary_rows),
@@ -2997,31 +2938,18 @@ def export_repeated_session_batch(
             exploratory_membership,
         ),
     )
-    try:
+    with bundle.publishing(cancel_check, kind="batch"):
         _check_export_cancelled(cancel_check)
         exploratory_path = staging / "exploratory_findings.md"
         _write_exploratory_report(exploratory_path, report)
-        artifacts.append(
-            _batch_artifact_manifest_row(
-                role="exploratory_findings", staging_path=exploratory_path,
-                staging_root=staging, destination=final_directory, project_root=project_root,
-            )
-        )
+        bundle.record(exploratory_path, "exploratory_findings")
         for role, filename, fields, rows in csv_specs:
             _check_export_cancelled(cancel_check)
             if not fields:
                 raise ValueError(f"Batch export has no columns for {role}.")
             path = staging / filename
             _write_csv(path, fields, rows)
-            artifacts.append(
-                _batch_artifact_manifest_row(
-                    role=role,
-                    staging_path=path,
-                    staging_root=staging,
-                    destination=final_directory,
-                    project_root=project_root,
-                )
-            )
+            bundle.record(path, role)
 
         arrays_directory = staging / "contrast_arrays"
         arrays_directory.mkdir()
@@ -3032,15 +2960,7 @@ def export_repeated_session_batch(
             slug = _batch_run_slug(outcome.family_id, outcome.condition)
             path = arrays_directory / f"{slug}.npz"
             _write_batch_arrays(path, outcome=outcome, prepared=prepared)
-            artifacts.append(
-                _batch_artifact_manifest_row(
-                    role="contrast_arrays",
-                    staging_path=path,
-                    staging_root=staging,
-                    destination=final_directory,
-                    project_root=project_root,
-                )
-            )
+            bundle.record(path, "contrast_arrays")
             array_mapping.append(
                 {
                     "family_id": outcome.family_id,
@@ -3054,15 +2974,7 @@ def export_repeated_session_batch(
                 map_directory,
                 cancel_check=cancel_check,
             ):
-                artifacts.append(
-                    _batch_artifact_manifest_row(
-                        role="cluster_map_data" if map_path.suffix == ".json" else "cluster_map_figure",
-                        staging_path=map_path,
-                        staging_root=staging,
-                        destination=final_directory,
-                        project_root=project_root,
-                    )
-                )
+                bundle.record(map_path, "cluster_map_data" if map_path.suffix == ".json" else "cluster_map_figure")
             map_mapping.append(
                 {
                     "family_id": outcome.family_id,
@@ -3084,15 +2996,7 @@ def export_repeated_session_batch(
             methods_rows=methods_rows,
             exploratory_rows=exploratory_rows,
         )
-        artifacts.append(
-            _batch_artifact_manifest_row(
-                role="human_readable_workbook",
-                staging_path=workbook_path,
-                staging_root=staging,
-                destination=final_directory,
-                project_root=project_root,
-            )
-        )
+        bundle.record(workbook_path, "human_readable_workbook")
 
         session_a, session_b = prepared.sessions
         provenance = prepared.provenance
@@ -3280,44 +3184,13 @@ def export_repeated_session_batch(
             "contrast_arrays": array_mapping,
             "cluster_maps": map_mapping,
             "source_workbooks": source_rows,
-            "artifacts": artifacts,
+            "artifacts": bundle.artifacts,
         }
         manifest_path = staging / MANIFEST_FILENAME
         _check_export_cancelled(cancel_check)
         _write_manifest(manifest_path, manifest)
-        _check_export_cancelled(cancel_check)
-        if final_directory.exists():
-            raise FileExistsError(f"Free-harmonic batch appeared during export: {final_directory}")
-        os.replace(staging, final_directory)
-    except BaseException:
-        if staging.exists():
-            shutil.rmtree(staging)
-        raise
 
-    receipt_artifacts = [
-        ExportArtifact(
-            role=str(row["role"]),
-            path=project_root / str(row["path"]),
-            sha256=str(row["sha256"]),
-            size_bytes=int(row["size_bytes"]),
-        )
-        for row in artifacts
-    ]
-    final_manifest = final_directory / MANIFEST_FILENAME
-    manifest_sha256, manifest_size = _sha256_file(final_manifest)
-    receipt_artifacts.append(
-        ExportArtifact(
-            role="manifest",
-            path=final_manifest,
-            sha256=manifest_sha256,
-            size_bytes=manifest_size,
-        )
-    )
-    return ExportReceipt(
-        output_directory=final_directory,
-        manifest_path=final_manifest,
-        artifacts=tuple(receipt_artifacts),
-    )
+    return bundle.receipt()
 
 
 __all__ = [

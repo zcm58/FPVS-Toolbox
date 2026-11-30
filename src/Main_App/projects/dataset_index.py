@@ -80,6 +80,25 @@ class DatasetDiagnostic:
     paths: tuple[Path, ...] = ()
 
 
+def _require_selected_ids(
+    kind: str, requested: set[str], canonical_ids: Iterable[str], selected_ids: Iterable[str | None],
+) -> None:
+    """Report unknown IDs first, then any requested IDs absent from the selection."""
+    canonical = {value.casefold(): value for value in canonical_ids}
+    unknown = sorted(requested - canonical.keys())
+    if unknown:
+        raise DatasetIndexError(f"Unknown canonical project {kind}_id(s): {', '.join(unknown)}.")
+
+    missing = requested.copy()
+    for value in selected_ids:
+        if value is not None:
+            missing.discard(value.casefold())
+            if not missing:
+                return
+    labels = sorted(canonical[key] for key in missing)
+    raise DatasetIndexError(f"No indexed workbooks matched canonical project {kind}(s): {', '.join(labels)}.")
+
+
 @dataclass(frozen=True, slots=True)
 class ProjectDatasetIndex:
     """Shared read-only index consumed by project-aware downstream tools."""
@@ -223,74 +242,13 @@ class ProjectDatasetIndex:
         )
         if require_nonempty_groups and group_keys:
             self.require_group_assignments()
-            known_groups = {
-                group_id.casefold(): group_id for group_id in self.groups
-            }
-            unknown = sorted(group_keys - known_groups.keys())
-            if unknown:
-                raise DatasetIndexError(
-                    f"Unknown canonical project group_id(s): {', '.join(unknown)}."
-                )
-            present = {
-                record.group_id.casefold()
-                for record in selected
-                if record.group_id is not None
-            }
-            empty = sorted(known_groups[key] for key in group_keys - present)
-            if empty:
-                raise DatasetIndexError(
-                    "No indexed workbooks matched canonical project group(s): "
-                    f"{', '.join(empty)}."
-                )
+            _require_selected_ids("group", group_keys, self.groups, (row.group_id for row in selected))
         if require_nonempty_recordings and recording_keys:
             self.require_recording_assignments()
-            known_recordings = {
-                recording_id.casefold(): recording_id
-                for recording_id in self.recordings
-            }
-            unknown = sorted(recording_keys - known_recordings.keys())
-            if unknown:
-                raise DatasetIndexError(
-                    "Unknown canonical project recording_id(s): "
-                    + ", ".join(unknown)
-                    + "."
-                )
-            present = {
-                record.recording_id.casefold()
-                for record in selected
-                if record.recording_id is not None
-            }
-            empty = sorted(
-                known_recordings[key] for key in recording_keys - present
-            )
-            if empty:
-                raise DatasetIndexError(
-                    "No indexed workbooks matched canonical project recording(s): "
-                    f"{', '.join(empty)}."
-                )
+            _require_selected_ids("recording", recording_keys, self.recordings, (row.recording_id for row in selected))
         if require_nonempty_sessions and session_keys:
             self.require_session_assignments()
-            known_sessions = {
-                session_id.casefold(): session_id for session_id in self.sessions
-            }
-            unknown = sorted(session_keys - known_sessions.keys())
-            if unknown:
-                raise DatasetIndexError(
-                    "Unknown canonical project session_id(s): "
-                    + ", ".join(unknown)
-                    + "."
-                )
-            present = {
-                record.session_id.casefold()
-                for record in selected
-                if record.session_id is not None
-            }
-            empty = sorted(known_sessions[key] for key in session_keys - present)
-            if empty:
-                raise DatasetIndexError(
-                    "No indexed workbooks matched canonical project session(s): "
-                    f"{', '.join(empty)}."
-                )
+            _require_selected_ids("session", session_keys, self.sessions, (row.session_id for row in selected))
         return selected
 
     def subject_data(
@@ -355,53 +313,30 @@ class ProjectDatasetIndex:
     def require_recording_assignments(self) -> None:
         """Raise when repeated-session inputs lack canonical recording IDs."""
 
-        if not self.is_repeated_session:
-            return
-        unassigned = sorted(
-            {
-                record.path.name
-                for record in self.workbooks
-                if record.recording_id is None
-            }
-            | {
-                path.name
-                for diagnostic in self.diagnostics
-                if diagnostic.code == "unresolved_recording"
-                for path in diagnostic.paths
-            },
-            key=str.casefold,
+        self._require_visit_identity(
+            "recording", (row.path.name for row in self.workbooks if row.recording_id is None),
         )
-        if unassigned:
-            raise DatasetIndexError(
-                "Repeated-session workbook identity is incomplete in project.json: "
-                "workbooks without a canonical recording assignment: "
-                + ", ".join(unassigned)
-            )
 
     def require_session_assignments(self) -> None:
         """Raise when repeated-session workbooks lack canonical session IDs."""
 
+        self._require_visit_identity(
+            "session", (row.path.name for row in self.workbooks if row.session_id is None),
+        )
+
+    def _require_visit_identity(self, kind: str, missing_names: Iterable[str]) -> None:
         if not self.is_repeated_session:
             return
-        unassigned = sorted(
-            {
-                record.path.name
-                for record in self.workbooks
-                if record.session_id is None
-            }
-            | {
-                path.name
-                for diagnostic in self.diagnostics
-                if diagnostic.code == "unresolved_recording"
-                for path in diagnostic.paths
-            },
-            key=str.casefold,
-        )
+        unassigned = set(missing_names) | {
+            path.name for diagnostic in self.diagnostics
+            if diagnostic.code == "unresolved_recording"
+            for path in diagnostic.paths
+        }
         if unassigned:
             raise DatasetIndexError(
                 "Repeated-session workbook identity is incomplete in project.json: "
-                "workbooks without a canonical session assignment: "
-                + ", ".join(unassigned)
+                f"workbooks without a canonical {kind} assignment: "
+                + ", ".join(sorted(unassigned, key=str.casefold))
             )
 
     def partition_by_session(

@@ -335,6 +335,49 @@ def _build_result(
     )
 
 
+def _finish_trimmed_t_test(
+    row: dict[str, object], *, run_spec: AnalysisRunSpec, metadata: TestMetadata,
+    estimate: float, standard_error: float, degrees_of_freedom: float,
+    alternative: Alternative, invalid_note: str,
+) -> RobustTestResult:
+    """Add the common t probability and interval to either trimmed estimator."""
+    statistic = float(estimate / standard_error)
+    p_raw = _t_probability(
+        statistic,
+        degrees_of_freedom=degrees_of_freedom,
+        alternative=alternative,
+    )
+    ci_low, ci_high, ci_type = _t_confidence_interval(
+        estimate,
+        standard_error=standard_error,
+        degrees_of_freedom=degrees_of_freedom,
+        alpha=run_spec.alpha,
+        alternative=alternative,
+    )
+    numeric_outputs = (estimate, standard_error, degrees_of_freedom, statistic, p_raw)
+    if not all(np.isfinite(value) for value in numeric_outputs):
+        _non_estimable(
+            row,
+            status_code="invalid_numerical_result",
+            note=invalid_note,
+        )
+        return _build_result(row, run_spec=run_spec, test_metadata=metadata)
+    row.update(
+        {
+            "estimate": estimate,
+            "statistic": statistic,
+            "degrees_of_freedom": degrees_of_freedom,
+            "standard_error": standard_error,
+            "p_raw": p_raw,
+            "ci_low": ci_low,
+            "ci_high": ci_high,
+            "ci_type": ci_type,
+        }
+    )
+    _estimated(row)
+    return _build_result(row, run_spec=run_spec, test_metadata=metadata)
+
+
 def run_one_sample_trimmed_mean_test(
     values: Sequence[object] | np.ndarray | pd.Series,
     *,
@@ -438,47 +481,11 @@ def run_one_sample_trimmed_mean_test(
     standard_error = float(np.sqrt(standard_error_squared))
     estimate = float(components.trimmed_mean - null_value)
     degrees_of_freedom = float(components.effective_n - 1)
-    statistic = float(estimate / standard_error)
-    p_raw = _t_probability(
-        statistic,
-        degrees_of_freedom=degrees_of_freedom,
-        alternative=resolved_alternative,
+    return _finish_trimmed_t_test(
+        row, run_spec=resolved_run, metadata=metadata, estimate=estimate,
+        standard_error=standard_error, degrees_of_freedom=degrees_of_freedom,
+        alternative=resolved_alternative, invalid_note="The trimmed-mean calculation produced a non-finite result.",
     )
-    ci_low, ci_high, ci_type = _t_confidence_interval(
-        estimate,
-        standard_error=standard_error,
-        degrees_of_freedom=degrees_of_freedom,
-        alpha=alpha_value,
-        alternative=resolved_alternative,
-    )
-    numeric_outputs = (
-        estimate,
-        standard_error,
-        degrees_of_freedom,
-        statistic,
-        p_raw,
-    )
-    if not all(np.isfinite(value) for value in numeric_outputs):
-        _non_estimable(
-            row,
-            status_code="invalid_numerical_result",
-            note="The trimmed-mean calculation produced a non-finite result.",
-        )
-        return _build_result(row, run_spec=resolved_run, test_metadata=metadata)
-    row.update(
-        {
-            "estimate": estimate,
-            "statistic": statistic,
-            "degrees_of_freedom": degrees_of_freedom,
-            "standard_error": standard_error,
-            "p_raw": p_raw,
-            "ci_low": ci_low,
-            "ci_high": ci_high,
-            "ci_type": ci_type,
-        }
-    )
-    _estimated(row)
-    return _build_result(row, run_spec=resolved_run, test_metadata=metadata)
 
 
 def run_one_sample_wilcoxon_test(
@@ -806,47 +813,11 @@ def run_two_group_trimmed_mean_test(
     standard_error = float(np.sqrt(standard_error_squared))
     estimate = float(components_a.trimmed_mean - components_b.trimmed_mean)
     degrees_of_freedom = float((standard_error_squared**2) / denominator)
-    statistic = float(estimate / standard_error)
-    p_raw = _t_probability(
-        statistic,
-        degrees_of_freedom=degrees_of_freedom,
-        alternative=resolved_alternative,
+    return _finish_trimmed_t_test(
+        row, run_spec=resolved_run, metadata=metadata, estimate=estimate,
+        standard_error=standard_error, degrees_of_freedom=degrees_of_freedom,
+        alternative=resolved_alternative, invalid_note="The trimmed group comparison produced a non-finite result.",
     )
-    ci_low, ci_high, ci_type = _t_confidence_interval(
-        estimate,
-        standard_error=standard_error,
-        degrees_of_freedom=degrees_of_freedom,
-        alpha=alpha_value,
-        alternative=resolved_alternative,
-    )
-    numeric_outputs = (
-        estimate,
-        standard_error,
-        degrees_of_freedom,
-        statistic,
-        p_raw,
-    )
-    if not all(np.isfinite(value) for value in numeric_outputs):
-        _non_estimable(
-            row,
-            status_code="invalid_numerical_result",
-            note="The trimmed group comparison produced a non-finite result.",
-        )
-        return _build_result(row, run_spec=resolved_run, test_metadata=metadata)
-    row.update(
-        {
-            "estimate": estimate,
-            "statistic": statistic,
-            "degrees_of_freedom": degrees_of_freedom,
-            "standard_error": standard_error,
-            "p_raw": p_raw,
-            "ci_low": ci_low,
-            "ci_high": ci_high,
-            "ci_type": ci_type,
-        }
-    )
-    _estimated(row)
-    return _build_result(row, run_spec=resolved_run, test_metadata=metadata)
 
 
 def run_friedman_test(

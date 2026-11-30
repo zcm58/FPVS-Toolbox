@@ -10,7 +10,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Sequence
+from typing import Sequence, TypeVar
 
 import numpy as np
 import pandas as pd
@@ -149,201 +149,10 @@ def build_l2_mne_hauk_zscore_conditions_from_project(
     min_noise_bins: int = DEFAULT_HAUK_ZSCORE_MIN_NOISE_BINS,
 ) -> ProjectSourceFrequencyBinInputSet:
     """Build deprecated group-level target/noise FullFFT topographies."""
-    root = Path(project_root).expanduser().resolve()
-    if not root.is_dir():
-        raise FileNotFoundError(f"Project root does not exist: {root}")
-    dataset_index = load_project_dataset_index(root)
-    reason = spatial_tool_unavailable_reason(dataset_index.manifest or {}, "LORETA Visualizer")
-    if reason:
-        raise ValueError(reason)
-    dataset_index.require_group_assignments()
-    stats_ready = root / "3 - Statistical Analysis Results" / "Stats_Ready_Summed_BCA.xlsx"
-    _require_current_stats_ready_workbook(root, stats_ready)
-    selected_harmonics = _read_selected_harmonics(stats_ready)
-    requested_conditions = _resolve_conditions(stats_ready, conditions=conditions)
-    selection = project_source_participant_selection(
-        root,
-        include_flagged_subjects=include_flagged_subjects,
-    )
-    excluded_lookup = set(selection.excluded_subjects)
-    flagged_subjects = selection.flagged_subjects
-
-    expected_electrodes = tuple(name.upper() for name in DEFAULT_ELECTRODE_NAMES_64)
-    diagnostics = [item.message for item in dataset_index.diagnostics]
-    source_conditions: list[L2MNEHaukZScoreCondition] = []
-    summaries: list[ProjectConditionTopographySummary] = []
-    shared_plan: ProjectFullFftBinPlan | None = None
-    excluded_offsets_tuple = tuple(sorted({int(offset) for offset in excluded_offsets}))
-
-    for condition in requested_conditions:
-        condition_records = dataset_index.select(conditions=(condition,))
-        if not condition_records:
-            diagnostics.append(f"Missing condition workbook folder: {condition}")
-            continue
-        for group, workbooks in dataset_index.partition_by_group(
-            conditions=(condition,),
-            require_nonempty_groups=dataset_index.is_multi_group,
-        ):
-            target_vectors: dict[float, list[np.ndarray]] = {
-                harmonic: [] for harmonic in selected_harmonics
-            }
-            noise_vectors: dict[float, dict[int, list[np.ndarray]]] = {
-                harmonic: {} for harmonic in selected_harmonics
-            }
-            included_subjects: list[str] = []
-            condition_plan: ProjectFullFftBinPlan | None = None
-            for workbook in workbooks:
-                subject_id = workbook.participant_id
-                if _subject_in_ids(subject_id, excluded_lookup):
-                    continue
-                workbook_values = _read_fullfft_topographies(
-                    workbook.path,
-                    selected_harmonics=selected_harmonics,
-                    expected_electrodes=expected_electrodes,
-                    plan=shared_plan,
-                    noise_window_bins=int(noise_window_bins),
-                    excluded_offsets=excluded_offsets_tuple,
-                    min_noise_bins=int(min_noise_bins),
-                )
-                if shared_plan is None:
-                    shared_plan = workbook_values.plan
-                if condition_plan is None:
-                    condition_plan = workbook_values.plan
-                elif condition_plan != workbook_values.plan:
-                    raise ProjectFullFftInputError(
-                        f"{workbook.path.name} has a different FullFFT "
-                        "target/noise-bin plan."
-                    )
-                included_subjects.append(subject_id)
-                for harmonic in selected_harmonics:
-                    target_vectors[harmonic].append(
-                        workbook_values.target_by_harmonic[harmonic]
-                    )
-                    for offset, vector in workbook_values.noise_by_harmonic_offset[
-                        harmonic
-                    ].items():
-                        noise_vectors[harmonic].setdefault(offset, []).append(
-                            vector
-                        )
-            source_condition_label = _condition_display_label(
-                condition,
-                group,
-                split=dataset_index.is_multi_group,
-            )
-            if not included_subjects:
-                diagnostics.append(
-                    f"No included workbooks for condition: {source_condition_label}"
-                )
-                continue
-            if condition_plan is None:
-                raise ProjectFullFftInputError(
-                    f"No FullFFT bin plan was assembled for condition: "
-                    f"{source_condition_label}"
-                )
-
-            harmonic_bins: dict[float, L2MNEHaukHarmonicBins] = {}
-            plan_by_harmonic = {
-                plan.harmonic_hz: plan
-                for plan in condition_plan.harmonic_plans
-            }
-            for harmonic in selected_harmonics:
-                plan = plan_by_harmonic[harmonic]
-                noise_means: dict[int, np.ndarray] = {}
-                for noise in plan.noise_bins:
-                    vectors = noise_vectors[harmonic].get(noise.offset, [])
-                    if len(vectors) != len(included_subjects):
-                        raise ProjectFullFftInputError(
-                            f"Condition {source_condition_label!r} harmonic "
-                            f"{harmonic:g} Hz offset {noise.offset} is missing "
-                            "participant topographies."
-                        )
-                    noise_means[noise.offset] = np.mean(
-                        np.vstack(vectors),
-                        axis=0,
-                    ).astype(float)
-                harmonic_bins[harmonic] = L2MNEHaukHarmonicBins(
-                    harmonic_hz=harmonic,
-                    target_topography=np.mean(
-                        np.vstack(target_vectors[harmonic]),
-                        axis=0,
-                    ).astype(float),
-                    target_frequency_hz=plan.target_frequency_hz,
-                    target_bin_index=plan.target_bin_index,
-                    target_column=plan.target_column,
-                    noise_topographies_by_offset=noise_means,
-                    noise_frequencies_hz_by_offset={
-                        noise.offset: noise.frequency_hz
-                        for noise in plan.noise_bins
-                    },
-                    noise_bin_indices_by_offset={
-                        noise.offset: noise.bin_index
-                        for noise in plan.noise_bins
-                    },
-                    noise_columns_by_offset={
-                        noise.offset: noise.column for noise in plan.noise_bins
-                    },
-                )
-
-            condition_flagged = tuple(
-                subject
-                for subject in included_subjects
-                if _subject_in_ids(subject, flagged_subjects)
-            )
-            source_condition_id = _condition_output_id(
-                condition,
-                group,
-                split=dataset_index.is_multi_group,
-            )
-            source_conditions.append(
-                L2MNEHaukZScoreCondition(
-                    condition_id=source_condition_id,
-                    label=source_condition_label,
-                    harmonic_bins=harmonic_bins,
-                    sensor_value_unit="raw FFT amplitude uV",
-                    metadata={
-                        "project_root_name": root.name,
-                        "source_sheet": FULL_FFT_AMPLITUDE_SHEET_NAME,
-                        "selected_harmonics_hz": list(selected_harmonics),
-                        "included_subject_count": len(included_subjects),
-                        "include_flagged_subjects": include_flagged_subjects,
-                        "flagged_subjects_included": list(condition_flagged),
-                        "source_ready_input": True,
-                        "project_input_assembly": (
-                            "phase_6d_fullfft_neighbor_bins_read_only"
-                        ),
-                        "canonical_condition": condition,
-                        "group_id": None if group is None else group.group_id,
-                        "group_label": None if group is None else group.label,
-                        "group_split_applied": dataset_index.is_multi_group,
-                    },
-                )
-            )
-            summaries.append(
-                ProjectConditionTopographySummary(
-                    condition=source_condition_label,
-                    workbook_count=len(workbooks),
-                    included_subject_count=len(included_subjects),
-                    included_subjects=tuple(included_subjects),
-                    flagged_subjects=condition_flagged,
-                    group_id=None if group is None else group.group_id,
-                    group_label=None if group is None else group.label,
-                )
-            )
-
-    if shared_plan is None:
-        raise ProjectFullFftInputError("No included FullFFT workbooks were found for source-space z-score assembly.")
-
-    return ProjectSourceFrequencyBinInputSet(
-        project_root=root,
-        sheet_name=FULL_FFT_AMPLITUDE_SHEET_NAME,
-        selected_harmonics_hz=selected_harmonics,
-        electrode_names=expected_electrodes,
-        conditions=tuple(source_conditions),
-        summaries=tuple(summaries),
-        excluded_subjects=tuple(sorted(excluded_lookup)),
-        flagged_subjects=tuple(flagged_subjects),
-        bin_plan=shared_plan,
-        diagnostics=tuple(diagnostics),
+    return _build_fullfft_inputs(
+        ProjectSourceFrequencyBinInputSet, project_root, conditions=conditions,
+        include_flagged_subjects=include_flagged_subjects, noise_window_bins=noise_window_bins,
+        excluded_offsets=excluded_offsets, min_noise_bins=min_noise_bins,
     )
 
 
@@ -357,6 +166,21 @@ def build_l2_mne_hauk_participant_zscore_conditions_from_project(
     min_noise_bins: int = DEFAULT_HAUK_ZSCORE_MIN_NOISE_BINS,
 ) -> ProjectParticipantSourceFrequencyBinInputSet:
     """Build participant-level target/noise FullFFT topographies."""
+    return _build_fullfft_inputs(
+        ProjectParticipantSourceFrequencyBinInputSet, project_root, conditions=conditions,
+        include_flagged_subjects=include_flagged_subjects, noise_window_bins=noise_window_bins,
+        excluded_offsets=excluded_offsets, min_noise_bins=min_noise_bins,
+    )
+
+
+_InputSet = TypeVar("_InputSet", ProjectSourceFrequencyBinInputSet, ProjectParticipantSourceFrequencyBinInputSet)
+
+
+def _build_fullfft_inputs(
+    result_type: type[_InputSet], project_root: str | Path, *, conditions: Sequence[str] | None,
+    include_flagged_subjects: bool, noise_window_bins: int, excluded_offsets: Sequence[int], min_noise_bins: int,
+) -> _InputSet:
+    """Read each included workbook once, preserving condition, group and participant order."""
     root = Path(project_root).expanduser().resolve()
     if not root.is_dir():
         raise FileNotFoundError(f"Project root does not exist: {root}")
@@ -378,7 +202,8 @@ def build_l2_mne_hauk_participant_zscore_conditions_from_project(
 
     expected_electrodes = tuple(name.upper() for name in DEFAULT_ELECTRODE_NAMES_64)
     diagnostics = [item.message for item in dataset_index.diagnostics]
-    source_conditions: list[L2MNEHaukParticipantGroupCondition] = []
+    participant_first = result_type is ProjectParticipantSourceFrequencyBinInputSet
+    source_conditions = []
     summaries: list[ProjectConditionTopographySummary] = []
     shared_plan: ProjectFullFftBinPlan | None = None
     excluded_offsets_tuple = tuple(sorted({int(offset) for offset in excluded_offsets}))
@@ -393,6 +218,9 @@ def build_l2_mne_hauk_participant_zscore_conditions_from_project(
             require_nonempty_groups=dataset_index.is_multi_group,
         ):
             participants: list[L2MNEHaukParticipantSourceInput] = []
+            group_topographies: list[_WorkbookFullFftTopographies] = []
+            group_id = None if group is None else group.group_id
+            group_label = None if group is None else group.label
             included_subjects: list[str] = []
             condition_plan: ProjectFullFftBinPlan | None = None
             source_condition_id = _condition_output_id(
@@ -428,25 +256,20 @@ def build_l2_mne_hauk_participant_zscore_conditions_from_project(
                         "target/noise-bin plan."
                     )
                 included_subjects.append(subject_id)
-                participants.append(
-                    L2MNEHaukParticipantSourceInput(
-                        participant_id=subject_id,
-                        condition=_participant_hauk_condition(
-                            condition_id=source_condition_id,
-                            condition_label=source_condition_label,
-                            canonical_condition=condition,
-                            participant_id=subject_id,
-                            root=root,
-                            selected_harmonics=selected_harmonics,
-                            workbook_values=workbook_values,
-                            include_flagged_subjects=include_flagged_subjects,
-                            flagged_subjects=flagged_subjects,
-                            group_id=None if group is None else group.group_id,
-                            group_label=None if group is None else group.label,
-                            group_split_applied=dataset_index.is_multi_group,
-                        ),
+                if participant_first:
+                    participant = _participant_hauk_condition(
+                        condition_id=source_condition_id, condition_label=source_condition_label,
+                        canonical_condition=condition, participant_id=subject_id, root=root,
+                        selected_harmonics=selected_harmonics, workbook_values=workbook_values,
+                        include_flagged_subjects=include_flagged_subjects, flagged_subjects=flagged_subjects,
+                        group_id=group_id, group_label=group_label,
+                        group_split_applied=dataset_index.is_multi_group,
                     )
-                )
+                    participants.append(
+                        L2MNEHaukParticipantSourceInput(participant_id=subject_id, condition=participant)
+                    )
+                else:
+                    group_topographies.append(workbook_values)
             if not included_subjects:
                 diagnostics.append(
                     f"No included workbooks for condition: {source_condition_label}"
@@ -463,30 +286,36 @@ def build_l2_mne_hauk_participant_zscore_conditions_from_project(
                 for subject in included_subjects
                 if _subject_in_ids(subject, flagged_subjects)
             )
-            source_conditions.append(
-                L2MNEHaukParticipantGroupCondition(
-                    condition_id=source_condition_id,
-                    label=source_condition_label,
-                    participants=tuple(participants),
-                    sensor_value_unit="raw FFT amplitude uV",
-                    metadata={
-                        "project_root_name": root.name,
-                        "source_sheet": FULL_FFT_AMPLITUDE_SHEET_NAME,
-                        "selected_harmonics_hz": list(selected_harmonics),
-                        "included_subject_count": len(included_subjects),
-                        "include_flagged_subjects": include_flagged_subjects,
-                        "flagged_subjects_included": list(condition_flagged),
-                        "source_ready_input": True,
-                        "project_input_assembly": (
-                            "phase_6h_a2_fullfft_participant_neighbor_bins_read_only"
-                        ),
-                        "canonical_condition": condition,
-                        "group_id": None if group is None else group.group_id,
-                        "group_label": None if group is None else group.label,
-                        "group_split_applied": dataset_index.is_multi_group,
-                    },
+            metadata = {
+                "project_root_name": root.name,
+                "source_sheet": FULL_FFT_AMPLITUDE_SHEET_NAME,
+                "selected_harmonics_hz": list(selected_harmonics),
+                "included_subject_count": len(included_subjects),
+                "include_flagged_subjects": include_flagged_subjects,
+                "flagged_subjects_included": list(condition_flagged),
+                "source_ready_input": True,
+                "project_input_assembly": (
+                    "phase_6h_a2_fullfft_participant_neighbor_bins_read_only" if participant_first
+                    else "phase_6d_fullfft_neighbor_bins_read_only"
+                ),
+                "canonical_condition": condition,
+                "group_id": group_id,
+                "group_label": group_label,
+                "group_split_applied": dataset_index.is_multi_group,
+            }
+            if participant_first:
+                source_condition = L2MNEHaukParticipantGroupCondition(
+                    condition_id=source_condition_id, label=source_condition_label, participants=tuple(participants),
+                    sensor_value_unit="raw FFT amplitude uV", metadata=metadata,
                 )
-            )
+            else:
+                means = _group_mean_topographies(group_topographies, condition_plan, source_condition_label)
+                source_condition = L2MNEHaukZScoreCondition(
+                    condition_id=source_condition_id, label=source_condition_label,
+                    harmonic_bins=_harmonic_bins(means, selected_harmonics),
+                    sensor_value_unit="raw FFT amplitude uV", metadata=metadata,
+                )
+            source_conditions.append(source_condition)
             summaries.append(
                 ProjectConditionTopographySummary(
                     condition=source_condition_label,
@@ -494,15 +323,15 @@ def build_l2_mne_hauk_participant_zscore_conditions_from_project(
                     included_subject_count=len(included_subjects),
                     included_subjects=tuple(included_subjects),
                     flagged_subjects=condition_flagged,
-                    group_id=None if group is None else group.group_id,
-                    group_label=None if group is None else group.label,
+                    group_id=group_id,
+                    group_label=group_label,
                 )
             )
 
     if shared_plan is None:
         raise ProjectFullFftInputError("No included FullFFT workbooks were found for source-space z-score assembly.")
 
-    return ProjectParticipantSourceFrequencyBinInputSet(
+    return result_type(
         project_root=root,
         sheet_name=FULL_FFT_AMPLITUDE_SHEET_NAME,
         selected_harmonics_hz=selected_harmonics,
@@ -514,6 +343,50 @@ def build_l2_mne_hauk_participant_zscore_conditions_from_project(
         bin_plan=shared_plan,
         diagnostics=tuple(diagnostics),
     )
+
+
+def _group_mean_topographies(
+    workbooks: list[_WorkbookFullFftTopographies], plan: ProjectFullFftBinPlan, condition_label: str,
+) -> _WorkbookFullFftTopographies:
+    targets = {}
+    noise_means = {}
+    for bins in plan.harmonic_plans:
+        harmonic = bins.harmonic_hz
+        offsets = {}
+        for noise in bins.noise_bins:
+            try:
+                vectors = [item.noise_by_harmonic_offset[harmonic][noise.offset] for item in workbooks]
+            except KeyError:
+                raise ProjectFullFftInputError(
+                    f"Condition {condition_label!r} harmonic {harmonic:g} Hz offset {noise.offset} "
+                    "is missing participant topographies."
+                ) from None
+            offsets[noise.offset] = np.mean(np.vstack(vectors), axis=0).astype(float)
+        noise_means[harmonic] = offsets
+        target_vectors = [item.target_by_harmonic[harmonic] for item in workbooks]
+        targets[harmonic] = np.mean(np.vstack(target_vectors), axis=0).astype(float)
+    return _WorkbookFullFftTopographies(plan, targets, noise_means)
+
+
+def _harmonic_bins(
+    workbook_values: _WorkbookFullFftTopographies, selected_harmonics: tuple[float, ...],
+) -> dict[float, L2MNEHaukHarmonicBins]:
+    harmonic_bins: dict[float, L2MNEHaukHarmonicBins] = {}
+    plan_by_harmonic = {plan.harmonic_hz: plan for plan in workbook_values.plan.harmonic_plans}
+    for harmonic in selected_harmonics:
+        plan = plan_by_harmonic[harmonic]
+        harmonic_bins[harmonic] = L2MNEHaukHarmonicBins(
+            harmonic_hz=harmonic,
+            target_topography=workbook_values.target_by_harmonic[harmonic],
+            target_frequency_hz=plan.target_frequency_hz,
+            target_bin_index=plan.target_bin_index,
+            target_column=plan.target_column,
+            noise_topographies_by_offset=workbook_values.noise_by_harmonic_offset[harmonic],
+            noise_frequencies_hz_by_offset={noise.offset: noise.frequency_hz for noise in plan.noise_bins},
+            noise_bin_indices_by_offset={noise.offset: noise.bin_index for noise in plan.noise_bins},
+            noise_columns_by_offset={noise.offset: noise.column for noise in plan.noise_bins},
+        )
+    return harmonic_bins
 
 
 def _participant_hauk_condition(
@@ -531,25 +404,10 @@ def _participant_hauk_condition(
     group_label: str | None,
     group_split_applied: bool,
 ) -> L2MNEHaukZScoreCondition:
-    harmonic_bins: dict[float, L2MNEHaukHarmonicBins] = {}
-    plan_by_harmonic = {plan.harmonic_hz: plan for plan in workbook_values.plan.harmonic_plans}
-    for harmonic in selected_harmonics:
-        plan = plan_by_harmonic[harmonic]
-        harmonic_bins[harmonic] = L2MNEHaukHarmonicBins(
-            harmonic_hz=harmonic,
-            target_topography=workbook_values.target_by_harmonic[harmonic],
-            target_frequency_hz=plan.target_frequency_hz,
-            target_bin_index=plan.target_bin_index,
-            target_column=plan.target_column,
-            noise_topographies_by_offset=workbook_values.noise_by_harmonic_offset[harmonic],
-            noise_frequencies_hz_by_offset={noise.offset: noise.frequency_hz for noise in plan.noise_bins},
-            noise_bin_indices_by_offset={noise.offset: noise.bin_index for noise in plan.noise_bins},
-            noise_columns_by_offset={noise.offset: noise.column for noise in plan.noise_bins},
-        )
     return L2MNEHaukZScoreCondition(
         condition_id=condition_id,
         label=condition_label,
-        harmonic_bins=harmonic_bins,
+        harmonic_bins=_harmonic_bins(workbook_values, selected_harmonics),
         sensor_value_unit="raw FFT amplitude uV",
         metadata={
             "project_root_name": root.name,

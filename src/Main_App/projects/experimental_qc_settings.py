@@ -7,7 +7,7 @@ versioned project manifest record that later QC workflows consume.
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, field, fields, replace
 from typing import Any, Mapping
 
 
@@ -92,6 +92,13 @@ def _coerce_bool(value: Any, *, field_name: str) -> bool:
     raise ExperimentalQcSettingsError(f"{field_name} must be true or false.")
 
 
+def _screening_values(raw: Mapping[str, Any], defaults: Mapping[str, object], section: str) -> dict:
+    """Read known policy fields in schema order, ignoring retired or unknown keys."""
+    if not isinstance(raw, Mapping):
+        raise ExperimentalQcSettingsError(f"{section} must be a JSON object.")
+    return {name: raw.get(name, default) for name, default in defaults.items()}
+
+
 @dataclass(frozen=True, slots=True)
 class SummedBcaScreeningSettings:
     """Versioned review-only thresholds for experimental summed-BCA screening."""
@@ -164,37 +171,8 @@ class SummedBcaScreeningSettings:
     ) -> "SummedBcaScreeningSettings":
         if raw is None:
             return cls()
-        if not isinstance(raw, Mapping):
-            raise ExperimentalQcSettingsError(
-                "summed_bca_screening must be a JSON object."
-            )
-        # Retired ROI cohort thresholds in older manifests are ignored.
-        defaults = cls()
-        return cls(
-            enabled=raw.get("enabled", defaults.enabled),
-            policy_version=raw.get("policy_version", defaults.policy_version),
-            warning_summed_bca_uv=raw.get(
-                "warning_summed_bca_uv",
-                defaults.warning_summed_bca_uv,
-            ),
-            strong_warning_summed_bca_uv=raw.get(
-                "strong_warning_summed_bca_uv",
-                defaults.strong_warning_summed_bca_uv,
-            ),
-            extreme_review_summed_bca_uv=raw.get(
-                "extreme_review_summed_bca_uv",
-                defaults.extreme_review_summed_bca_uv,
-            ),
-            concentrated_review_flagged_cells=raw.get(
-                "concentrated_review_flagged_cells",
-                defaults.concentrated_review_flagged_cells,
-            ),
-            broad_extreme_review_unique_electrodes=raw.get(
-                "broad_extreme_review_unique_electrodes",
-                defaults.broad_extreme_review_unique_electrodes,
-            ),
-
-        )
+        defaults = _SUMMED_BCA_DEFAULTS if cls is SummedBcaScreeningSettings else SummedBcaScreeningSettings.to_manifest(cls())
+        return cls(**_screening_values(raw, defaults, "summed_bca_screening"))
 
     def to_manifest(self) -> dict[str, object]:
         return {
@@ -245,54 +223,19 @@ class RawSpectralScreeningSettings:
                 f"{RAW_SPECTRAL_SCREENING_POLICY_VERSION!r}."
             )
 
-        locked_values: tuple[tuple[str, object, object], ...] = (
-            ("minimum_frequency_hz", self.minimum_frequency_hz, 0.5),
-            (
-                "minimum_legacy_hann_spectrum_score",
-                self.minimum_legacy_hann_spectrum_score,
-                250.0,
-            ),
-            ("minimum_local_mean_ratio", self.minimum_local_mean_ratio, 25.0),
-            (
-                "minimum_local_standardized_score",
-                self.minimum_local_standardized_score,
-                12.0,
-            ),
-            ("widespread_channel_fraction", self.widespread_channel_fraction, 0.75),
-            ("widespread_min_channels", self.widespread_min_channels, 48),
-            ("notch_half_width_hz", self.notch_half_width_hz, 0.5),
-            ("noise_window_bins", self.noise_window_bins, 12),
-            ("noise_candidate_bins", self.noise_candidate_bins, 22),
-            ("noise_retained_bins", self.noise_retained_bins, 20),
-        )
-        for field_name, value, expected in locked_values:
-            if isinstance(expected, int):
-                try:
-                    numeric_value = float(value)
-                except (TypeError, ValueError) as exc:
-                    raise ExperimentalQcSettingsError(
-                        f"{field_name} must equal the locked value {expected}."
-                    ) from exc
-                if (
-                    isinstance(value, bool)
-                    or not math.isfinite(numeric_value)
-                    or not numeric_value.is_integer()
-                    or int(numeric_value) != expected
-                ):
-                    raise ExperimentalQcSettingsError(
-                        f"{field_name} must equal the locked value {expected}."
-                    )
-            else:
-                try:
-                    normalized = float(value)
-                except (TypeError, ValueError) as exc:
-                    raise ExperimentalQcSettingsError(
-                        f"{field_name} must equal the locked value {expected}."
-                    ) from exc
-                if not math.isfinite(normalized) or normalized != expected:
-                    raise ExperimentalQcSettingsError(
-                        f"{field_name} must equal the locked value {expected}."
-                    )
+        # The declared defaults are the fixed thresholds for this policy version.
+        for field_name, expected in _LOCKED_SPECTRAL_THRESHOLDS:
+            value = getattr(self, field_name)
+            try:
+                numeric_value = float(value)
+            except (TypeError, ValueError) as exc:
+                raise ExperimentalQcSettingsError(
+                    f"{field_name} must equal the locked value {expected}."
+                ) from exc
+            if numeric_value != expected or (isinstance(expected, int) and isinstance(value, bool)):
+                raise ExperimentalQcSettingsError(
+                    f"{field_name} must equal the locked value {expected}."
+                )
             object.__setattr__(self, field_name, expected)
 
         object.__setattr__(self, "enabled", enabled)
@@ -307,48 +250,8 @@ class RawSpectralScreeningSettings:
             # Missing legacy state migrates to On because this feature was
             # already evaluated and remains review-only.
             return cls()
-        if not isinstance(raw, Mapping):
-            raise ExperimentalQcSettingsError(
-                "raw_spectral_screening must be a JSON object."
-            )
-        defaults = cls()
-        return cls(
-            enabled=raw.get("enabled", defaults.enabled),
-            policy_version=raw.get("policy_version", defaults.policy_version),
-            minimum_frequency_hz=raw.get(
-                "minimum_frequency_hz", defaults.minimum_frequency_hz
-            ),
-            minimum_legacy_hann_spectrum_score=raw.get(
-                "minimum_legacy_hann_spectrum_score",
-                defaults.minimum_legacy_hann_spectrum_score,
-            ),
-            minimum_local_mean_ratio=raw.get(
-                "minimum_local_mean_ratio", defaults.minimum_local_mean_ratio
-            ),
-            minimum_local_standardized_score=raw.get(
-                "minimum_local_standardized_score",
-                defaults.minimum_local_standardized_score,
-            ),
-            widespread_channel_fraction=raw.get(
-                "widespread_channel_fraction",
-                defaults.widespread_channel_fraction,
-            ),
-            widespread_min_channels=raw.get(
-                "widespread_min_channels", defaults.widespread_min_channels
-            ),
-            notch_half_width_hz=raw.get(
-                "notch_half_width_hz", defaults.notch_half_width_hz
-            ),
-            noise_window_bins=raw.get(
-                "noise_window_bins", defaults.noise_window_bins
-            ),
-            noise_candidate_bins=raw.get(
-                "noise_candidate_bins", defaults.noise_candidate_bins
-            ),
-            noise_retained_bins=raw.get(
-                "noise_retained_bins", defaults.noise_retained_bins
-            ),
-        )
+        defaults = _RAW_SPECTRAL_DEFAULTS if cls is RawSpectralScreeningSettings else RawSpectralScreeningSettings.to_manifest(cls())
+        return cls(**_screening_values(raw, defaults, "raw_spectral_screening"))
 
     def to_manifest(self) -> dict[str, object]:
         return {
@@ -372,6 +275,14 @@ class RawSpectralScreeningSettings:
 
     def with_enabled(self, enabled: bool) -> "RawSpectralScreeningSettings":
         return replace(self, enabled=enabled)
+
+
+_SUMMED_BCA_DEFAULTS = {item.name: item.default for item in fields(SummedBcaScreeningSettings)}
+_RAW_SPECTRAL_DEFAULTS = {item.name: item.default for item in fields(RawSpectralScreeningSettings)}
+_LOCKED_SPECTRAL_THRESHOLDS = tuple(
+    (name, default) for name, default in _RAW_SPECTRAL_DEFAULTS.items()
+    if name not in {"enabled", "policy_version"}
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -416,25 +327,13 @@ class ExperimentalQcSettings:
             "interpolation_burden_review_enabled",
             "snr_spectral_screening_enabled",
             "stats_dv_screening_enabled",
+            "condition_specific_interpolation_enabled",
+            "kurtosis_review_auto_interpolate_extreme",
         ):
             object.__setattr__(
                 self, field_name,
                 _coerce_bool(getattr(self, field_name), field_name=field_name),
             )
-        object.__setattr__(
-            self, "condition_specific_interpolation_enabled",
-            _coerce_bool(
-                self.condition_specific_interpolation_enabled,
-                field_name="condition_specific_interpolation_enabled",
-            ),
-        )
-        object.__setattr__(
-            self, "kurtosis_review_auto_interpolate_extreme",
-            _coerce_bool(
-                self.kurtosis_review_auto_interpolate_extreme,
-                field_name="kurtosis_review_auto_interpolate_extreme",
-            ),
-        )
 
     @classmethod
     def from_manifest(cls, raw: Mapping[str, Any]) -> "ExperimentalQcSettings":

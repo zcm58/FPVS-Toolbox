@@ -140,6 +140,17 @@ _REMOVED_ELECTRODE_CHOICE_METADATA_KEYS = (
     "removed_electrode_detection_choice_status",
     "removed_electrode_detection_choice_source",
 )
+_PENDING_CHOICE_SOURCES = {
+    REMOVED_ELECTRODE_DETECTION_CHOICE_SOURCE_LEGACY_MISSING,
+    REMOVED_ELECTRODE_DETECTION_CHOICE_SOURCE_INVALID_SAVED_VALUE,
+}
+_DETECTOR_CHOICE_SOURCES = _PENDING_CHOICE_SOURCES | {
+    REMOVED_ELECTRODE_DETECTION_CHOICE_SOURCE_NEW_PROJECT_DEFAULT_OFF,
+    REMOVED_ELECTRODE_DETECTION_CHOICE_SOURCE_SAVED_MODE,
+    REMOVED_ELECTRODE_DETECTION_CHOICE_SOURCE_LEGACY_BOOLEAN,
+    REMOVED_ELECTRODE_DETECTION_CHOICE_SOURCE_FPVS_STUDIO_IMPORT,
+    REMOVED_ELECTRODE_DETECTION_CHOICE_SOURCE_USER_CONFIRMED,
+}
 REMOVED_ELECTRODE_DETECTION_CHOICE_CANONICAL_KEYS = (
     "removed_electrode_detection_mode",
     "auto_detect_removed_electrodes",
@@ -504,166 +515,57 @@ def _normalize_explicit_removed_electrode_mode(value: Any) -> str | None:
     return None
 
 
+def _legacy_detector_boolean_mode(value: Any) -> str | None:
+    try:
+        enabled = _coerce_bool(value, default=False, field="auto_detect_removed_electrodes")
+    except ValueError:
+        return None
+    return REMOVED_ELECTRODE_DETECTION_MODE_AUTO if enabled else REMOVED_ELECTRODE_DETECTION_MODE_OFF
+
+
 def _normalize_removed_electrode_detection_choice(
     source: Mapping[str, Any],
     normalized: Dict[str, Any],
 ) -> None:
     """Resolve detector choice without mistaking a missing legacy value for Auto."""
 
-    mode_present, mode_raw = _first_present_nonblank_value(
-        source,
-        _REMOVED_ELECTRODE_MODE_ALIASES,
-    )
-    boolean_present, boolean_raw = _first_present_nonblank_value(
-        source,
-        _REMOVED_ELECTRODE_LEGACY_BOOLEAN_ALIASES,
-    )
-    explicit_mode = (
-        _normalize_explicit_removed_electrode_mode(mode_raw)
-        if mode_present
-        else None
-    )
-    boolean_mode: str | None = None
-    if boolean_present:
-        try:
-            boolean_enabled = _coerce_bool(
-                boolean_raw,
-                default=False,
-                field="auto_detect_removed_electrodes",
-            )
-        except ValueError:
-            pass
-        else:
-            boolean_mode = (
-                REMOVED_ELECTRODE_DETECTION_MODE_AUTO
-                if boolean_enabled
-                else REMOVED_ELECTRODE_DETECTION_MODE_OFF
-            )
-    metadata_present = any(
-        key in source for key in _REMOVED_ELECTRODE_CHOICE_METADATA_KEYS
-    )
+    mode_present, mode_raw = _first_present_nonblank_value(source, _REMOVED_ELECTRODE_MODE_ALIASES)
+    explicit_mode = _normalize_explicit_removed_electrode_mode(mode_raw)
+    boolean_present, boolean_raw = _first_present_nonblank_value(source, _REMOVED_ELECTRODE_LEGACY_BOOLEAN_ALIASES)
+    boolean_mode = _legacy_detector_boolean_mode(boolean_raw) if boolean_present else None
 
+    metadata_present = any(key in source for key in _REMOVED_ELECTRODE_CHOICE_METADATA_KEYS)
+    previous_status = previous_source = previous_version = ""
     if metadata_present:
-        version = str(
-            source.get("removed_electrode_detection_choice_schema_version") or ""
-        ).strip()
-        status = str(
-            source.get("removed_electrode_detection_choice_status") or ""
-        ).strip()
-        choice_source = str(
-            source.get("removed_electrode_detection_choice_source") or ""
-        ).strip()
-        valid_sources = {
-            REMOVED_ELECTRODE_DETECTION_CHOICE_SOURCE_NEW_PROJECT_DEFAULT_OFF,
-            REMOVED_ELECTRODE_DETECTION_CHOICE_SOURCE_SAVED_MODE,
-            REMOVED_ELECTRODE_DETECTION_CHOICE_SOURCE_LEGACY_BOOLEAN,
-            REMOVED_ELECTRODE_DETECTION_CHOICE_SOURCE_LEGACY_MISSING,
-            REMOVED_ELECTRODE_DETECTION_CHOICE_SOURCE_INVALID_SAVED_VALUE,
-            REMOVED_ELECTRODE_DETECTION_CHOICE_SOURCE_FPVS_STUDIO_IMPORT,
-            REMOVED_ELECTRODE_DETECTION_CHOICE_SOURCE_USER_CONFIRMED,
-        }
-        valid_statuses = {
-            REMOVED_ELECTRODE_DETECTION_CHOICE_STATUS_READY,
-            REMOVED_ELECTRODE_DETECTION_CHOICE_STATUS_CONFIRMATION_REQUIRED,
-        }
-        metadata_is_valid = (
-            version == REMOVED_ELECTRODE_DETECTION_CHOICE_SCHEMA_VERSION
-            and status in valid_statuses
-            and choice_source in valid_sources
-            and (
-                status != REMOVED_ELECTRODE_DETECTION_CHOICE_STATUS_CONFIRMATION_REQUIRED
-                or choice_source
-                in {
-                    REMOVED_ELECTRODE_DETECTION_CHOICE_SOURCE_LEGACY_MISSING,
-                    REMOVED_ELECTRODE_DETECTION_CHOICE_SOURCE_INVALID_SAVED_VALUE,
-                }
-            )
-            and (
-                status != REMOVED_ELECTRODE_DETECTION_CHOICE_STATUS_READY
-                or explicit_mode is not None
-                or boolean_mode is not None
-            )
+        previous_version, previous_status, previous_source = (
+            str(source.get(key) or "").strip() for key in _REMOVED_ELECTRODE_CHOICE_METADATA_KEYS
         )
-        if metadata_is_valid:
-            if (
-                status
-                == REMOVED_ELECTRODE_DETECTION_CHOICE_STATUS_CONFIRMATION_REQUIRED
-            ):
-                resolved_mode = REMOVED_ELECTRODE_DETECTION_MODE_OFF
-            else:
-                resolved_mode = explicit_mode or boolean_mode
-        elif (
-            status
-            == REMOVED_ELECTRODE_DETECTION_CHOICE_STATUS_CONFIRMATION_REQUIRED
-        ):
-            # A recorded pending choice is never converted into consent merely
-            # because the provisional Off/Auto compatibility field is present.
-            version = REMOVED_ELECTRODE_DETECTION_CHOICE_SCHEMA_VERSION
-            status = REMOVED_ELECTRODE_DETECTION_CHOICE_STATUS_CONFIRMATION_REQUIRED
-            choice_source = (
-                choice_source
-                if choice_source
-                in {
-                    REMOVED_ELECTRODE_DETECTION_CHOICE_SOURCE_LEGACY_MISSING,
-                    REMOVED_ELECTRODE_DETECTION_CHOICE_SOURCE_INVALID_SAVED_VALUE,
-                }
-                else REMOVED_ELECTRODE_DETECTION_CHOICE_SOURCE_INVALID_SAVED_VALUE
-            )
-            resolved_mode = REMOVED_ELECTRODE_DETECTION_MODE_OFF
-        elif explicit_mode is not None:
-            # Recover a partially written/corrupt provenance record from the
-            # valid saved behavior without discarding unrelated preprocessing.
-            version = REMOVED_ELECTRODE_DETECTION_CHOICE_SCHEMA_VERSION
-            status = REMOVED_ELECTRODE_DETECTION_CHOICE_STATUS_READY
-            choice_source = REMOVED_ELECTRODE_DETECTION_CHOICE_SOURCE_SAVED_MODE
-            resolved_mode = explicit_mode
-        elif boolean_mode is not None:
-            version = REMOVED_ELECTRODE_DETECTION_CHOICE_SCHEMA_VERSION
-            status = REMOVED_ELECTRODE_DETECTION_CHOICE_STATUS_READY
-            choice_source = REMOVED_ELECTRODE_DETECTION_CHOICE_SOURCE_LEGACY_BOOLEAN
-            resolved_mode = boolean_mode
-        else:
-            version = REMOVED_ELECTRODE_DETECTION_CHOICE_SCHEMA_VERSION
-            status = REMOVED_ELECTRODE_DETECTION_CHOICE_STATUS_CONFIRMATION_REQUIRED
-            choice_source = (
-                REMOVED_ELECTRODE_DETECTION_CHOICE_SOURCE_INVALID_SAVED_VALUE
-            )
-            resolved_mode = REMOVED_ELECTRODE_DETECTION_MODE_OFF
-    elif explicit_mode is not None:
-        version = REMOVED_ELECTRODE_DETECTION_CHOICE_SCHEMA_VERSION
-        status = REMOVED_ELECTRODE_DETECTION_CHOICE_STATUS_READY
-        choice_source = REMOVED_ELECTRODE_DETECTION_CHOICE_SOURCE_SAVED_MODE
-        resolved_mode = explicit_mode
-    elif boolean_present:
-        version = REMOVED_ELECTRODE_DETECTION_CHOICE_SCHEMA_VERSION
-        if boolean_mode is None:
-            status = (
-                REMOVED_ELECTRODE_DETECTION_CHOICE_STATUS_CONFIRMATION_REQUIRED
-            )
-            choice_source = (
-                REMOVED_ELECTRODE_DETECTION_CHOICE_SOURCE_INVALID_SAVED_VALUE
-            )
-            resolved_mode = REMOVED_ELECTRODE_DETECTION_MODE_OFF
-        else:
-            status = REMOVED_ELECTRODE_DETECTION_CHOICE_STATUS_READY
-            choice_source = (
-                REMOVED_ELECTRODE_DETECTION_CHOICE_SOURCE_LEGACY_BOOLEAN
-            )
-            resolved_mode = boolean_mode
-    elif mode_present:
-        version = REMOVED_ELECTRODE_DETECTION_CHOICE_SCHEMA_VERSION
+
+    resolved_mode = explicit_mode or boolean_mode
+    if previous_status == REMOVED_ELECTRODE_DETECTION_CHOICE_STATUS_CONFIRMATION_REQUIRED:
+        # A provisional Off/Auto value never overrides a recorded pending choice.
+        status = previous_status
+        choice_source = (previous_source if previous_source in _PENDING_CHOICE_SOURCES
+                         else REMOVED_ELECTRODE_DETECTION_CHOICE_SOURCE_INVALID_SAVED_VALUE)
+        resolved_mode = REMOVED_ELECTRODE_DETECTION_MODE_OFF
+    elif resolved_mode is None:
         status = REMOVED_ELECTRODE_DETECTION_CHOICE_STATUS_CONFIRMATION_REQUIRED
         choice_source = (
             REMOVED_ELECTRODE_DETECTION_CHOICE_SOURCE_INVALID_SAVED_VALUE
+            if mode_present or boolean_present or metadata_present
+            else REMOVED_ELECTRODE_DETECTION_CHOICE_SOURCE_LEGACY_MISSING
         )
         resolved_mode = REMOVED_ELECTRODE_DETECTION_MODE_OFF
     else:
-        version = REMOVED_ELECTRODE_DETECTION_CHOICE_SCHEMA_VERSION
-        status = REMOVED_ELECTRODE_DETECTION_CHOICE_STATUS_CONFIRMATION_REQUIRED
-        choice_source = REMOVED_ELECTRODE_DETECTION_CHOICE_SOURCE_LEGACY_MISSING
-        resolved_mode = REMOVED_ELECTRODE_DETECTION_MODE_OFF
+        status = REMOVED_ELECTRODE_DETECTION_CHOICE_STATUS_READY
+        if (previous_version == REMOVED_ELECTRODE_DETECTION_CHOICE_SCHEMA_VERSION
+                and previous_status == status and previous_source in _DETECTOR_CHOICE_SOURCES):
+            choice_source = previous_source
+        else:
+            # Recover the provenance of a partial/legacy record from the saved mode.
+            choice_source = (REMOVED_ELECTRODE_DETECTION_CHOICE_SOURCE_SAVED_MODE if explicit_mode
+                             else REMOVED_ELECTRODE_DETECTION_CHOICE_SOURCE_LEGACY_BOOLEAN)
 
-    normalized["removed_electrode_detection_mode"] = resolved_mode
     if resolved_mode == REMOVED_ELECTRODE_DETECTION_MODE_MANUAL:
         # ``Manual`` was the legacy mutually exclusive mode.  The v3 control
         # separates it into automatic detection Off plus an independently
@@ -674,7 +576,7 @@ def _normalize_removed_electrode_detection_choice(
         resolved_mode == REMOVED_ELECTRODE_DETECTION_MODE_AUTO
     )
     normalized["removed_electrode_detection_mode"] = resolved_mode
-    normalized["removed_electrode_detection_choice_schema_version"] = version
+    normalized["removed_electrode_detection_choice_schema_version"] = REMOVED_ELECTRODE_DETECTION_CHOICE_SCHEMA_VERSION
     normalized["removed_electrode_detection_choice_status"] = status
     normalized["removed_electrode_detection_choice_source"] = choice_source
 
@@ -697,17 +599,7 @@ def removed_electrode_detection_choice_was_saved(
         source,
         _REMOVED_ELECTRODE_LEGACY_BOOLEAN_ALIASES,
     )
-    if not boolean_present:
-        return False
-    try:
-        _coerce_bool(
-            boolean_raw,
-            default=False,
-            field="auto_detect_removed_electrodes",
-        )
-    except ValueError:
-        return False
-    return True
+    return boolean_present and _legacy_detector_boolean_mode(boolean_raw) is not None
 
 
 def _coerce_float(value: Any, *, default: float, field: str) -> float:
@@ -1085,7 +977,7 @@ def normalize_preprocessing_settings(
         if "processing_pipeline" in source else None
     )
     hardware = normalize_hardware_settings(source)
-    platform = resolve_hardware(source).platform
+    platform = hardware.get("hardware_platform", "biosemi")
     recorded_geometry = platform in RECORDED_GEOMETRY_PLATFORMS
     unicorn = platform == "unicorn"
     normalized: Dict[str, Any] = {}

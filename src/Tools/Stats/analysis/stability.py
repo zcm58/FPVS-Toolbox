@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from functools import partial
 from typing import Sequence
 
 import numpy as np
@@ -232,6 +233,7 @@ def _cell_rows(
 class _SortedCell:
     values: np.ndarray
     participants: pd.Series
+    string_positions: dict[str, int] | None
 
     @classmethod
     def from_rows(cls, frame: pd.DataFrame, subject_col: str) -> _SortedCell:
@@ -242,9 +244,19 @@ class _SortedCell:
         ordered_indices = finite_indices[
             np.argsort(values[finite_indices], kind="stable")
         ]
-        return cls(values[ordered_indices], frame[subject_col].iloc[ordered_indices])
+        participants = frame[subject_col].iloc[ordered_indices]
+        # Project participant IDs are strings and the input grain is unique.
+        # Index their positions once; pandas retains comparison semantics for other ID types.
+        ids = participants.tolist()
+        positions = {name: i for i, name in enumerate(ids)} if all(type(name) is str for name in ids) else None
+        return cls(values[ordered_indices], participants, positions)
 
     def without(self, participant: object) -> tuple[np.ndarray, bool]:
+        if self.string_positions is not None and type(participant) is str:
+            position = self.string_positions.get(participant)
+            if position is None:
+                return self.values, False
+            return np.delete(self.values, position), True
         omitted = self.participants.eq(participant).to_numpy(dtype=bool)
         if omitted.any():
             return self.values[~omitted], True
@@ -617,87 +629,10 @@ def run_one_sample_leave_one_out_stability(
         roi_col=roi_col,
         analysis_scope=analysis_scope,
     )
-    prepared.frame["_stability_condition"] = prepared.frame[condition_col]
-    prepared.frame["_stability_roi"] = prepared.frame[roi_col]
-    sorted_cells: dict[tuple[object, object], _SortedCell] = {}
-    full_by_cell: dict[tuple[object, object], dict[str, object]] = {}
-    for condition, roi in prepared.cells:
-        cell = _cell_rows(
-            prepared.frame,
-            condition=condition,
-            roi=roi,
-            condition_col=condition_col,
-            roi_col=roi_col,
-        )
-        sorted_cell = _SortedCell.from_rows(cell, subject_col)
-        sorted_cells[(condition, roi)] = sorted_cell
-        full_by_cell[(condition, roi)] = _one_sample_statistics(
-            sorted_cell.values,
-            null_value=numeric_null,
-            alpha=numeric_alpha,
-        )
-
-    rows: list[dict[str, object]] = []
-    for omitted in prepared.participants:
-        for condition, roi in prepared.cells:
-            values, omitted_finite = sorted_cells[(condition, roi)].without(omitted)
-            omitted_stats = _one_sample_statistics(
-                values,
-                null_value=numeric_null,
-                alpha=numeric_alpha,
-            )
-            full = full_by_cell[(condition, roi)]
-            delta = float(omitted_stats["estimate"]) - float(full["estimate"])
-            rows.append(
-                {
-                    "analysis_kind": "one_sample_mean",
-                    "analysis_scope": prepared.analysis_scope,
-                    "condition": condition,
-                    "roi": roi,
-                    "omitted_participant": omitted,
-                    "omitted_group": pd.NA,
-                    "omitted_participant_had_finite_value": omitted_finite,
-                    "estimand": f"cell mean minus {numeric_null:g}",
-                    "null_value": numeric_null,
-                    "full_estimate": full["estimate"],
-                    "estimate_after_omission": omitted_stats["estimate"],
-                    "delta_from_full": delta,
-                    "abs_delta_from_full": abs(delta),
-                    "n_after_omission": omitted_stats["n"],
-                    "test_statistic_after_omission": omitted_stats[
-                        "test_statistic"
-                    ],
-                    "degrees_of_freedom_after_omission": omitted_stats[
-                        "degrees_of_freedom"
-                    ],
-                    "p_raw_after_omission": omitted_stats["p_raw"],
-                    "reject_raw_after_omission": omitted_stats["reject_raw"],
-                    "inference_status": omitted_stats["inference_status"],
-                    "status_code": omitted_stats["status_code"],
-                    "omission_unit": OMISSION_UNIT,
-                    "formal_hypothesis_correction": False,
-                }
-            )
-    details = _add_shift_ranks(pd.DataFrame(rows))
-    estimand = f"cell mean minus {numeric_null:g}"
-    summaries = _stability_summary_rows(
-        details=details,
-        full_by_cell=full_by_cell,
-        prepared=prepared,
-        alpha=numeric_alpha,
-        analysis_kind="one_sample_mean",
-        estimand=estimand,
-        common_fields={"null_value": numeric_null},
+    return _leave_one_out(
+        prepared, subject_col=subject_col, condition_col=condition_col, roi_col=roi_col,
+        alpha=numeric_alpha, null_value=numeric_null,
     )
-    metadata = _metadata_frame(
-        prepared=prepared,
-        analysis_kind="one_sample_mean",
-        estimand=estimand,
-        test_method="two-sided one-sample t-test",
-        alpha=numeric_alpha,
-        extra={"null_value": numeric_null},
-    )
-    return LeaveOneOutStabilityResult(details, summaries, metadata)
 
 
 def _validate_groups(
@@ -811,110 +746,98 @@ def run_two_group_leave_one_out_stability(
         roi_col=roi_col,
         analysis_scope=analysis_scope,
     )
-    prepared.frame["_stability_condition"] = prepared.frame[condition_col]
-    prepared.frame["_stability_roi"] = prepared.frame[roi_col]
-    participant_groups = (
-        prepared.frame[
-            [subject_col, "_stability_group"]
-        ]
-        .drop_duplicates()
-        .set_index(subject_col)["_stability_group"]
-        .to_dict()
+    return _leave_one_out(
+        prepared, subject_col=subject_col, condition_col=condition_col, roi_col=roi_col,
+        alpha=numeric_alpha, groups=(group_a, group_b),
     )
 
-    sorted_cells: dict[tuple[object, object], tuple[_SortedCell, _SortedCell]] = {}
-    full_by_cell: dict[tuple[object, object], dict[str, object]] = {}
-    group_a_key, group_b_key = group_a.casefold(), group_b.casefold()
-    for condition, roi in prepared.cells:
-        cell = _cell_rows(
-            prepared.frame,
-            condition=condition,
-            roi=roi,
-            condition_col=condition_col,
-            roi_col=roi_col,
-        )
-        groups = cell["_stability_group"].str.casefold()
-        cell_a = _SortedCell.from_rows(cell[groups.eq(group_a_key)], subject_col)
-        cell_b = _SortedCell.from_rows(cell[groups.eq(group_b_key)], subject_col)
-        sorted_cells[(condition, roi)] = (cell_a, cell_b)
-        full_by_cell[(condition, roi)] = _welch_statistics(
-            cell_a.values,
-            cell_b.values,
-            alpha=numeric_alpha,
+
+def _leave_one_out(
+    prepared: _PreparedData, *, subject_col: str, condition_col: str, roi_col: str,
+    alpha: float, null_value: float = 0.0, groups: tuple[str, str] | None = None,
+) -> LeaveOneOutStabilityResult:
+    """Recompute each cell after each omission and retain its design-specific columns."""
+    frame = prepared.frame
+    frame["_stability_condition"] = frame[condition_col]
+    frame["_stability_roi"] = frame[roi_col]
+    if groups is None:
+        calculate = partial(_one_sample_statistics, null_value=null_value, alpha=alpha)
+        analysis_kind = "one_sample_mean"
+        test_method = "two-sided one-sample t-test"
+        estimand = f"cell mean minus {null_value:g}"
+        group_fields = {}
+        null_fields = {"null_value": null_value}
+        metadata_fields = null_fields
+        counts = ("n",)
+        participant_groups = {}
+    else:
+        calculate = partial(_welch_statistics, alpha=alpha)
+        group_a, group_b = groups
+        group_keys = (group_a.casefold(), group_b.casefold())
+        analysis_kind = "two_group_welch"
+        test_method = "two-sided Welch independent-samples t-test"
+        estimand = f"cell mean difference: {group_a} minus {group_b}"
+        group_fields = {"group_a": group_a, "group_b": group_b, "contrast": f"{group_a} - {group_b}"}
+        null_fields = {}
+        metadata_fields = {**group_fields, "sign_convention": "positive means group_a exceeds group_b"}
+        counts = ("n_group_a", "n_group_b")
+        participant_groups = (
+            frame[[subject_col, "_stability_group"]].drop_duplicates()
+            .set_index(subject_col)["_stability_group"].to_dict()
         )
 
-    rows: list[dict[str, object]] = []
+    samples_by_cell: dict[tuple[object, object], tuple[_SortedCell, ...]] = {}
+    full_by_cell: dict[tuple[object, object], dict[str, object]] = {}
+    for condition, roi in prepared.cells:
+        cell = _cell_rows(frame, condition=condition, roi=roi, condition_col=condition_col, roi_col=roi_col)
+        if groups is None:
+            samples = (_SortedCell.from_rows(cell, subject_col),)
+        else:
+            labels = cell["_stability_group"].str.casefold()
+            samples = tuple(_SortedCell.from_rows(cell[labels.eq(key)], subject_col) for key in group_keys)
+        samples_by_cell[condition, roi] = samples
+        full_by_cell[condition, roi] = calculate(*(sample.values for sample in samples))
+
+    rows = []
     for omitted in prepared.participants:
-        for condition, roi in prepared.cells:
-            cell_a, cell_b = sorted_cells[(condition, roi)]
-            values_a, omitted_finite_a = cell_a.without(omitted)
-            values_b, omitted_finite_b = cell_b.without(omitted)
-            omitted_stats = _welch_statistics(
-                values_a,
-                values_b,
-                alpha=numeric_alpha,
-            )
-            full = full_by_cell[(condition, roi)]
-            delta = float(omitted_stats["estimate"]) - float(full["estimate"])
-            rows.append(
-                {
-                    "analysis_kind": "two_group_welch",
-                    "analysis_scope": prepared.analysis_scope,
-                    "condition": condition,
-                    "roi": roi,
-                    "group_a": group_a,
-                    "group_b": group_b,
-                    "contrast": f"{group_a} - {group_b}",
-                    "omitted_participant": omitted,
-                    "omitted_group": participant_groups[omitted],
-                    "omitted_participant_had_finite_value": omitted_finite_a or omitted_finite_b,
-                    "estimand": f"cell mean difference: {group_a} minus {group_b}",
-                    "full_estimate": full["estimate"],
-                    "estimate_after_omission": omitted_stats["estimate"],
-                    "delta_from_full": delta,
-                    "abs_delta_from_full": abs(delta),
-                    "n_group_a_after_omission": omitted_stats["n_group_a"],
-                    "n_group_b_after_omission": omitted_stats["n_group_b"],
-                    "test_statistic_after_omission": omitted_stats[
-                        "test_statistic"
-                    ],
-                    "degrees_of_freedom_after_omission": omitted_stats[
-                        "degrees_of_freedom"
-                    ],
-                    "p_raw_after_omission": omitted_stats["p_raw"],
-                    "reject_raw_after_omission": omitted_stats["reject_raw"],
-                    "inference_status": omitted_stats["inference_status"],
-                    "status_code": omitted_stats["status_code"],
-                    "omission_unit": OMISSION_UNIT,
-                    "formal_hypothesis_correction": False,
-                }
-            )
+        for (condition, roi), samples in samples_by_cell.items():
+            remaining = [sample.without(omitted) for sample in samples]
+            stats = calculate(*(values for values, _ in remaining))
+            full = full_by_cell[condition, roi]["estimate"]
+            delta = float(stats["estimate"]) - float(full)
+            rows.append({
+                "analysis_kind": analysis_kind,
+                "analysis_scope": prepared.analysis_scope,
+                "condition": condition,
+                "roi": roi,
+                **group_fields,
+                "omitted_participant": omitted,
+                "omitted_group": participant_groups.get(omitted, pd.NA),
+                "omitted_participant_had_finite_value": any(present for _, present in remaining),
+                "estimand": estimand,
+                **null_fields,
+                "full_estimate": full,
+                "estimate_after_omission": stats["estimate"],
+                "delta_from_full": delta,
+                "abs_delta_from_full": abs(delta),
+                **{f"{key}_after_omission": stats[key] for key in counts},
+                "test_statistic_after_omission": stats["test_statistic"],
+                "degrees_of_freedom_after_omission": stats["degrees_of_freedom"],
+                "p_raw_after_omission": stats["p_raw"],
+                "reject_raw_after_omission": stats["reject_raw"],
+                "inference_status": stats["inference_status"],
+                "status_code": stats["status_code"],
+                "omission_unit": OMISSION_UNIT,
+                "formal_hypothesis_correction": False,
+            })
     details = _add_shift_ranks(pd.DataFrame(rows))
-    estimand = f"cell mean difference: {group_a} minus {group_b}"
-    common = {
-        "group_a": group_a,
-        "group_b": group_b,
-        "contrast": f"{group_a} - {group_b}",
-    }
     summaries = _stability_summary_rows(
-        details=details,
-        full_by_cell=full_by_cell,
-        prepared=prepared,
-        alpha=numeric_alpha,
-        analysis_kind="two_group_welch",
-        estimand=estimand,
-        common_fields=common,
+        details=details, full_by_cell=full_by_cell, prepared=prepared, alpha=alpha,
+        analysis_kind=analysis_kind, estimand=estimand, common_fields={**group_fields, **null_fields},
     )
     metadata = _metadata_frame(
-        prepared=prepared,
-        analysis_kind="two_group_welch",
-        estimand=estimand,
-        test_method="two-sided Welch independent-samples t-test",
-        alpha=numeric_alpha,
-        extra={
-            **common,
-            "sign_convention": "positive means group_a exceeds group_b",
-        },
+        prepared=prepared, analysis_kind=analysis_kind, estimand=estimand, test_method=test_method,
+        alpha=alpha, extra=metadata_fields,
     )
     return LeaveOneOutStabilityResult(details, summaries, metadata)
 

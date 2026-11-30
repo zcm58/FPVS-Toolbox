@@ -484,49 +484,10 @@ def estimate_condition_within_roi_contrasts(
 ) -> pd.DataFrame:
     """Estimate Condition contrasts within each ROI, equally weighted over Group."""
 
-    conditions = _as_levels(observed_data, condition_col, condition_levels)
-    rois = _as_levels(observed_data, roi_col, roi_levels)
-    pairs = _as_pairs(conditions, condition_pairs, factor_label="Condition")
-    groups = (
-        _as_levels(observed_data, group_col, group_levels)
-        if group_col is not None
-        else ()
-    )
-    specs: list[LMMContrastSpec] = []
-    for roi in rois:
-        for comparison, reference in pairs:
-            fixed = {roi_col: (roi,)}
-            if group_col is not None:
-                fixed[group_col] = groups
-            comparison_grid = _grid(
-                **{condition_col: (comparison,), **fixed}
-            )
-            reference_grid = _grid(
-                **{condition_col: (reference,), **fixed}
-            )
-            sign = f"{comparison} - {reference}"
-            specs.append(
-                LMMContrastSpec(
-                    contrast_id=f"condition_within_roi::{roi}::{sign}",
-                    contrast_type="condition_within_roi",
-                    comparison_grid=comparison_grid,
-                    reference_grid=reference_grid,
-                    comparison_level=comparison,
-                    reference_level=reference,
-                    contrast_sign=sign,
-                    estimand=(
-                        "Equal-weight model-estimated Condition contrast "
-                        f"within ROI {roi}: {sign}"
-                    ),
-                    context={"roi": roi},
-                )
-            )
-    return estimate_lmm_contrasts(
-        result,
-        observed_data,
-        specs,
-        participant_col=participant_col,
-        dv_col=dv_col,
+    return _estimate_simple_effects(
+        result, observed_data, compared_factor="Condition", requested_pairs=condition_pairs,
+        condition_col=condition_col, condition_levels=condition_levels, roi_col=roi_col, roi_levels=roi_levels,
+        group_col=group_col, group_levels=group_levels, participant_col=participant_col, dv_col=dv_col,
         ci_level=ci_level,
     )
 
@@ -548,46 +509,52 @@ def estimate_roi_within_condition_contrasts(
 ) -> pd.DataFrame:
     """Estimate ROI contrasts within each Condition, equally weighted over Group."""
 
+    return _estimate_simple_effects(
+        result, observed_data, compared_factor="ROI", requested_pairs=roi_pairs,
+        condition_col=condition_col, condition_levels=condition_levels, roi_col=roi_col, roi_levels=roi_levels,
+        group_col=group_col, group_levels=group_levels, participant_col=participant_col, dv_col=dv_col,
+        ci_level=ci_level,
+    )
+
+
+def _estimate_simple_effects(
+    result: object, observed_data: pd.DataFrame, *, compared_factor: Literal["Condition", "ROI"],
+    requested_pairs: Sequence[tuple[object, object]] | None, condition_col: str, roi_col: str,
+    condition_levels: Sequence[object] | None, roi_levels: Sequence[object] | None,
+    group_col: str | None, group_levels: Sequence[object] | None, participant_col: str,
+    dv_col: str | None, ci_level: float,
+) -> pd.DataFrame:
     conditions = _as_levels(observed_data, condition_col, condition_levels)
     rois = _as_levels(observed_data, roi_col, roi_levels)
-    pairs = _as_pairs(rois, roi_pairs, factor_label="ROI")
-    groups = (
-        _as_levels(observed_data, group_col, group_levels)
-        if group_col is not None
-        else ()
-    )
-    specs: list[LMMContrastSpec] = []
-    for condition in conditions:
+    if compared_factor == "Condition":
+        factor_col, factor_levels = condition_col, conditions
+        within, within_col, within_levels = "ROI", roi_col, rois
+    else:
+        factor_col, factor_levels = roi_col, rois
+        within, within_col, within_levels = "Condition", condition_col, conditions
+    pairs = _as_pairs(factor_levels, requested_pairs, factor_label=compared_factor)
+    groups = _as_levels(observed_data, group_col, group_levels) if group_col is not None else ()
+    contrast_type = f"{compared_factor.lower()}_within_{within.lower()}"
+    specs = []
+    for level in within_levels:
+        fixed = {within_col: (level,)}
+        if group_col is not None:
+            fixed[group_col] = groups
         for comparison, reference in pairs:
-            fixed = {condition_col: (condition,)}
-            if group_col is not None:
-                fixed[group_col] = groups
-            comparison_grid = _grid(**{roi_col: (comparison,), **fixed})
-            reference_grid = _grid(**{roi_col: (reference,), **fixed})
             sign = f"{comparison} - {reference}"
-            specs.append(
-                LMMContrastSpec(
-                    contrast_id=f"roi_within_condition::{condition}::{sign}",
-                    contrast_type="roi_within_condition",
-                    comparison_grid=comparison_grid,
-                    reference_grid=reference_grid,
-                    comparison_level=comparison,
-                    reference_level=reference,
-                    contrast_sign=sign,
-                    estimand=(
-                        "Equal-weight model-estimated ROI contrast within "
-                        f"Condition {condition}: {sign}"
-                    ),
-                    context={"condition": condition},
-                )
-            )
+            specs.append(LMMContrastSpec(
+                contrast_id=f"{contrast_type}::{level}::{sign}",
+                contrast_type=contrast_type,
+                comparison_grid=_grid(**{factor_col: (comparison,), **fixed}),
+                reference_grid=_grid(**{factor_col: (reference,), **fixed}),
+                comparison_level=comparison,
+                reference_level=reference,
+                contrast_sign=sign,
+                estimand=f"Equal-weight model-estimated {compared_factor} contrast within {within} {level}: {sign}",
+                context={within.lower(): level},
+            ))
     return estimate_lmm_contrasts(
-        result,
-        observed_data,
-        specs,
-        participant_col=participant_col,
-        dv_col=dv_col,
-        ci_level=ci_level,
+        result, observed_data, specs, participant_col=participant_col, dv_col=dv_col, ci_level=ci_level,
     )
 
 

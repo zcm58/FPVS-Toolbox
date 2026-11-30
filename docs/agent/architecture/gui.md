@@ -307,6 +307,8 @@ Primary paths:
   persistent Main App processing log. **Tools > Processing Log** opens the
   viewer. The activity page's **View log** button opens the same viewer while
   navigation is locked. A failed run with a recorded failure reason links to it from Home.
+  Processing, Scalp Maps and SNR Plots use the shared `components.LogDialog`
+  for the read-only viewer and buttons. Each tool controls its own log contents.
 - `src/Main_App/gui/roi_electrode_selector.py`: focused, settings-agnostic
   BioSemi64 map presentation. It owns the scalable nose-up map, accessible
   electrode controls, active-ROI styling, and color-ring visualization for

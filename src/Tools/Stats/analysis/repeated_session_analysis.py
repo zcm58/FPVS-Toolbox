@@ -19,6 +19,7 @@ from scipy import stats
 
 from Tools.Stats.analysis.inference_contracts import FamilySpec
 from Tools.Stats.analysis.multiple_comparisons import apply_family_correction
+from Tools.Stats.analysis.welch import welch_statistics
 from Tools.Stats.analysis.repeated_session_contracts import (
     FIXED_ORDER_CONFOUNDING,
     SESSION_PHASE_AT_VISIT_TERM,
@@ -729,110 +730,6 @@ def _effectively_zero_sd(sd: float, values: np.ndarray) -> bool:
     return bool(sd <= np.finfo(float).eps * scale * 8.0)
 
 
-def _hedges_g(
-    difference: float,
-    *,
-    n_a: int,
-    n_b: int,
-    variance_a: float,
-    variance_b: float,
-) -> float:
-    pooled_df = n_a + n_b - 2
-    if pooled_df <= 0:
-        return np.nan
-    pooled_variance = (
-        (n_a - 1) * variance_a + (n_b - 1) * variance_b
-    ) / pooled_df
-    if not np.isfinite(pooled_variance) or pooled_variance <= 0.0:
-        return np.nan
-    cohen_d = difference / np.sqrt(pooled_variance)
-    correction = 1.0 - (3.0 / (4.0 * pooled_df - 1.0))
-    return float(correction * cohen_d)
-
-
-def _welch_delta_statistics(
-    values_a: np.ndarray,
-    values_b: np.ndarray,
-    *,
-    alpha: float,
-) -> dict[str, object]:
-    n_a = int(values_a.size)
-    n_b = int(values_b.size)
-    mean_a = float(np.mean(values_a)) if n_a else np.nan
-    mean_b = float(np.mean(values_b)) if n_b else np.nan
-    sd_a = float(np.std(values_a, ddof=1)) if n_a >= 2 else np.nan
-    sd_b = float(np.std(values_b, ddof=1)) if n_b >= 2 else np.nan
-    difference = mean_a - mean_b if n_a and n_b else np.nan
-    result: dict[str, object] = {
-        "n_pairs_group_a": n_a,
-        "mean_delta_group_a": mean_a,
-        "sd_delta_group_a": sd_a,
-        "n_pairs_group_b": n_b,
-        "mean_delta_group_b": mean_b,
-        "sd_delta_group_b": sd_b,
-        "estimate_delta_difference_group_a_minus_group_b": difference,
-        "standard_error": np.nan,
-        "welch_t": np.nan,
-        "welch_df": np.nan,
-        "p_raw": np.nan,
-        "ci_difference_low": np.nan,
-        "ci_difference_high": np.nan,
-        "hedges_g": np.nan,
-        "inference_status": "not_estimable",
-        "status_code": "insufficient_complete_pairs",
-    }
-    if n_a < 2 or n_b < 2:
-        return result
-    variance_a = sd_a**2
-    variance_b = sd_b**2
-    term_a = variance_a / n_a
-    term_b = variance_b / n_b
-    se_squared = term_a + term_b
-    if not np.isfinite(se_squared) or se_squared <= 0.0:
-        result["status_code"] = "zero_or_invalid_standard_error"
-        return result
-    denominator = (term_a**2) / (n_a - 1) + (term_b**2) / (n_b - 1)
-    if not np.isfinite(denominator) or denominator <= 0.0:
-        result["status_code"] = "invalid_welch_degrees_of_freedom"
-        return result
-    welch_df = se_squared**2 / denominator
-    standard_error = float(np.sqrt(se_squared))
-    welch_t = float(difference / standard_error)
-    p_raw = float(2.0 * stats.t.sf(abs(welch_t), df=welch_df))
-    critical = float(stats.t.ppf(1.0 - alpha / 2.0, df=welch_df))
-    margin = critical * standard_error
-    finite_results = (
-        welch_df,
-        welch_t,
-        p_raw,
-        difference - margin,
-        difference + margin,
-    )
-    if not all(np.isfinite(value) for value in finite_results):
-        result["status_code"] = "invalid_welch_result"
-        return result
-    result.update(
-        {
-            "standard_error": standard_error,
-            "welch_t": welch_t,
-            "welch_df": float(welch_df),
-            "p_raw": p_raw,
-            "ci_difference_low": float(difference - margin),
-            "ci_difference_high": float(difference + margin),
-            "hedges_g": _hedges_g(
-                difference,
-                n_a=n_a,
-                n_b=n_b,
-                variance_a=variance_a,
-                variance_b=variance_b,
-            ),
-            "inference_status": "estimated",
-            "status_code": "ok",
-        }
-    )
-    return result
-
-
 def _paired_delta_statistics(
     values: np.ndarray,
     *,
@@ -978,10 +875,11 @@ def run_repeated_session_analysis(
             "fallback_method": "none",
         }
         row.update(
-            _welch_delta_statistics(
+            welch_statistics(
                 values_by_group[group_a],
                 values_by_group[group_b],
                 alpha=contract.alpha,
+                visit_changes=True,
             )
         )
         primary_rows.append(row)
