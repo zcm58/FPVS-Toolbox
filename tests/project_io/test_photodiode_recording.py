@@ -27,6 +27,19 @@ def _run(path, channel="Diode", code=4, **opts):
     return review.review_photodiode(path, channel=channel, **(args | opts))
 
 
+def test_bdf_preview_suggests_only_observed_status_words_and_allows_later_codes(tmp_path):
+    records = 32
+    status = [[0xFF0007, 0, 0, 5]] * 30 + [[0, 22, 0, 0]] * 2
+    path = write_bdf(tmp_path / "preview.bdf", variant="BDF", eeg_names=("Diode",),
+                     samples_per_record=4, record_onsets=tuple(map(str, range(records))),
+                     signal_values={"Status": status})
+    source = review.inspect_photodiode_source(path, include_marker_codes=True)
+    assert source.marker_codes == (5, 0x10007)
+    assert review.inspect_photodiode_source(path).marker_codes == ()
+    late = _run(path, code=22, expected_source=source)
+    assert [m.marker_sample for m in late.matches] == [121, 125]
+
+
 def test_bdf_matches_source_table_samples_across_read_boundaries(tmp_path, monkeypatch):
     path = _bdf(tmp_path / "native.bdf")
     original = path.read_bytes()
@@ -46,7 +59,8 @@ def test_bdf_matches_source_table_samples_across_read_boundaries(tmp_path, monke
 def test_brainvision_calibration_and_marker_namespace(tmp_path, writer):
     path, _ = writer(tmp_path)
     snapshot = {p.name: hashlib.sha256(p.read_bytes()).digest() for p in tmp_path.iterdir()}
-    source = review.inspect_photodiode_source(path)
+    source = review.inspect_photodiode_source(path, include_marker_codes=True)
+    assert source.marker_codes == (1, 2)
     assert source.channels == ("Fz", "Cz")
     result = _run(path, "Fz", 1, low_uv=.25, high_uv=1.5, max_delay_ms=3, expected_source=source)
     assert result.minimum_uv == 0. and result.maximum_uv == pytest.approx(9.)

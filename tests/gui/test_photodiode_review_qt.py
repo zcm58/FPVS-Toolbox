@@ -1,82 +1,177 @@
-from pathlib import Path
 from threading import Event, get_ident
 from time import monotonic, sleep
 from types import SimpleNamespace
 
+import pytest
+
 from Main_App.gui import photodiode_review as gui
 from Main_App.io import photodiode_recording
+from tests.bdf_factory import write_bdf
 
 
-def test_review_uses_selected_channel_and_settings_and_clears_stale_result(qtbot, tmp_path, monkeypatch):
+def test_biosemi_file_to_single_workbook_from_dialog(qtbot, tmp_path, monkeypatch):
+    from openpyxl import load_workbook
+
+    signal, status = [0] * 1000, [0] * 1000
+    for marker in (100, 300, 500, 700):
+        status[marker] = 7
+        signal[marker + 12:marker + 47] = [100] * 35
+    source = write_bdf(
+        tmp_path / "diode.bdf", variant="BDF", record_onsets=("0",),
+        samples_per_record=1000, eeg_names=("Erg1",), signal_values={"Erg1": [signal], "Status": [status]},
+    )
+    original = source.read_bytes()
+    destination = tmp_path / "timing.xlsx"
+    opened = []
+    monkeypatch.setattr(gui.QFileDialog, "getOpenFileName", lambda *a: (str(source), ""))
+    monkeypatch.setattr(gui.QFileDialog, "getSaveFileName", lambda *a, **kw: (str(destination), ""))
+    monkeypatch.setattr(gui, "open_path_in_file_manager", lambda path: opened.append(path) or True)
+    dialog = gui.PhotodiodeReview()
+    qtbot.addWidget(dialog)
+    dialog.show()
+    dialog.picker.button.click()
+    qtbot.waitUntil(lambda: dialog.fields.isEnabled(), timeout=15000)
+    dialog.channel.setCurrentText("Erg1")
+    dialog.code.setCurrentIndex(dialog.code.findText("7"))
+    dialog.polarity.setCurrentIndex(0)
+    dialog.analyze.click()
+    qtbot.waitUntil(dialog.open_report.isEnabled, timeout=15000)
+    dialog.open_report.click()
+    assert opened == [destination] and source.read_bytes() == original
+    assert set(tmp_path.iterdir()) == {source, destination}
+    book = load_workbook(destination, read_only=True, data_only=True)
+    try:
+        assert book.sheetnames == ["Overview", "Marker details"]
+        summary = dict(book["Overview"].values)
+        assert summary["Threshold selection"] == "Automatic"
+        assert summary["Matched"] == 4 and summary["Median delay (ms)"] == 12
+        assert [row[2] for row in list(book["Marker details"].values)[1:]] == [12] * 4
+    finally:
+        book.close()
+
+
+@pytest.fixture
+def review_dialog(qtbot, tmp_path, monkeypatch):
     selected = tmp_path / "recording.bdf"
-    source = SimpleNamespace(path=selected, channels=("EXG1", "Photo"), sfreq=512, n_samples=2048)
-    match = SimpleNamespace(marker_sample=40, edge_sample=43, latency_ms=5.859375, status="matched", candidate_count=1)
-    report = SimpleNamespace(matches=(match,), minimum_uv=-210, maximum_uv=600, edge_count=1)
-    worker_threads = []
-    parameters = {}
-    exports = []
+    source = SimpleNamespace(path=selected, channels=("EXG1", "Photo"), marker_codes=(5, 23))
+    destination = tmp_path / "timing.xlsx"
+    captured = {}
+    threads = []
+    report = SimpleNamespace(matches=[SimpleNamespace(status="matched"), SimpleNamespace(status="missing")])
 
-    def inspect(path):
-        assert path == selected
-        worker_threads.append(get_ident())
+    def inspect(path, *, include_marker_codes):
+        assert path == selected and include_marker_codes
+        threads.append(get_ident())
         return source
 
     def review(path, **settings):
         assert path == selected
-        worker_threads.append(get_ident())
-        parameters.update(settings)
+        captured.update(settings)
+        threads.append(get_ident())
         return report
 
-    def save(path, result):
-        worker_threads.append(get_ident())
-        exports.append((path, result))
+    def save(path, result, *, should_cancel):
+        assert result is report and should_cancel is captured["should_cancel"]
+        assert not should_cancel()
+        threads.append(get_ident())
+        with path.open("xb") as stream:
+            stream.write(b"synthetic workbook")
 
     monkeypatch.setattr(gui.QFileDialog, "getOpenFileName", lambda *a: (str(selected), ""))
+    monkeypatch.setattr(gui.QFileDialog, "getSaveFileName", lambda *a, **kw: (str(destination), ""))
     monkeypatch.setattr(photodiode_recording, "inspect_photodiode_source", inspect)
     monkeypatch.setattr(photodiode_recording, "review_photodiode", review)
-    monkeypatch.setattr(gui, "write_photodiode_csv", save)
+    monkeypatch.setattr(gui, "write_photodiode_workbook", save)
     dialog = gui.PhotodiodeReview()
     qtbot.addWidget(dialog)
     dialog.show()
     qtbot.waitExposed(dialog)
-    assert not dialog.analyze.isEnabled()
+    assert not dialog.open_report.isEnabled()
+    assert dialog.setup_help.isEnabled()
     dialog.picker.button.click()
     qtbot.waitUntil(lambda: dialog.fields.isEnabled())
-    assert dialog.channel.currentIndex() == -1
-    assert dialog.code.maximum() == 131071
+    assert dialog.channel.currentIndex() == dialog.polarity.currentIndex() == -1
+    assert dialog.code.currentText() == "" and not dialog.analyze.isEnabled()
+    assert [dialog.code.itemText(i) for i in range(dialog.code.count())] == ["5", "23"]
+    assert not dialog.advanced.isVisible()
+    assert "Ergo" in dialog.guidance.text()
     dialog.channel.setCurrentText("Photo")
-    dialog.code.setValue(99)
-    dialog.polarity.setCurrentIndex(1)
-    dialog.low.setText("-100")
+    dialog.polarity.setCurrentIndex(0)
+    dialog.code.setCurrentIndex(1)
+    return dialog, destination, source, captured, threads
+
+
+def test_guided_report_creates_and_opens_one_file(review_dialog, qtbot, monkeypatch):
+    dialog, destination, source, captured, threads = review_dialog
+    opened = []
+    monkeypatch.setattr(gui, "open_path_in_file_manager", lambda p: opened.append(p) or True)
+    dialog.analyze.click()
+    qtbot.waitUntil(dialog.open_report.isEnabled)
+    assert captured["low_uv"] is None and captured["high_uv"] is None
+    assert captured["expected_source"] is source and captured["marker_code"] == 23
+    assert "1 of 2" in dialog.feedback.text()
+    assert list(destination.parent.iterdir()) == [destination]
+    assert all(thread != get_ident() for thread in threads)
+    dialog.open_report.click()
+    assert opened == [destination]
+    # Dismissing a picker leaves the successfully created report available.
+    monkeypatch.setattr(gui.QFileDialog, "getSaveFileName", lambda *a, **kw: ("", ""))
+    dialog.analyze.click()
+    assert dialog.open_report.isEnabled()
+    destination.unlink()
+    dialog.open_report.click()
+    assert opened == [destination] and not dialog.open_report.isEnabled()
+    assert "moved" in dialog.feedback.text()
+
+
+def test_manual_thresholds_and_later_marker_code(review_dialog, qtbot):
+    dialog, destination, _, captured, _ = review_dialog
+    dialog.advanced_toggle.click()
+    assert dialog.advanced.isVisible() and not dialog.low.isEnabled()
+    dialog.manual.setChecked(True)
+    dialog.low.setText("nan")
     dialog.high.setText("400")
+    dialog.code.setEditText("32769")  # An actual later code absent from the BDF preview.
+    dialog.polarity.setCurrentIndex(1)
     dialog.analyze.click()
-    qtbot.waitUntil(dialog.save.isEnabled)
-    assert parameters["expected_source"] is source
-    assert (parameters["channel"], parameters["marker_code"], parameters["polarity"]) == ("Photo", 99, "falling")
-    assert (parameters["low_uv"], parameters["high_uv"]) == (-100, 400)
-    assert dialog.model.data(dialog.model.index(0, 3)) == "5.859"
-    assert "1 matched" in dialog.feedback.text()
-    monkeypatch.setattr(gui.QFileDialog, "getOpenFileName", lambda *a: ("", ""))
-    dialog.picker.button.click()
-    assert dialog.save.isEnabled()
-    destination = tmp_path / "timing.csv"
-    monkeypatch.setattr(gui.QFileDialog, "getSaveFileName", lambda *a, **kw: (str(destination), ""))
-    dialog.save.click()
-    qtbot.waitUntil(lambda: dialog.save.isEnabled())
-    assert exports == [(destination, report)]
-    assert all(thread != get_ident() for thread in worker_threads)
-    dialog.code.setValue(100)
-    assert not dialog.save.isEnabled() and dialog.model.rowCount() == 0
-    def changed_source(*args, **kwargs):
-        raise ValueError("Source changed")
-
-    monkeypatch.setattr(photodiode_recording, "review_photodiode", changed_source)
+    assert "Enter two voltages" in dialog.feedback.text() and not destination.exists()
+    dialog.low.setText("-100")
     dialog.analyze.click()
-    qtbot.waitUntil(lambda: "Source changed" in dialog.feedback.text())
-    assert dialog.analyze.isEnabled() and not dialog.save.isEnabled()
+    qtbot.waitUntil(dialog.open_report.isEnabled)
+    assert (captured["channel"], captured["marker_code"], captured["polarity"]) == ("Photo", 32769, "falling")
+    assert (captured["low_uv"], captured["high_uv"]) == (-100, 400)
+    dialog.code.setCurrentIndex(0)
+    assert not dialog.open_report.isEnabled()
+    dialog.analyze.click()
+    qtbot.waitUntil(lambda: "already exists" in dialog.feedback.text())
+    assert destination.read_bytes() == b"synthetic workbook" and not dialog.open_report.isEnabled()
 
 
-def test_close_requests_cancellation_during_scan(qtbot, monkeypatch):
+def test_open_failure_preserves_path_for_manual_access(review_dialog, qtbot, monkeypatch):
+    dialog, destination, *_ = review_dialog
+    monkeypatch.setattr(gui, "open_path_in_file_manager", lambda p: False)
+    dialog.analyze.click()
+    qtbot.waitUntil(dialog.open_report.isEnabled)
+    dialog.open_report.click()
+    assert str(destination) in dialog.feedback.text()
+    assert dialog.open_report.isEnabled()
+
+
+def test_disk_failure_never_offers_report(review_dialog, qtbot, monkeypatch):
+    dialog, destination, *_ = review_dialog
+
+    def failed_write(*args, **kwargs):
+        raise OSError("Write failed")
+
+    monkeypatch.setattr(gui, "write_photodiode_workbook", failed_write)
+    dialog.analyze.click()
+    qtbot.waitUntil(lambda: "Write failed" in dialog.feedback.text())
+    assert not dialog.open_report.isEnabled() and not destination.exists()
+    assert dialog.analyze.isEnabled()
+
+
+def test_close_requests_cancellation_during_scan(review_dialog, qtbot, monkeypatch):
+    dialog, destination, *_ = review_dialog
     started, cancelled = Event(), Event()
 
     def hold(*args, should_cancel, **kwargs):
@@ -90,15 +185,8 @@ def test_close_requests_cancellation_during_scan(qtbot, monkeypatch):
         raise TimeoutError
 
     monkeypatch.setattr(photodiode_recording, "review_photodiode", hold)
-    dialog = gui.PhotodiodeReview()
-    qtbot.addWidget(dialog)
-    dialog.show()
-    dialog._path = Path("recording.vhdr")
-    dialog._inspected(SimpleNamespace(path=dialog._path, channels=("PD",), sfreq=1000, n_samples=4096), "")
-    dialog.channel.setCurrentIndex(0)
-    dialog.low.setText("10")
-    dialog.high.setText("20")
     dialog.analyze.click()
     qtbot.waitUntil(started.is_set)
     dialog.close()
     qtbot.waitUntil(cancelled.is_set)
+    assert not destination.exists()

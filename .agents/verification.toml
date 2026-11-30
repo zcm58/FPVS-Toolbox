@@ -93,7 +93,7 @@ tests = [
 ]
 include = ["src/Main_App/gui/**", "src/Tools/**/gui*.py", "tests/gui/**"]
 manual_smoke = [
-  "Open Tools > Photodiode Timing, select a synthetic continuous recording and explicitly pick its light channel. Review a known flash and a missing flash, change the window to invalidate the result, then save a new CSV. Close during a long scan and reopen.",
+  "Open Tools > Photodiode Timing. Choose a synthetic continuous recording, its light sensor and trigger code. Create one workbook and open it from the tool. Confirm the overview and marker details, change a setting to invalidate the result, then close during a long scan and reopen.",
   "Open a Studio cohort with a completed visit and an aborted visit with partial run details. Select the aborted visit, confirm missing condition names are shown as unavailable, choose Awaiting EEG, and confirm the completed visit can still be matched.",
   "Open Settings for a disposable project and edit a processing value. Back up project.json, replace it with invalid JSON, then click Save. Confirm a visible error and retained draft. Restore the original file, click Save again and reopen the project to check the edited value.",
   "In Settings > Application, save Dark and visit Home, ROIs, SNR Plots, and a dialog. Check focus, menus, and dropdowns. Save Light and repeat. Change the draft and cancel, then restart to verify the saved choice. Save Auto and change the system appearance while Toolbox is open. Use a safe visible desktop.",
@@ -152,6 +152,7 @@ tests = [
   "tests/project_io/test_photodiode_recording.py",
   "tests/project_io/test_photodiode_review_roundtrip.py",
   "tests/project_io/test_photodiode_stress.py",
+  "tests/project_io/test_photodiode_thresholds.py",
   "tests/project_io/test_unicorn_units.py",
   "tests/project_io/test_unicorn_raw.py",
   "tests/project_io/test_unicorn_raw_failure_paths.py",

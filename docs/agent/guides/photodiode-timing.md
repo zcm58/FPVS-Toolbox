@@ -1,74 +1,77 @@
-# Review recorded photodiode timing
+# Check when the stimulus appeared on screen
 
-Use **Tools → Photodiode Timing** to measure when a recorded light signal
-crosses a threshold relative to a recorded trigger. A positive delay means
-the light transition followed the trigger. This measures the combined timing
-of the marker and sensor paths at the sensor's screen position.
+**Tools → Photodiode Timing** compares the experiment's recorded event markers
+with the change in light measured on the screen. Both signals must be present
+in the same EEG recording. For example, a delay of **+12 ms** means the sensor
+detected the change 12 milliseconds after the recorded marker.
 
-## What to record
+## Set up the sensor
 
-Capture the sensor as a calibrated analogue voltage channel on the same
-sample clock as the event markers. Keep the original continuous recording
-and its companions. Record which marker code should correspond to which change
-on the screen, where the sensor was placed, and whether more light increased
-or decreased the recorded voltage. If the sensor observes a flickering patch,
-consider how many transitions of the selected polarity to expect per marker.
+Place the sensor over the screen patch that changes with the event you want to
+check. Record a few isolated flashes before collecting data. Confirm that the
+sensor channel responds to each flash, note whether its voltage rises or falls
+when the patch brightens, and write down the channel name and stimulus marker code.
 
-For a bench check, record repeated isolated light transitions with known
-marker codes on your own monitor and acquisition system. Inspect examples of
-the unfiltered bright and dark plateaus in the recorder. Pick thresholds
-between them, allowing enough separation to reject noise. Display scanout,
-pixel response and the sensor circuit can all affect what you measure. A
-photodiode threshold crossing is an operational definition of onset.
-[Psychtoolbox photodiode measurement](https://psychtoolbox.org/docs/PsychPhotodiode)
-
-## Run the review
-
-1. Select the recording and the actual sensor channel. Select the trigger
-   code associated with the transition. A voltage label alone cannot identify
-   which input the laboratory wired to the diode.
-2. Enter low and high thresholds in **µV**. For a rising edge, the detector
-   must first see a sample at or below the low threshold. It then records the
-   first sample at or above the high threshold. Falling polarity reverses the
-   sequence. Starting on the active plateau does not create an edge.
-3. Set the earliest and latest plausible delay in milliseconds relative to
-   each marker. A negative lower bound allows light transitions before the
-   marker. Both endpoints are inclusive on the original integer sample grid.
-4. Review the individual occurrences as well as the summary. **Matched**
-   means that one eligible edge and one marker could claim each other.
-   **Missing** means no eligible transition was found. **Ambiguous** includes
-   multiple transitions in the window or two markers competing for one
-   transition. Missing and ambiguous rows have no latency estimate.
-5. Use **Save CSV** and choose a new filename to keep the review. The file
-   includes each occurrence, the original zero-based sample numbers, sampling
-   rate, channel, thresholds, polarity and delay window. Blank edge and delay
-   cells indicate an unresolved occurrence. Keep the recording and its
-   acquisition notes with the report so the measurements can be reproduced.
-
-## Recording formats on this branch
-
-| Source to select | Timing evidence |
+| Recording system | Where to connect and what to save |
 | --- | --- |
-| Closed, continuous classic BioSemi `.bdf` | Select a voltage channel recorded on the same sample grid as `Status`. A change to the selected nonzero Status code starts a marker, including at sample zero. Enter the code as decoded by Toolbox's BIDS Status table (low 17 bits). A recorder status flag in bit 16 can therefore change the code. |
-| Continuous binary BrainVision `.vhdr` or `.bvrh` | Keep the data and marker companions alongside the header. Select the code of a recorded `Stimulus/S` event. A response with the same number is a different event. Duplicate selected events on one sample or identical events on adjacent samples are rejected by the Toolbox marker reader. |
+| BioSemi ActiveTwo or Active2.5 | Plug the matching BioSemi photo sensor cord into the **Ergo** input on an A/D box equipped with that input. In ActiView, include the sensor's voltage channel and the event markers in the BDF. [BioSemi ActiveTwo accessories](https://www.biosemi.com/accessoires_A2.htm) · [BioSemi trigger and sensor connections](https://www.biosemi.com/faq/trigger_signals.htm) |
+| BioSemi ActiveThree | Plug the **A3 photo sensor** into one of the six **AUX** inputs on the A/D box. Check the detected sensor channel in ActiView and confirm that its waveform appears in the saved BDF. [BioSemi ActiveThree accessories](https://www.biosemi.com/accessoires.htm) |
+| Brain Products | Plug the **Brain Products Photo Sensor** into a compatible amplifier **AUX** input, such as an AUX input on an actiCHamp Plus. Enable that channel in BrainVision Recorder and record the stimulus markers with it. If you use StimTrak to produce light-trigger events, also save the analogue light signal for this review. [Brain Products timing setup](https://pressrelease.brainproducts.com/timing-verification/) · [actiCHamp Plus recording setup](https://pressrelease.brainproducts.com/eeg-eyetracking-lab/) |
 
-BDF+, mixed-rate BDF channels, and segmented BrainVision recordings are outside
-this review. A Studio trigger log alone contains no sensor samples. The
-diagnostic compares only occurrences of the selected code, so confirm that any
-other stimulus shown within the window could not have produced the same edge.
+A BioSemi trigger bit or a StimTrak marker on its own provides no light waveform
+for Toolbox to measure. To check display timing, choose the marker **sent by the
+experiment** as the reference. Comparing the light signal to a marker generated
+by the sensor itself measures a different delay.
 
-The review reads signal samples in blocks. It stops with an error above
-100,000 occurrences of the selected marker, 1,000,000 detected edges, or
-8 MiB per BrainVision metadata file. In a long recording, a high edge count
-may indicate the wrong sensor channel or thresholds inside the noise band.
+## Make one report
 
-One sample at 250 Hz spans 4 ms. Additional decimal places in a converted
-latency do not improve that resolution. A flat trace, a sensor with reversed
-polarity, or an incorrect threshold can all produce missing matches. A wide
-window during periodic stimulation can legitimately produce ambiguity. Use
-the bench measurement to set the window before interpreting study results.
+1. Open **Tools → Photodiode Timing** and choose the recording. For BioSemi,
+   select the original closed, classic continuous `.bdf`. For BrainVision,
+   select the continuous binary `.vhdr` or `.bvrh` header and keep its
+   companion files together.
+2. Choose the **light sensor channel** you recorded, the **event marker** for
+   the flash, and whether the light channel's voltage rises or falls when the
+   screen brightens. Use your recording notes to confirm these choices. If
+   your marker code is missing from the suggestions, enter it.
+3. Choose **Create report** and a new `.xlsx` filename. The default detection
+   settings estimate the light and dark levels from the recording. If the tool
+   cannot distinguish them, check that you selected the sensor channel.
+   **Detection settings** lets you enter thresholds measured in your test
+   recording and adjust the time window around each marker.
+4. Choose **Open report** to open the workbook in your spreadsheet application.
+   Start with the overview, then inspect the individual markers in the same
+   workbook. Save it alongside the recording and the acquisition notes.
 
-This experimental review reads the original samples. Epoch alignment, EEG
-processing, project QC decisions and saved markers keep their existing rules.
-Acquisition and generation of an on-screen optical marker belong to the
-stimulus presentation and recording systems.
+## Read the results
+
+| Result | How to interpret it |
+| --- | --- |
+| **Matched** | One light change matched one marker within the chosen time window. The median delay summarizes only these rows. |
+| **Missing** | The sensor did not cross the threshold in that window. Check the sensor placement, chosen marker and direction of the voltage change. |
+| **Ambiguous** | Multiple light changes fell in the window, or two markers could claim the same change. Check whether another flash or a flickering patch also occurred in that interval. |
+
+Check how many markers matched before interpreting the median. Blank delays
+indicate unresolved occurrences. Delay is measured in whole recording samples.
+At 250 Hz, for example, one sample is 4 ms. A negative delay means the sensor
+crossed the threshold before the recorded trigger.
+
+## Detection and recording details
+
+- Manual thresholds are in microvolts (µV). For a rising transition the detector
+  must first see the low level, then reach the high level. Falling polarity
+  reverses the sequence. Pick limits between the observed bright and dark levels
+  that leave room for noise. The delay window includes both endpoints. A
+  negative lower bound allows a light change before the marker.
+- BioSemi uses nonzero `Status` changes on the recording's sample grid, including
+  an active code at sample zero. The code includes the low 17 bits used by
+  Toolbox, so a recorder flag can change the number shown. This review supports
+  classic BDF recordings with a common channel sampling rate. BDF+ and
+  mixed-rate channels are outside this workflow.
+- For BrainVision, choose the stimulus marker number (for example, enter
+  `7` for `Stimulus/S 7`). The reader treats response events separately.
+  It rejects segmented recordings, duplicate selected events on one sample
+  and identical selected events on adjacent samples.
+- Toolbox reads the original samples in blocks. Review limits are 100,000
+  occurrences of the selected marker, 1,000,000 detected edges, and 8 MiB per
+  BrainVision metadata file. The review does not realign epochs or change a
+  project QC decision.

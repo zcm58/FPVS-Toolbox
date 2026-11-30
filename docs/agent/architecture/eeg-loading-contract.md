@@ -8,6 +8,14 @@ It runs independently of project admission, filtering and epoch creation.
 The source adapter owns marker decoding and unit conversion. The detector
 owns hysteresis and one-to-one matching within the requested delay window.
 
+The desktop offers marker suggestions from BrainVision stimulus annotations
+or a bounded preview of the beginning of a BioSemi Status channel. Later codes
+can be entered directly. Automatic thresholds use samples from up to sixteen
+short windows and require repeated, well-separated levels. The operator
+identifies the sensor, marker and direction of the light transition. The
+workbook records the method and both thresholds so the detection can be
+repeated manually. The Overview and Marker details sheets share one file.
+
 ### Experimental branch verification
 
 - A generated binary BrainVision recording with 1,000 triggers included

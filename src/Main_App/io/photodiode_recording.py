@@ -3,10 +3,11 @@
 from __future__ import annotations
 
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, field, replace
 from math import isfinite
 from numbers import Integral
 from pathlib import Path
+import re
 
 import numpy as np
 
@@ -16,6 +17,7 @@ from Main_App.io.brain_products import (
 )
 from Main_App.io.brain_products_files import _linked_file, read_brainvision_header, source_files
 from Main_App.io.photodiode import PhotodiodeMatch, detect_edges, match_edges
+from Main_App.io.photodiode_thresholds import estimate_thresholds
 
 _MAX_METADATA_BYTES = 8 * 1024 * 1024
 _MAX_MARKERS = 100_000
@@ -30,6 +32,7 @@ class PhotodiodeSource:
     sfreq: float
     n_samples: int
     identity: tuple[tuple[str, int, int, int, int, int], ...]
+    marker_codes: tuple[int, ...] = field(default=(), compare=False)
 
 
 @dataclass(frozen=True)
@@ -46,6 +49,7 @@ class PhotodiodeReview:
     maximum_uv: float
     edge_count: int
     matches: tuple[PhotodiodeMatch, ...]
+    threshold_method: str = "manual"
 
 
 def _identity(root, members):
@@ -155,20 +159,60 @@ def _source(path, *, channel=None):
             raise OSError("Recording files changed during photodiode review. Inspect the source again.")
 
 
-def inspect_photodiode_source(path: str | Path) -> PhotodiodeSource:
+def _preview_bdf_codes(source: PhotodiodeSource) -> tuple[int, ...]:
+    """Read only the packed Status row of an initial, bounded set of records."""
+    codes: set[int] = set()
+    with source.path.open("rb") as stream:
+        header, _ = _read_header(stream)
+        offset = 0
+        for signal in header.signals:
+            if signal.label == "Status":
+                break
+            offset += signal.samples_per_record * 3
+        remaining = min(1_000_000, source.n_samples, max(1, int(min(source.sfreq, 1_000_000) * 30)))
+        for index in range(min(256, header.data_records)):
+            count = min(remaining, signal.samples_per_record)
+            stream.seek(header.header_bytes + index * header.record_bytes + offset)
+            packed = stream.read(3 * count)
+            if len(packed) != 3 * count:
+                raise ValueError("The BDF Status preview is incomplete.")
+            octets = np.frombuffer(packed, dtype=np.uint8).reshape(-1, 3).astype(np.uint32)
+            # MNE exposes the low 17 bits of a BioSemi Status sample.
+            words = octets[:, 0] | (octets[:, 1] << 8) | ((octets[:, 2] & 1) << 16)
+            codes.update(map(int, np.unique(words)))
+            remaining -= count
+            if not remaining or len(codes) > 128:
+                break
+    return tuple(sorted(codes - {0})[:128])
+
+
+def inspect_photodiode_source(path: str | Path, *, include_marker_codes: bool = False) -> PhotodiodeSource:
     """List candidate voltage channels without preloading the signals."""
-    with _source(path) as (source, _, _width):
-        return source
+    with _source(path) as (source, raw, _width):
+        if not include_marker_codes:
+            return source
+        if raw is None:
+            codes = _preview_bdf_codes(source)
+        else:
+            available = set()
+            for name in raw.annotations.description:
+                match = re.fullmatch(r"Stimulus/S\s*(\d+)", str(name))
+                if match and len(match[1]) <= 8 and 0 < (code := int(match[1])) < 2**24:
+                    available.add(code)
+            codes = tuple(sorted(available)[:128])
+        return replace(source, marker_codes=codes)
 
 
 def review_photodiode(
-    path: str | Path, *, channel: str, marker_code: int, low_uv: float, high_uv: float,
+    path: str | Path, *, channel: str, marker_code: int, low_uv: float | None, high_uv: float | None,
     polarity: str, min_delay_ms: float, max_delay_ms: float, should_cancel=None,
     expected_source: PhotodiodeSource | None = None,
 ) -> PhotodiodeReview:
     """Review one selected marker code and calibrated channel on their original grid."""
     if not isinstance(channel, str) or not channel.strip():
         raise ValueError("Select a recorded sensor channel.")
+    if (low_uv is None) != (high_uv is None):
+        raise ValueError("Enter both voltage thresholds or use automatic thresholds.")
     if isinstance(marker_code, bool) or not isinstance(marker_code, Integral) or not 0 < marker_code < 2**24:
         raise ValueError("Enter a positive integer marker code below 2^24.")
 
@@ -188,6 +232,18 @@ def review_photodiode(
         if len(markers) > _MAX_MARKERS:
             raise ValueError("The selected code exceeds the 100,000-marker review limit.")
         picks = [raw.ch_names.index(channel)]
+        automatic = low_uv is None
+        if automatic:
+            # At most sixteen distributed windows, each limited by multiplexed
+            # read width. Inspect short recordings once in a contiguous window.
+            window = min(2048, max(1, _MAX_CHANNEL_VALUES // width), source.n_samples)
+            count = min(16, source.n_samples // window)
+            starts = np.linspace(0, source.n_samples - window, count, dtype=int)
+            previews = []
+            for start in starts:
+                check_cancel()
+                previews.append(raw.get_data(picks=picks, start=int(start), stop=int(start) + window)[0] * 1e6)
+            low_uv, high_uv = estimate_thresholds(previews)
         if is_bdf:
             picks.append(raw.ch_names.index("Status"))
         minimum, maximum = np.inf, -np.inf
@@ -224,4 +280,5 @@ def review_photodiode(
         matches = match_edges(markers, edges, sfreq=source.sfreq,
                               min_delay_ms=min_delay_ms, max_delay_ms=max_delay_ms)
         return PhotodiodeReview(source, channel, marker_code, low_uv, high_uv, polarity,
-                                min_delay_ms, max_delay_ms, minimum, maximum, len(edges), matches)
+                                min_delay_ms, max_delay_ms, minimum, maximum, len(edges), matches,
+                                "automatic" if automatic else "manual")

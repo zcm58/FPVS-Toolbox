@@ -1,46 +1,69 @@
-"""Read-only review of physical display transitions on the recording clock."""
+"""Review recorded light timing and open its single workbook."""
 from __future__ import annotations
 
 from collections import Counter
 from functools import partial
 import logging
+from math import isfinite
 from pathlib import Path
-from statistics import median
+import stat
 from threading import Event
 
-from PySide6.QtCore import QAbstractTableModel, QModelIndex, QObject, QRunnable, Qt, QThreadPool, Signal, Slot
+from PySide6.QtCore import QObject, QRunnable, Qt, QThreadPool, Signal, Slot
+from PySide6.QtGui import QIntValidator
 from PySide6.QtWidgets import (
-    QComboBox, QDoubleSpinBox, QFileDialog, QHBoxLayout, QHeaderView, QLabel,
-    QLineEdit, QSpinBox, QTableView, QWidget,
+    QCheckBox, QComboBox, QDoubleSpinBox, QFileDialog, QHBoxLayout, QLabel,
+    QLineEdit, QToolButton, QWidget,
 )
 
 from Main_App.gui.components import (
-    AppDialog, PathPickerRow, SurfaceSize, make_action_button, make_action_row, make_form_layout,
+    AppDialog, PathPickerRow, SurfaceSize, ToolInfoContent, make_action_button, make_action_row,
+    make_form_layout, show_tool_info,
 )
+from Main_App.gui.open_paths import open_path_in_file_manager
 from Main_App.io.file_filters import EEG_RECORDING_FILTER
-from Main_App.io.photodiode_export import write_photodiode_csv
+from Main_App.io.photodiode_export import write_photodiode_workbook
 from Main_App.projects import resolve_active_project_root
 
 
 logger = logging.getLogger(__name__)
+_BIOSEMI = (
+    "On an ActiveTwo or Active2.5, the BioSemi photo sensor connects to the A/D box’s Ergo input. "
+    "On an ActiveThree, the A3 photo sensor connects to an AUX input. Select its recorded voltage channel."
+)
+_BRAIN_PRODUCTS = (
+    "The Brain Products Photo Sensor connects to a compatible amplifier AUX input. "
+    "Select the AUX voltage channel recorded in BrainVision Recorder. A StimTrak trigger alone contains no light waveform."
+)
+_GUIDE = ToolInfoContent(
+    key="photodiode_setup", title="Light sensor setup",
+    html=f"<p>Place the sensor over the flashing screen patch. Record its voltage and the experiment’s event "
+         f"markers together. During a test flash, note the sensor channel, whether its voltage rises or falls, "
+         f"and the event code sent by the experiment.</p>"
+         f"<h3>BioSemi</h3><p>{_BIOSEMI}</p><h3>Brain Products</h3><p>{_BRAIN_PRODUCTS}</p>",
+    size=SurfaceSize(580, 390, 420, 280),
+)
 
 
 def _inspect(path):
     from Main_App.io.photodiode_recording import inspect_photodiode_source
 
-    return inspect_photodiode_source(path)
+    return inspect_photodiode_source(path, include_marker_codes=True)
 
 
-def _analyze(path, **options):
+def _create_report(path, destination, **options):
     from Main_App.io.photodiode_recording import review_photodiode
 
+    if destination.exists():
+        raise FileExistsError(f"{destination.name} already exists. Choose a new name for this report.")
     report = review_photodiode(path, **options)
     counts = Counter(row.status for row in report.matches)
-    delays = [row.latency_ms for row in report.matches if row.status == "matched"]
-    summary = f"{counts['matched']:,} matched · {counts['missing']:,} missing · {counts['ambiguous']:,} ambiguous."
-    if delays:
-        summary += f" Median matched latency {median(delays):.3f} ms."
-    return report, f"{summary} {report.edge_count:,} edges. Channel range {report.minimum_uv:g} to {report.maximum_uv:g} µV."
+    if options["should_cancel"]():
+        raise InterruptedError
+    write_photodiode_workbook(destination, report, should_cancel=options["should_cancel"])
+    summary = (f"{counts['matched']:,} of {len(report.matches):,} markers matched a light change. "
+               f"{counts['missing']:,} missing, {counts['ambiguous']:,} ambiguous.")
+    return destination, destination.lstat(), summary
 
 
 class _Signals(QObject):
@@ -59,131 +82,127 @@ class _Job(QRunnable):
             result = self.operation()
         except InterruptedError:
             self.signals.completed.emit(None, "Review canceled.")
-        except Exception as exc:  # Worker boundary: always release the dialog controls.
+        except Exception as exc:  # Release the dialog controls after every backend failure.
             logger.warning("photodiode_review_failed", exc_info=True)
             self.signals.completed.emit(None, str(exc) or type(exc).__name__)
         else:
             self.signals.completed.emit(result, "")
 
 
-class _Matches(QAbstractTableModel):
-    headers = ("Marker sample", "Result", "Edge sample", "Latency (ms)", "Candidate edges")
-
-    def __init__(self, parent):
-        super().__init__(parent)
-        self.rows = ()
-
-    def replace(self, rows=()):
-        self.beginResetModel()
-        self.rows = rows
-        self.endResetModel()
-
-    def rowCount(self, parent=QModelIndex()):
-        return 0 if parent.isValid() else len(self.rows)
-
-    def columnCount(self, parent=QModelIndex()):
-        return 0 if parent.isValid() else len(self.headers)
-
-    def headerData(self, section, orientation, role=Qt.DisplayRole):
-        if role == Qt.DisplayRole and orientation == Qt.Horizontal:
-            return self.headers[section]
-        return None
-
-    def data(self, index, role=Qt.DisplayRole):
-        if not index.isValid() or role != Qt.DisplayRole:
-            return None
-        row = self.rows[index.row()]
-        values = (row.marker_sample, row.status.capitalize(), row.edge_sample,
-                  None if row.latency_ms is None else f"{row.latency_ms:.3f}", row.candidate_count)
-        value = values[index.column()]
-        return "—" if value is None else str(value)
-
-
 class PhotodiodeReview(AppDialog):
     def __init__(self, parent=None):
-        super().__init__("Photodiode Timing", parent, size=SurfaceSize(760, 560, 620, 460))
+        super().__init__("Photodiode Timing", parent, size=SurfaceSize(680, 460, 540, 380))
         self._job = None
         self._source = None
-        self._report = None
+        self._published = None
         self._path = None
         self._folder = resolve_active_project_root(None, current_project=getattr(parent, "currentProject", None))
         self.picker = PathPickerRow("Choose recording…", self, placeholder="BioSemi BDF or BrainVision header")
         self.picker.button.clicked.connect(self.choose_source)
         self.root_layout.addWidget(self.picker)
+        self.setup_help = make_action_button("Sensor setup…", compact=True, parent=self)
+        self.setup_help.clicked.connect(lambda: show_tool_info(self, _GUIDE))
+        self.root_layout.addWidget(self.setup_help, 0, Qt.AlignLeft)
+        self.guidance = QLabel("Choose the recording that contains the light sensor signal and event markers.", self)
+        self.guidance.setWordWrap(True)
+        self.root_layout.addWidget(self.guidance)
 
         self.fields = QWidget(self)
         form = make_form_layout()
         self.fields.setLayout(form)
         self.channel = QComboBox()
-        self.channel.setPlaceholderText("Choose the channel wired to the photodiode")
-        self.code = QSpinBox()
-        self.code.setRange(1, 16777215)
+        self.channel.setPlaceholderText("Choose the channel wired to the sensor")
+        self.code = QComboBox()
+        self.code.setEditable(True)
+        self.code.setInsertPolicy(QComboBox.NoInsert)
+        self.code_validator = QIntValidator(1, 16777215, self.code)
+        self.code.setValidator(self.code_validator)
+        self.code.lineEdit().setPlaceholderText("Choose or enter the trigger code for the flash")
         self.polarity = QComboBox()
-        self.polarity.addItem("Rising (low to high)", "rising")
-        self.polarity.addItem("Falling (high to low)", "falling")
-        form.addRow("Photodiode channel", self.channel)
-        form.addRow("Trigger code", self.code)
-        form.addRow("Light onset", self.polarity)
+        self.polarity.setPlaceholderText("Choose how the sensor voltage changes")
+        self.polarity.addItem("Voltage rises", "rising")
+        self.polarity.addItem("Voltage falls", "falling")
+        self.polarity.setCurrentIndex(-1)
+        form.addRow("Light sensor channel", self.channel)
+        form.addRow("Experiment event marker", self.code)
+        form.addRow("When the screen brightens", self.polarity)
+
+        self.advanced_toggle = QToolButton()
+        self.advanced_toggle.setText("Detection settings")
+        self.advanced_toggle.setCheckable(True)
+        self.advanced_toggle.setToolButtonStyle(Qt.ToolButtonTextBesideIcon)
+        self.advanced_toggle.setArrowType(Qt.RightArrow)
+        form.addRow(self.advanced_toggle)
+        self.advanced = QWidget()
+        advanced_form = make_form_layout()
+        self.advanced.setLayout(advanced_form)
+        self.manual = QCheckBox("Enter light thresholds manually")
+        self.manual.setToolTip("Leave off to estimate thresholds from the recorded light levels.")
+        advanced_form.addRow(self.manual)
         self.low, self.high = QLineEdit(), QLineEdit()
         self.low.setPlaceholderText("Lower threshold")
         self.high.setPlaceholderText("Upper threshold")
         self.low.setAccessibleName("Lower threshold in microvolts")
         self.high.setAccessibleName("Upper threshold in microvolts")
-        self.low.setToolTip("Use the measured dark and bright levels to choose two thresholds inside the signal range.")
-        self.high.setToolTip(self.low.toolTip())
-        self._add_range(form, "Sensor thresholds (µV)", self.low, self.high)
+        threshold_row = self._range(self.low, self.high)
+        threshold_row.setEnabled(False)
+        self.manual.toggled.connect(threshold_row.setEnabled)
+        advanced_form.addRow("Light thresholds (µV)", threshold_row)
         self.minimum, self.maximum = QDoubleSpinBox(), QDoubleSpinBox()
-        for field, name, initial in ((self.minimum, "Earliest latency", 0), (self.maximum, "Latest latency", 100)):
+        for field, name, initial in ((self.minimum, "Earliest delay", 0), (self.maximum, "Latest delay", 100)):
             field.setAccessibleName(name + " in milliseconds")
-            field.setToolTip("Positive latency places the light transition after the recorded trigger.")
+            field.setToolTip("Positive values place the light change after the trigger.")
             field.setRange(-60000, 60000)
             field.setDecimals(3)
             field.setValue(initial)
-        self._add_range(form, "Latency window (ms)", self.minimum, self.maximum)
+        advanced_form.addRow("Delay from marker (ms)", self._range(self.minimum, self.maximum))
+        form.addRow(self.advanced)
+        self.advanced.hide()
+        self.advanced_toggle.toggled.connect(self.advanced.setVisible)
+        self.advanced_toggle.toggled.connect(
+            lambda shown: self.advanced_toggle.setArrowType(Qt.DownArrow if shown else Qt.RightArrow))
         self.root_layout.addWidget(self.fields)
 
         self.feedback = QLabel(self)
         self.feedback.setTextFormat(Qt.PlainText)
         self.feedback.setWordWrap(True)
         self.root_layout.addWidget(self.feedback)
-        self.table = QTableView(self)
-        self.table.setAccessibleName("Trigger-to-light timing by marker")
-        self.model = _Matches(self.table)
-        self.table.setModel(self.model)
-        self.table.verticalHeader().hide()
-        self.table.horizontalHeader().setSectionResizeMode(QHeaderView.Stretch)
-        self.root_layout.addWidget(self.table, 1)
-        self.analyze = make_action_button("Review timing", variant="primary", parent=self)
+        self.root_layout.addStretch(1)
+        self.analyze = make_action_button("Create report…", variant="primary", parent=self)
         self.analyze.clicked.connect(self.review)
-        self.save = make_action_button("Save CSV…", parent=self)
-        self.save.clicked.connect(self.save_report)
+        self.open_report = make_action_button("Open report", parent=self)
+        self.open_report.clicked.connect(self.open_saved_report)
         close = make_action_button("Close", parent=self)
         close.clicked.connect(self.reject)
-        self.root_layout.addWidget(make_action_row((self.analyze, self.save, close), parent=self))
-        for signal in (self.channel.currentIndexChanged, self.code.valueChanged, self.polarity.currentIndexChanged,
-                       self.low.textChanged, self.high.textChanged, self.minimum.valueChanged, self.maximum.valueChanged):
+        self.root_layout.addWidget(make_action_row((self.analyze, self.open_report, close), parent=self))
+        for signal in (self.channel.currentIndexChanged, self.code.currentTextChanged, self.polarity.currentIndexChanged,
+                       self.manual.toggled, self.low.textChanged, self.high.textChanged,
+                       self.minimum.valueChanged, self.maximum.valueChanged):
             signal.connect(self.clear_result)
         self._controls()
 
     @staticmethod
-    def _add_range(form, label, left, right):
-        fields = QHBoxLayout()
-        fields.addWidget(left)
-        fields.addWidget(QLabel("to"))
-        fields.addWidget(right)
-        form.addRow(label, fields)
+    def _range(left, right):
+        row = QWidget()
+        layout = QHBoxLayout(row)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.addWidget(left)
+        layout.addWidget(QLabel("to"))
+        layout.addWidget(right)
+        return row
 
     def _controls(self):
         idle = self._job is None
         self.picker.setEnabled(idle)
         self.fields.setEnabled(idle and self._source is not None)
-        self.analyze.setEnabled(idle and self._source is not None and self.channel.currentIndex() >= 0)
-        self.save.setEnabled(idle and self._report is not None)
+        self.analyze.setEnabled(idle and self._source is not None and self.channel.currentIndex() >= 0
+                                and self.polarity.currentIndex() >= 0 and self.code.lineEdit().hasAcceptableInput())
+        self.open_report.setEnabled(idle and self._published is not None)
 
     @Slot()
     def clear_result(self):
-        self._report = None
-        self.model.replace()
+        self._published = None
+        self.open_report.setToolTip("")
         self.feedback.clear()
         self._controls()
 
@@ -202,11 +221,18 @@ class PhotodiodeReview(AppDialog):
         self._folder = self._path.parent
         self._source = None
         self.channel.clear()
+        self.code.clear()
+        self.polarity.setCurrentIndex(-1)
         self.low.clear()
         self.high.clear()
+        self.manual.setChecked(False)
+        self.minimum.setValue(0)
+        self.maximum.setValue(100)
+        self.advanced_toggle.setChecked(False)
         self.clear_result()
         self.picker.line_edit.setText(str(self._path))
-        self.feedback.setText("Reading recording channels…")
+        self.guidance.setText(_BIOSEMI if self._path.suffix.lower() == ".bdf" else _BRAIN_PRODUCTS)
+        self.feedback.setText("Reading channels and event markers…")
         self._start(partial(_inspect, self._path), Event(), self._inspected)
 
     @Slot(object, str)
@@ -214,28 +240,61 @@ class PhotodiodeReview(AppDialog):
         self._job = None
         self._source = source
         if source is not None:
-            self.code.setMaximum(131071 if source.path.suffix.lower() == ".bdf" else 16777215)
+            is_bdf = source.path.suffix.lower() == ".bdf"
+            self.code_validator.setTop(131071 if is_bdf else 16777215)
             self.channel.addItems(source.channels)
             self.channel.setCurrentIndex(-1)
-        self.feedback.setText(error or (f"{source.sfreq:g} Hz · {source.n_samples:,} samples" if source else ""))
+            self.code.addItems([str(code) for code in source.marker_codes])
+            self.code.setCurrentIndex(-1)
+            self.code.setToolTip("Suggestions are from the start of the recording. You can enter a later code."
+                                 if is_bdf else "Choose the recorded Stimulus/S code for the flash.")
+            self.code.lineEdit().setPlaceholderText("Code from recording start, or enter a code" if is_bdf else
+                                                    "Choose or enter the trigger code for the flash")
+        self.feedback.setText(error)
         self._controls()
 
     @Slot()
     def review(self):
+        low = high = None
+        if self.manual.isChecked():
+            try:
+                low, high = float(self.low.text()), float(self.high.text())
+            except ValueError:
+                low = high = None
+            if low is None or not (isfinite(low) and isfinite(high) and low < high):
+                self.feedback.setText("Enter two voltages in Detection settings. The lower threshold must come first.")
+                self.advanced_toggle.setChecked(True)
+                return
+        if self.minimum.value() > self.maximum.value():
+            self.feedback.setText("The earliest delay must be at or before the latest delay in Detection settings.")
+            self.advanced_toggle.setChecked(True)
+            return
+        # Use the same locale as the validator (including permitted group separators).
+        marker_code, valid = self.code_validator.locale().toInt(self.code.currentText())
+        if not valid or not self.code.lineEdit().hasAcceptableInput():
+            self.feedback.setText("Choose or enter the trigger code for the flash.")
+            return
+        destination, _ = QFileDialog.getSaveFileName(
+            self, "Create a new timing report", str(self._path.with_name(self._path.stem + "-photodiode.xlsx")),
+            "Excel workbook (*.xlsx)", options=QFileDialog.DontConfirmOverwrite,
+        )
+        if not destination:
+            return
+        target = Path(destination)
+        if not target.suffix:
+            target = target.with_suffix(".xlsx")
         self.clear_result()
-        try:
-            low, high = float(self.low.text()), float(self.high.text())
-        except ValueError:
-            self.feedback.setText("Enter both sensor thresholds in microvolts.")
+        if target.suffix.lower() != ".xlsx":
+            self.feedback.setText("Choose an Excel workbook name ending in .xlsx.")
             return
         cancel = Event()
         operation = partial(
-            _analyze, self._path, channel=self.channel.currentText(), marker_code=self.code.value(),
+            _create_report, self._path, target.absolute(), channel=self.channel.currentText(), marker_code=marker_code,
             low_uv=low, high_uv=high, polarity=self.polarity.currentData(),
             min_delay_ms=self.minimum.value(), max_delay_ms=self.maximum.value(), should_cancel=cancel.is_set,
             expected_source=self._source,
         )
-        self.feedback.setText("Checking the recording for light transitions…")
+        self.feedback.setText("Checking the light signal and writing the report…")
         self._start(operation, cancel, self._reviewed)
 
     @Slot(object, str)
@@ -244,26 +303,32 @@ class PhotodiodeReview(AppDialog):
         if result is None:
             self.feedback.setText(error)
         else:
-            self._report, summary = result
-            self.model.replace(self._report.matches)
+            path, identity, summary = result
+            self._published = (path, identity)
+            self.open_report.setToolTip(str(path))
             self.feedback.setText(summary)
         self._controls()
 
     @Slot()
-    def save_report(self):
-        destination, _ = QFileDialog.getSaveFileName(
-            self, "Save a new timing report", str(self._path.with_name(self._path.stem + "-photodiode.csv")),
-            "CSV report (*.csv)", options=QFileDialog.DontConfirmOverwrite,
-        )
-        if destination:
-            self.feedback.setText("Saving the timing report…")
-            self._start(partial(write_photodiode_csv, Path(destination), self._report), Event(), self._saved)
-
-    @Slot(object, str)
-    def _saved(self, _value, error):
-        self._job = None
-        self.feedback.setText(error or "Timing report saved.")
-        self._controls()
+    def open_saved_report(self):
+        if self._published is None:
+            return
+        path, saved = self._published
+        try:
+            current = path.lstat()
+            if (not stat.S_ISREG(current.st_mode)
+                    or (current.st_dev, current.st_ino, current.st_size, current.st_mtime_ns)
+                    != (saved.st_dev, saved.st_ino, saved.st_size, saved.st_mtime_ns)):
+                raise FileNotFoundError
+        except OSError:
+            self.clear_result()
+            self.feedback.setText("The saved report moved or changed. Create a new report to open it here.")
+            return
+        try:
+            if not open_path_in_file_manager(path):
+                raise OSError
+        except (OSError, RuntimeError):
+            self.feedback.setText(f"Open this workbook in your spreadsheet application.\n{path}")
 
     def done(self, result):
         if self._job is not None:
