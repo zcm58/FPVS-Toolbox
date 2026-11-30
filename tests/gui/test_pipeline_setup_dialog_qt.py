@@ -436,6 +436,117 @@ def test_ica_review_buttons_bind_only_selected_fit(qtbot, monkeypatch, tmp_path)
     assert dialog.reviews == {**decisions, "R": {"fit_id": fit_id, "exclude": [1]}}
 
 
+def test_enter_commits_iclabel_threshold_without_starting_review(qtbot, project, monkeypatch):
+    from Main_App.processing.ica_settings import ICLABEL_METHOD
+
+    reviews = []
+    monkeypatch.setattr(setup_gui.PipelineSetupDialog, "_edit_ica_reviews", lambda self: reviews.append(True))
+    dialog = _dialog(qtbot, project)
+    dialog.show()
+    dialog.navigation.setCurrentRow(_page("ica"))
+    qtbot.mouseClick(dialog._fields["ica_enabled"], Qt.LeftButton)
+    solver = dialog._fields["ica_solver"]
+    solver.setCurrentIndex(solver.findData(ICLABEL_METHOD))
+    before = project.manifest_path.read_bytes()
+    spin = dialog.iclabel_thresholds.spins["eye"]
+    for key in (Qt.Key_Return, Qt.Key_Enter):
+        spin.setFocus()
+        spin.lineEdit().selectAll()
+        qtbot.keyClicks(spin, "72.5")
+        qtbot.keyClick(spin, key)
+        assert spin.value() == 72.5
+        assert reviews == []
+        assert dialog.pages.currentIndex() == _page("ica")
+        assert dialog.isVisible() and project.manifest_path.read_bytes() == before
+
+
+def test_iclabel_thresholds_survive_guided_save_and_reopen(qtbot, project):
+    from Main_App.processing.ica_settings import ICA_KEY, ICLABEL_METHOD
+
+    dialog = _dialog(qtbot, project)
+    dialog.show()
+    dialog.navigation.setCurrentRow(_page("ica"))
+    qtbot.mouseClick(dialog._fields["ica_enabled"], Qt.LeftButton)
+    assert not dialog.iclabel_thresholds.isVisible()
+    solver = dialog._fields["ica_solver"]
+    solver.setCurrentIndex(solver.findData(ICLABEL_METHOD))
+    assert dialog.iclabel_thresholds.isVisible()
+    thresholds = dialog.iclabel_thresholds
+    thresholds.spins["muscle"].setValue(73.4)
+    thresholds.spins["eye"].setValue(0)
+    thresholds.spins["line_noise"].setValue(100)
+    qtbot.mouseClick(thresholds.enabled_boxes["heart"], Qt.LeftButton)
+    assert not thresholds.spins["heart"].isEnabled()
+    dialog.navigation.setCurrentRow(_page("review"))
+    shown = {dialog.review_table.item(i, 1).text(): dialog.review_table.item(i, 2).text()
+             for i in range(dialog.review_table.rowCount())}
+    assert shown["Muscle threshold"] == "73.4%"
+    assert shown["Heart threshold"] == "Off"
+    qtbot.mouseClick(dialog.save_button, Qt.LeftButton)
+    qtbot.waitUntil(lambda: dialog._save_worker is None)
+    reloaded = Project.load(project.project_root)
+    saved = reloaded.preprocessing[ICA_KEY]
+    assert saved["method"] == ICLABEL_METHOD
+    assert saved["thresholds"] == {
+        "muscle": 0.734, "eye": 0., "heart": None, "line_noise": 1., "channel_noise": 0.8,
+    }
+    reopened = _dialog(qtbot, reloaded)
+    assert reopened.iclabel_thresholds.thresholds() == saved["thresholds"]
+
+
+def test_iclabel_review_checkboxes_and_pinned_overrides_follow_updated_thresholds(qtbot, monkeypatch, tmp_path):
+    import numpy as np
+    from Main_App.gui import ica_review_dialog as review_gui
+    from Main_App.processing.ica_settings import ICLABEL_DEFAULT_THRESHOLDS, ICLABEL_METHOD
+
+    fit = {"fit_id": "a" * 64, "channels": ["Fz", "Cz", "Pz"], "n_components": 3, "fit_samples": 1000,
+           "sfreq": 250., "n_iter": 2, "settings": {"max_iter": 5}, "label": "sample.bdf", "recording_id": "R"}
+    arrays = {"weights": np.eye(3), "xy": np.array([[0., 1.], [0., 0.], [0., -1.]]),
+              "trace": np.ones((3, 5)), "times": np.arange(5), "freq": np.arange(4), "psd": np.ones((3, 4)),
+              "iclabel_probabilities": np.array([[.1, 0, .9, 0, 0, 0, 0], [.85, .15, 0, 0, 0, 0, 0],
+                                                 [.6, .4, 0, 0, 0, 0, 0]])}
+    def recorded_fit(_project, fit_settings):
+        assert fit_settings["method"] == ICLABEL_METHOD
+        assert "thresholds" not in fit_settings and "reviews" not in fit_settings
+        return [(tmp_path, fit)]
+
+    monkeypatch.setattr(review_gui, "available_project_reviews", recorded_fit)
+    monkeypatch.setattr(review_gui, "load_evidence", lambda *_: arrays)
+    def open_review(config):
+        dialog = review_gui.IcaReviewDialog(None, tmp_path, config)
+        qtbot.addWidget(dialog)
+        dialog.show()
+        qtbot.waitUntil(lambda: dialog.components.count() == 3)
+        return dialog
+
+    config = {"method": ICLABEL_METHOD}
+    review = open_review(config)
+    assert review._excluded() == [0]
+    assert "Eye 90.0%" in review.scores.text()
+    qtbot.keyClick(review.components, Qt.Key_Space)
+    assert review.override_choice.currentData() == "keep"
+    review.components.setCurrentRow(1)
+    review.override_choice.setCurrentIndex(review.override_choice.findData("remove"))
+    assert review._excluded() == [1]
+    qtbot.mouseClick(review.save, Qt.LeftButton)
+    decision = review.reviews["R"]
+    assert (decision["suggested"], decision["manual_keep"], decision["manual_remove"], decision["exclude"]) == (
+        [0], [0], [1], [1])
+    config.update(thresholds=dict(ICLABEL_DEFAULT_THRESHOLDS, muscle=.3), reviews=review.reviews)
+    revised = open_review(config)
+    assert "Thresholds changed" in revised.status.text()
+    assert revised._excluded() == [1, 2]
+    assert revised.override_choice.currentData() == "keep"
+    revised.override_choice.setCurrentIndex(revised.override_choice.findData("auto"))
+    assert not revised.save.isEnabled()
+    revised.components.setCurrentRow(2)
+    qtbot.keyClick(revised.components, Qt.Key_Space)
+    qtbot.mouseClick(revised.save, Qt.LeftButton)
+    decision = revised.reviews["R"]
+    assert (decision["suggested"], decision["manual_keep"], decision["manual_remove"], decision["exclude"]) == (
+        [0, 2], [2], [1], [0, 1])
+
+
 def test_preflight_table_displays_recording_specific_ica_recovery(qtbot, tmp_path):
     from PySide6.QtWidgets import QTableWidget, QVBoxLayout, QWidget
     from Main_App.gui.preprocessing_qc_workflow import _review_kurtosis_findings

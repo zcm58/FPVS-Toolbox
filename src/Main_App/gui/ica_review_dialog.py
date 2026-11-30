@@ -6,12 +6,16 @@ from functools import partial
 import numpy as np
 from matplotlib.backends.backend_qtagg import FigureCanvasQTAgg
 from matplotlib.figure import Figure
-from PySide6.QtCore import Qt, QThread, QTimer, Slot
+from PySide6.QtCore import QSignalBlocker, Qt, QThread, QTimer, Slot
 from PySide6.QtWidgets import QComboBox, QDialog, QHBoxLayout, QLabel, QListWidget, QListWidgetItem, QVBoxLayout
 
 from Main_App.gui.components import AppDialog, SurfaceSize, make_action_button
+from Main_App.gui.iclabel_thresholds import CLASS_LABELS
 from Main_App.processing.ica_review_store import available_project_reviews, load_evidence
-from Main_App.processing.ica_settings import normalize_ica_settings, review_for_recording
+from Main_App.processing.ica_settings import (
+    ICLABEL_CLASSES, ICLABEL_METHOD, ica_fit_settings, iclabel_review_current, iclabel_suggestions, make_iclabel_review,
+    normalize_ica_settings, review_for_recording,
+)
 
 
 class _ComponentCanvas(FigureCanvasQTAgg):
@@ -42,6 +46,9 @@ class IcaReviewDialog(AppDialog):
         super().__init__("Review ICA components", parent, size=SurfaceSize(920, 630, 720, 480))
         config = normalize_ica_settings(settings)
         self.reviews = config.pop("reviews")
+        self._thresholds = config["thresholds"] if config["method"] == ICLABEL_METHOD else None
+        self._overrides = {}
+        self._suggested = set()
         self.recording = QComboBox(self)
         self.recording.setAccessibleName("Recording and fitted ICA solution")
         self.root_layout.addWidget(self.recording)
@@ -53,13 +60,26 @@ class IcaReviewDialog(AppDialog):
         column.addWidget(QLabel("Components to remove", self))
         self.components = QListWidget(self)
         self.components.setAccessibleName("Components to remove")
-        self.components.setMaximumWidth(190)
+        self.components.setMaximumWidth(230 if self._thresholds is not None else 190)
         column.addWidget(self.components)
+        self.override_choice = QComboBox(self)
+        self.override_choice.setAccessibleName("Decision for selected component")
+        for choice, label in (("auto", "Follow thresholds"), ("keep", "Always keep"), ("remove", "Always remove")):
+            self.override_choice.addItem(label, choice)
+        self.override_choice.setVisible(self._thresholds is not None)
+        self.override_choice.setEnabled(False)
+        self.override_choice.currentIndexChanged.connect(self._override_changed)
+        column.addWidget(self.override_choice)
         body.addLayout(column)
         self.figure = Figure(figsize=(6, 4), layout="constrained")
         self.canvas = _ComponentCanvas(self.figure)
         body.addWidget(self.canvas, 1)
         self.root_layout.addLayout(body, 1)
+        self.scores = QLabel(self)
+        self.scores.setWordWrap(True)
+        self.scores.setAccessibleName("ICLabel scores for selected component")
+        self.scores.setVisible(self._thresholds is not None)
+        self.root_layout.addWidget(self.scores)
         actions = QHBoxLayout()
         actions.addStretch()
         cancel = make_action_button("Cancel", parent=self)
@@ -76,9 +96,9 @@ class IcaReviewDialog(AppDialog):
         self._worker = None
         self._closing = False
         self.components.currentRowChanged.connect(self._plot)
-        self.components.itemChanged.connect(self._update_action)
+        self.components.itemChanged.connect(self._checked)
         self.recording.currentIndexChanged.connect(self._choose)
-        self._read(partial(available_project_reviews, project, config), self._show_recordings)
+        self._read(partial(available_project_reviews, project, ica_fit_settings(config)), self._show_recordings)
 
     def _read(self, operation, callback):
         worker = _ReadWorker(operation, self)
@@ -115,7 +135,7 @@ class IcaReviewDialog(AppDialog):
         for row, (_, index) in enumerate(rows):
             label = f"{index['recording_id']} · {index['label']} · {index['fit_id'][:8]}"
             decision = review_for_recording(self.reviews, index["recording_id"])
-            if first_pending is None and (decision is None or decision["fit_id"] != index["fit_id"]):
+            if first_pending is None and not self._approved(decision, index["fit_id"]):
                 first_pending = row
             self.recording.addItem(label)
         selected = first_pending if first_pending is not None else 0
@@ -123,11 +143,18 @@ class IcaReviewDialog(AppDialog):
         self.recording.blockSignals(False)
         self._choose(selected)
 
+    def _approved(self, decision, fit_id):
+        if not decision or decision["fit_id"] != fit_id:
+            return False
+        return self._thresholds is None or iclabel_review_current(decision, fit_id, self._thresholds)
+
     def _choose(self, row):
         if row < 0:
             return
         self._arrays = None
         self.components.clear()
+        self.override_choice.setEnabled(False)
+        self.scores.clear()
         self.figure.clear()
         self.canvas.draw_idle()
         folder, self._index = self._rows[row]
@@ -135,12 +162,30 @@ class IcaReviewDialog(AppDialog):
         self._read(partial(load_evidence, folder, self._index), self._show_components)
 
     def _show_components(self, arrays):
-        self._arrays = arrays
         index = self._index
         decision = review_for_recording(self.reviews, index["recording_id"]) or {}
-        approved = decision.get("fit_id") == index["fit_id"]
+        approved = self._approved(decision, index["fit_id"])
         self._initial = set(decision["exclude"]) if approved else set()
         state = "Previously reviewed." if approved else "Awaiting review."
+        if self._thresholds is not None:
+            try:
+                probabilities = arrays["iclabel_probabilities"]
+                if len(probabilities) != index["n_components"]:
+                    raise ValueError("The score count differs from the fitted component count.")
+                self._suggested = set(iclabel_suggestions(probabilities, self._thresholds))
+            except (ValueError, KeyError) as exc:
+                self.status.setText(f"ICLabel scores are unavailable. Prepare this fit again in Processing. {exc}")
+                return
+            self._overrides = {}
+            if decision.get("fit_id") == index["fit_id"]:
+                self._overrides.update((i, "keep") for i in decision["manual_keep"] if i < len(probabilities))
+                self._overrides.update((i, "remove") for i in decision["manual_remove"] if i < len(probabilities))
+                if not approved:
+                    state = "Thresholds changed. Confirm the updated selection."
+            self._initial_overrides = self._overrides.copy()
+            self._initial = {i for i in range(index["n_components"]) if self._should_remove(i)}
+            self.override_choice.setEnabled(True)
+        self._arrays = arrays
         duration = index["fit_samples"] / index["sfreq"]
         iterations = f"{index['n_iter']} of {index['settings']['max_iter']} solver iterations reported"
         warning = (" MNE reported the iteration limit. Inspect the fit or rerun with more iterations to assess stability."
@@ -150,6 +195,10 @@ class IcaReviewDialog(AppDialog):
         self.components.blockSignals(True)
         for component in range(index["n_components"]):
             item = QListWidgetItem(f"IC {component + 1}", self.components)
+            if self._thresholds is not None:
+                scores = arrays["iclabel_probabilities"][component]
+                highest = int(np.argmax(scores))
+                item.setText(f"IC {component + 1} · {CLASS_LABELS[ICLABEL_CLASSES[highest]]} {scores[highest]:.0%}")
             item.setFlags(item.flags() | Qt.ItemFlag.ItemIsUserCheckable)
             item.setCheckState(Qt.Checked if component in self._initial else Qt.Unchecked)
         self.components.blockSignals(False)
@@ -159,11 +208,47 @@ class IcaReviewDialog(AppDialog):
     def _excluded(self):
         return [i for i in range(self.components.count()) if self.components.item(i).checkState() == Qt.Checked]
 
+    def _should_remove(self, row):
+        override = self._overrides.get(row)
+        return override == "remove" if override else row in self._suggested
+
+    def _checked(self, item):
+        if self._thresholds is not None:
+            row = self.components.row(item)
+            self._overrides[row] = "remove" if item.checkState() == Qt.Checked else "keep"
+            self._show_scores(self.components.currentRow())
+        self._update_action()
+
+    def _override_changed(self):
+        row = self.components.currentRow()
+        if row < 0 or self._arrays is None:
+            return
+        choice = self.override_choice.currentData()
+        if choice == "auto":
+            self._overrides.pop(row, None)
+        else:
+            self._overrides[row] = choice
+        with QSignalBlocker(self.components):
+            self.components.item(row).setCheckState(Qt.Checked if self._should_remove(row) else Qt.Unchecked)
+        self._show_scores(row)
+        self._update_action()
+
+    def _show_scores(self, row):
+        if row < 0 or self._arrays is None or self._thresholds is None:
+            return
+        with QSignalBlocker(self.override_choice):
+            self.override_choice.setCurrentIndex(self.override_choice.findData(self._overrides.get(row, "auto")))
+        scores = self._arrays["iclabel_probabilities"][row]
+        values = " · ".join(f"{CLASS_LABELS[key]} {value:.1%}" for key, value in zip(ICLABEL_CLASSES, scores))
+        suggestion = "remove" if row in self._suggested else "keep"
+        self.scores.setText(f"IC {row + 1} · Thresholds suggest {suggestion}\n{values}")
+
     def _update_action(self, *_):
         if self._arrays is None:
             return
         excluded = self._excluded()
-        self.recording.setEnabled(set(excluded) == self._initial)
+        unchanged = set(excluded) == self._initial
+        self.recording.setEnabled(unchanged and (self._thresholds is None or self._overrides == self._initial_overrides))
         self.save.setEnabled(len(excluded) < self.components.count())
         if not excluded:
             self.save.setText("Keep all components")
@@ -175,6 +260,7 @@ class IcaReviewDialog(AppDialog):
     def _plot(self, row):
         if row < 0 or self._arrays is None:
             return
+        self._show_scores(row)
         a = self._arrays
         self.figure.clear()
         grid = self.figure.add_gridspec(2, 2)
@@ -202,8 +288,17 @@ class IcaReviewDialog(AppDialog):
 
     def _save_selection(self):
         owner = self._index["recording_id"]
+        fit_id = self._index["fit_id"]
+        if self._thresholds is None:
+            decision = {"fit_id": fit_id, "exclude": self._excluded()}
+        else:
+            decision = make_iclabel_review(
+                fit_id, self._arrays["iclabel_probabilities"], self._thresholds,
+                manual_keep=[i for i, choice in self._overrides.items() if choice == "keep"],
+                manual_remove=[i for i, choice in self._overrides.items() if choice == "remove"],
+            )
         self.reviews = {k: v for k, v in self.reviews.items() if k.casefold() != owner.casefold()}
-        self.reviews[owner] = {"fit_id": self._index["fit_id"], "exclude": self._excluded()}
+        self.reviews[owner] = decision
         self.accept()
 
     def reject(self):

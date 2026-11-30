@@ -1,7 +1,7 @@
 # -*- mode: python ; coding: utf-8 -*-
 from pathlib import Path
 
-from PyInstaller.utils.hooks import collect_data_files
+from PyInstaller.utils.hooks import collect_data_files, copy_metadata
 from PyInstaller.utils.hooks import collect_all
 
 REPO_ROOT = Path(SPECPATH).parents[1]
@@ -32,11 +32,15 @@ hiddenimports = [
     # savefig resolves vector backends lazily even when the interactive/Agg
     # backend is already loaded. Publication exports require these modules.
     'matplotlib.backends.backend_pdf', 'matplotlib.backends.backend_svg',
+    'mne_icalabel.iclabel.network.onnx', 'onnxruntime',
 ]
 # Public lazy adapters import their owning modules by string; the normal import
 # graph cannot discover those names from package __getattr__ implementations.
 hiddenimports += active_runtime_imports(SRC_ROOT)
 datas += collect_data_files('mne')
+# The CPU classifier loads its trained network via importlib.resources.
+datas += collect_data_files('mne_icalabel', includes=['iclabel/network/assets/ICLabelNet.onnx'])
+datas += copy_metadata('mne-icalabel') + copy_metadata('onnxruntime')
 tmp_ret = collect_all('mne')
 datas += tmp_ret[0]; binaries += tmp_ret[1]; hiddenimports += tmp_ret[2]
 

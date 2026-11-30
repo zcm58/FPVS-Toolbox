@@ -10,7 +10,7 @@ from tempfile import TemporaryDirectory
 import numpy as np
 
 from Main_App.io.atomic_write import atomic_write, replace_with_retry
-from Main_App.processing.ica_settings import SHA256
+from Main_App.processing.ica_settings import ICLABEL_METHOD, SHA256
 from Main_App.processing.interpolation_methods import source_revision
 
 
@@ -90,12 +90,18 @@ def available_reviews(project_root, fit_settings, *, current_sources=None):
     if not root.exists():
         return []
     reviews = []
+    if fit_settings.get("method") == ICLABEL_METHOD:
+        from Main_App.processing.iclabel_provenance import classifier_provenance
+
+        classifier = classifier_provenance()
+    else:
+        classifier = None
     folders = root.iterdir() if current_sources is None else (child(root, key) for key in current_sources)
     for folder in folders:
         if not SHA256.fullmatch(folder.name) or not folder.is_dir() or folder.resolve().parent != root.resolve():
             continue
         index = read_index(folder)
-        if not index or index["settings"] != fit_settings:
+        if not index or index["settings"] != fit_settings or index.get("iclabel") != classifier:
             continue
         if current_sources is not None:
             owner, path = current_sources[folder.name]
@@ -130,7 +136,15 @@ def load_evidence(folder, index):
     if _digest(path) != index["evidence_hash"]:
         raise ValueError("ICA review evidence changed. Run processing again to refit.")
     with np.load(path, allow_pickle=False) as archive:
-        return {name: archive[name] for name in ("weights", "xy", "trace", "times", "psd", "freq")}
+        arrays = {name: archive[name] for name in ("weights", "xy", "trace", "times", "psd", "freq")}
+        if index["settings"]["method"] == ICLABEL_METHOD:
+            from Main_App.processing.iclabel_policy import validated_iclabel_probabilities
+
+            if "iclabel_probabilities" not in archive or not index.get("iclabel"):
+                raise ValueError("ICLabel evidence is missing for this fit. Run processing again to refit.")
+            arrays["iclabel_probabilities"] = validated_iclabel_probabilities(archive["iclabel_probabilities"],
+                                                                              index["n_components"])
+        return arrays
 
 
 def load_model(folder, index):

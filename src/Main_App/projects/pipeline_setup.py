@@ -19,7 +19,7 @@ from Main_App.processing.pipeline_plan import (
     PIPELINE_STEPS, get_pipeline_registry, resolve_pipeline_plan,
 )
 from Main_App.processing.experimental_settings import ICA_KEY, MANUAL_REPAIR_KEY
-from Main_App.processing.ica_settings import ICA_DEFAULTS, normalize_ica_settings
+from Main_App.processing.ica_settings import ica_fit_settings, normalize_ica_settings
 from Main_App.processing.temporal_filters import selected_temporal_filter, validate_filter_edges
 from Main_App.processing.pipeline_settings_freshness import (
     apply_pipeline_setup_freshness, pipeline_settings_identity,
@@ -313,11 +313,11 @@ class PipelineSetupDraft:
         return self.frequency_protocol
 
     def set_ica_fit_options(self, options: Mapping) -> None:
-        """Retain review decisions only for a configuration that produced them."""
+        """Keep same-fit reviews so threshold edits preserve recording-specific overrides."""
         candidate = normalize_ica_settings(options)
         for source in (self.preprocessing, self._live_baseline["preprocessing"]):
             existing = source.get(ICA_KEY)
-            if existing and all(existing[key] == candidate[key] for key in ICA_DEFAULTS):
+            if existing and ica_fit_settings(existing) == ica_fit_settings(candidate):
                 candidate["reviews"] = existing["reviews"]
                 break
         self.set_optional_method(ICA_KEY, candidate)

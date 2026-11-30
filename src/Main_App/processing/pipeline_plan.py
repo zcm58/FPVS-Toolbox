@@ -14,11 +14,13 @@ from typing import Any
 from Main_App.projects.studio_recording_identity import STUDIO_SOURCE_APPROVALS_KEY
 from Main_App.processing.experimental_settings import experimental_method_settings
 from Main_App.processing.ica_settings import ICA_KEY
+from Main_App.processing.iclabel_policy import ICLABEL_METHOD, ICLABEL_POLICY_VERSION
 from Main_App.processing.temporal_filters import FIR_METHOD
 
 
 PIPELINE_SETTINGS_KEY = "processing_pipeline"
-PIPELINE_EXECUTION_POLICY_KEYS = ("ica_training_signal_policy", "fir_kernel_duration")
+PIPELINE_EXECUTION_POLICY_KEYS = ("ica_training_signal_policy", "iclabel_review_policy", "iclabel_classifier",
+                                  "fir_kernel_duration")
 PIPELINE_SCHEMA_VERSION = "1.0"
 PREPARED_RAW_QC_BY_FILE = "_fpvs_prepared_raw_qc_by_file"
 RECORDING_CACHE_SETTING_KEYS = (
@@ -221,6 +223,11 @@ def pipeline_fingerprint_payload(settings: Mapping[str, Any] | None = None, *, p
     if ICA_KEY in payload:
         # A cached export could bypass the check for flat channels in an older fit.
         payload["ica_training_signal_policy"] = "within_interval_variation_v1"
+        if payload[ICA_KEY]["method"] == ICLABEL_METHOD:
+            from Main_App.processing.iclabel_provenance import classifier_provenance
+
+            payload["iclabel_review_policy"] = ICLABEL_POLICY_VERSION
+            payload["iclabel_classifier"] = classifier_provenance()
     if settings and (settings.get("high_pass") or settings.get("low_pass")):
         target = settings.get("downsample_rate", settings.get("downsample"))
         if isinstance(target, str):

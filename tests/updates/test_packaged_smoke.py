@@ -83,6 +83,9 @@ def test_scientific_workflow_entrypoint_runs_real_components_and_retains_artifac
     assert workflows["qt_application_created"] is False
     assert workflows["preprocessing"]["event_codes"] == [1, 2]
     assert workflows["preprocessing"]["fif_roundtrip_exact"] is True
+    assert workflows["iclabel"]["backend"] == "onnx"
+    assert workflows["iclabel"]["classes"] == 7
+    assert len(workflows["iclabel"]["model_sha256"]) == 64
     assert workflows["free_harmonic_clustering"]["permutations"] == 127
     assert workflows["free_harmonic_clustering"]["artifact_count"] >= 10
     assert workflows["figures"]["snr_png_pdf"] is True

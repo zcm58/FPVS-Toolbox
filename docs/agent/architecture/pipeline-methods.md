@@ -78,6 +78,19 @@ decisions. `ica_artifact_review` opts into a recording-scoped Infomax fit after
 channel selection and before the analysis filter. A decision (including
 keep-all) must identify the exact fit. `manual_interpolation_by_recording`
 associates selected EEG channel names with the source and layout reviewed.
+
+The opt-in `iclabel_extended_infomax` solver trains and classifies the same
+two-second epochs of 1–100 Hz, common-average-referenced EEG. The fit records
+the classifier recipe, package/runtime versions, ONNX model digest, score
+matrix and electrode order. Each recording's confirmation binds the fit ID,
+five inclusive class thresholds, suggested indices, explicit keep/remove
+overrides and final exclusions. The worker verifies the final exclusions
+against the stored probabilities before applying them. Threshold changes
+invalidate approval and affected outputs while preserving the model and
+same-fit overrides for re-review. An empty exclusion list bypasses signal
+reconstruction. For excluded components the worker applies the fit in its
+scalp-average domain and restores the analysis recording's common mode.
+
 An ICA-enabled run binds the within-interval signal-variation check to its
 derived results. Older ICA outputs require processing again. A valid older
 fit retains its saved decision when each fitted channel varies within at

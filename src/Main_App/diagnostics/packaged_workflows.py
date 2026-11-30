@@ -192,6 +192,20 @@ def figure_probe(root: Path) -> dict[str, object]:
             "scope": "synthetic workbook SNR export and prepared-value scalp rendering"}
 
 
+def iclabel_probe() -> dict[str, object]:
+    """Exercise the CPU backend and trained model shipped with the installer."""
+    import numpy as np
+    from mne_icalabel.iclabel.network import run_iclabel
+    from Main_App.processing.iclabel_provenance import classifier_provenance
+
+    topo = np.zeros((32, 32, 1, 1), dtype=np.float32)
+    feature = np.zeros((1, 100, 1, 1), dtype=np.float32)
+    scores = run_iclabel(topo, feature, feature, backend="onnx")
+    _check(scores.shape == (1, 7) and np.isfinite(scores).all()
+           and np.allclose(scores.sum(axis=1), 1.0), "ICLabel did not return seven class probabilities.")
+    return {**classifier_provenance(), "classes": scores.shape[1]}
+
+
 def run_workflows(output_root: Path) -> dict[str, object]:
     """Write only within one fresh, explicit diagnostic artifact directory."""
     output_root.mkdir(parents=True, exist_ok=False)
@@ -199,6 +213,7 @@ def run_workflows(output_root: Path) -> dict[str, object]:
     result = {
         "synthetic_only": True,
         "preprocessing": preprocessing_probe(output_root),
+        "iclabel": iclabel_probe(),
         "free_harmonic_clustering": free_harmonic_probe(output_root / "fhc"),
         "figures": figure_probe(output_root),
     }

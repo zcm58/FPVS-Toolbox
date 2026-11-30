@@ -1,4 +1,4 @@
-"""Fit and apply explicitly reviewed ICA in the acquisition reference on scalp EEG."""
+"""Prepare recording-bound ICA evidence and apply reviewed exclusions to scalp EEG."""
 from __future__ import annotations
 
 import hashlib
@@ -16,7 +16,10 @@ from Main_App.processing.analysis_spans import relative_spans_from_plan
 from Main_App.processing.ica_review_store import (
     confirm_source_revision, load_evidence, load_model, publish_fit, read_index, recording_source_key, source_folder,
 )
-from Main_App.processing.ica_settings import ICA_KEY, normalize_ica_settings, review_for_recording
+from Main_App.processing.ica_settings import (
+    ICA_KEY, ICLABEL_METHOD, ica_fit_settings, iclabel_exclusion_for_review, normalize_ica_settings,
+    review_for_recording,
+)
 from Main_App.processing.interpolation_methods import source_revision
 
 _MAX_TRAIN_SAMPLES = 160_000
@@ -140,22 +143,30 @@ def _fit(raw, picks, settings, spans):
     if rate <= 2:
         raise ValueError("ICA requires a sampling rate above 2 Hz for the training high-pass.")
     budget = min(_MAX_TRAIN_SAMPLES, _MAX_TRAIN_VALUES // len(picks))
-    parts, varying = _uncropped_training_segments(raw, picks, _training_intervals(raw, spans, budget, len(picks)))
-    lengths = [int(part.n_times) for part, _ in parts]
-    if not parts or sum(lengths) <= len(picks):
-        raise ValueError("ICA needs enough retained EEG, with continuous intervals of at least two seconds.")
-    if np.count_nonzero(varying) < 2:
-        raise ValueError("ICA requires at least two scalp EEG channels that vary within the retained training intervals.")
-    if not varying.all():
-        picks = [pick for pick, active in zip(picks, varying) if active]
-        for part, _ in parts:
-            part.pick(np.flatnonzero(varying))
-    first_start = parts[0][1]
-    training_ranges = [[start, start + length] for (_, start), length in zip(parts, lengths)]
-    training = mne.io.RawArray(np.concatenate([part.get_data() for part, _ in parts], axis=1),
-                               parts[0][0].info, verbose=False)
-    del parts
-    fit_params = {"extended": settings["method"] == "extended_infomax", "anneal_step": settings["anneal_step"]}
+    classified = settings["method"] == ICLABEL_METHOD
+    if classified:
+        from Main_App.processing import iclabel_fit
+
+        rate = iclabel_fit.validate_bandwidth(raw)
+        source_budget = int(budget * raw.info["sfreq"] / rate)
+        intervals = _training_intervals(raw, spans, source_budget, len(picks))
+        training, picks, training_ranges, lengths = iclabel_fit.training_epochs(raw, picks, intervals, rate)
+    else:
+        parts, varying = _uncropped_training_segments(raw, picks, _training_intervals(raw, spans, budget, len(picks)))
+        lengths = [int(part.n_times) for part, _ in parts]
+        if not parts or sum(lengths) <= len(picks):
+            raise ValueError("ICA needs enough retained EEG, with continuous intervals of at least two seconds.")
+        if np.count_nonzero(varying) < 2:
+            raise ValueError("ICA requires at least two scalp EEG channels that vary within the retained training intervals.")
+        if not varying.all():
+            picks = [pick for pick, active in zip(picks, varying) if active]
+            for part, _ in parts:
+                part.pick(np.flatnonzero(varying))
+        training_ranges = [[start, start + length] for (_, start), length in zip(parts, lengths)]
+        training = mne.io.RawArray(np.concatenate([part.get_data() for part, _ in parts], axis=1),
+                                   parts[0][0].info, verbose=False)
+        del parts
+    fit_params = {"extended": settings["method"] != "infomax", "anneal_step": settings["anneal_step"]}
     if settings["learning_rate"] is not None:
         fit_params["l_rate"] = settings["learning_rate"]
     model = mne.preprocessing.ICA(n_components=0.999999, method="infomax", random_state=97,
@@ -169,6 +180,8 @@ def _fit(raw, picks, settings, spans):
     if model.n_components_ < 2:
         raise ValueError("ICA requires at least two independent scalp EEG signals.")
     sources = model.get_sources(training).get_data()
+    if classified:
+        sources = sources.transpose(1, 0, 2).reshape(model.n_components_, -1)
     weights = model.get_components().T
     if not np.isfinite(sources).all() or not np.isfinite(weights).all():
         raise ValueError("ICA produced nonfinite components. Check channel quality and fit settings.")
@@ -186,12 +199,16 @@ def _fit(raw, picks, settings, spans):
     positions = [raw.info["chs"][p]["loc"][:2] if raw.info["chs"][p]["coord_frame"] == FIFF.FIFFV_COORD_HEAD
                  else [np.nan, np.nan] for p in picks]
     arrays = {"weights": weights, "xy": np.asarray(positions),
-              "trace": trace, "times": first_start / rate + np.arange(trace.shape[1]) * stride / rate,
+              "trace": trace, "times": training_ranges[0][0] / raw.info["sfreq"] + np.arange(trace.shape[1]) * stride / rate,
               "freq": freq[band], "psd": (spectral_sum / sum(lengths))[:, band]}
+    if classified:
+        arrays["iclabel_probabilities"] = iclabel_fit.probabilities(training, model)
     details = {"n_components": int(model.n_components_), "n_iter": int(model.n_iter_),
                "fit_samples": int(model.n_samples_), "sfreq": rate,
                "channels": list(model.ch_names), "training_ranges": training_ranges, "random_seed": 97,
                "verified_training_variation": True}
+    if classified:
+        details["source_sfreq"] = float(raw.info["sfreq"])
     return model, arrays, details
 
 
@@ -228,8 +245,9 @@ def _input_identity(raw, picks, metadata, params):
 
 
 def process_reviewed_ica(raw, params, contract, log):
-    settings = normalize_ica_settings(params[ICA_KEY])
-    reviews = settings.pop("reviews")
+    config = normalize_ica_settings(params[ICA_KEY])
+    settings = ica_fit_settings(config)
+    classified = settings["method"] == ICLABEL_METHOD
     if not params.get("project_root") or not params.get("_fpvs_source_file_path"):
         raise ValueError("ICA review requires an active project and an identified source recording.")
     root = Path(params["project_root"]).resolve()
@@ -260,15 +278,26 @@ def process_reviewed_ica(raw, params, contract, log):
                 "geometry": contract.geometry_fingerprint, "annotations": list(zip(raw.annotations.onset.tolist(),
                     raw.annotations.duration.tolist(), raw.annotations.description.tolist())),
                 "software": [mne.__version__, np.__version__, scipy.__version__]}
+    classifier = {}
+    if classified:
+        from Main_App.processing import iclabel_fit
+        from Main_App.processing.iclabel_provenance import classifier_provenance
+
+        iclabel_fit.validate_bandwidth(raw)
+        classifier = {"iclabel": classifier_provenance()}
+        metadata.update(classifier)
     input_id, picks = _input_identity(raw, picks, metadata, params)
     if len(picks) < 2:
         raise ValueError("ICA requires at least two nonconstant scalp EEG channels.")
     index = read_index(folder)
     model = None
     if index and index["input_id"] == input_id and _legacy_fit_has_training_signals(raw, index):
+        if classified:
+            fitted_picks = [raw.ch_names.index(name) for name in index["channels"]]
+            iclabel_fit.validate_scalp(mne.pick_info(raw.info, fitted_picks, copy=True))
         try:
             # Also verify the evidence the operator used to make the decision.
-            load_evidence(folder, index)
+            arrays = load_evidence(folder, index)
             model = load_model(folder, index)
         except (OSError, ValueError, EOFError):
             log("Rebuilding incomplete or changed ICA review artifacts.")
@@ -277,18 +306,22 @@ def process_reviewed_ica(raw, params, contract, log):
         model, arrays, details = _fit(raw, picks, settings, spans)
         _check_cancel(params)
         index = publish_fit(folder, model, arrays, {"input_id": input_id, "recording_id": recording_id,
-            "label": source.name, "settings": settings, **details})
+            "label": source.name, "settings": settings, **classifier, **details})
     if revision is not None:
         confirm_source_revision(folder, index["fit_id"], source, revision)
-    decision = review_for_recording(reviews, recording_id)
+    decision = review_for_recording(config["reviews"], recording_id)
     if not decision or decision["fit_id"] != index["fit_id"]:
         raise ValueError(f"Review ICA components for {source.name} in Guided Setup, save your decision, then rerun.")
-    excluded_components = decision["exclude"]
+    excluded_components = (iclabel_exclusion_for_review(arrays["iclabel_probabilities"], config["thresholds"], decision)
+                           if classified else decision["exclude"])
     if any(i >= model.n_components_ for i in excluded_components) or len(excluded_components) >= model.n_components_:
         raise ValueError("ICA exclusion must refer to this fit and retain at least one fitted component.")
     if excluded_components:
         for start in range(0, raw.n_times, _APPLY_CHUNK):
             _check_cancel(params)
-            model.apply(raw, exclude=excluded_components, start=start,
-                        stop=min(start + _APPLY_CHUNK, raw.n_times), verbose=False)
+            stop = min(start + _APPLY_CHUNK, raw.n_times)
+            if classified:
+                iclabel_fit.apply_in_original_reference(raw, model, excluded_components, start, stop)
+            else:
+                model.apply(raw, exclude=excluded_components, start=start, stop=stop, verbose=False)
     log(f"ICA {settings['method']} for {source.name}: fit {index['fit_id']}, excluded {excluded_components}.")

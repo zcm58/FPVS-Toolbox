@@ -5,6 +5,8 @@ from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QHeaderView, QLabel, QTabWidget
 
 from Main_App.gui.components import StatusBanner, make_action_button
+from Main_App.gui.iclabel_thresholds import ICLabelThresholds
+from Main_App.processing.ica_settings import ICLABEL_METHOD
 from Main_App.gui.project_protocol import (
     ANALYSIS_WINDOW_MODE_CYCLES, ANALYSIS_WINDOW_MODE_DURATION, ANALYSIS_WINDOW_MODE_STUDIO,
     editor_values_for_protocol,
@@ -108,16 +110,20 @@ def build_ica(self, widget, layout):
     self._form("ica", layout)
     self._check("ica", "ica_enabled", "Review independent components (ICA)").toggled.connect(self._refresh_ica)
     self._combo("ica", "ica_solver", "ICA algorithm:", (
-        ("extended_infomax", "Extended Infomax"), ("infomax", "Infomax")))
+        ("extended_infomax", "Extended Infomax"), ("infomax", "Infomax"),
+        (ICLABEL_METHOD, "Extended Infomax with ICLabel"))).currentIndexChanged.connect(self._refresh_ica)
     self._edit("ica", "ica_max_iter", "Maximum iterations:")
     self._edit("ica", "ica_learning_rate", "Initial learning rate:").setPlaceholderText("Automatic")
     self._edit("ica", "ica_anneal_step", "Learning rate multiplier:",
                tooltip="Factor applied when the Infomax annealing criterion is met.")
+    self.iclabel_thresholds = ICLabelThresholds(widget)
+    layout.addWidget(self.iclabel_thresholds)
     self.ica_note = QLabel("Run Processing to fit each recording. Review the components, save your "
                            "decision (including keeping all components), then run Processing again.", widget)
     self.ica_note.setWordWrap(True)
     layout.addWidget(self.ica_note)
     self.ica_review_button = make_action_button("Review fitted components…", parent=widget)
+    self.ica_review_button.setAutoDefault(False)
     self.ica_review_button.clicked.connect(self._edit_ica_reviews)
     layout.addWidget(self.ica_review_button, alignment=Qt.AlignLeft)
     layout.addStretch(1)

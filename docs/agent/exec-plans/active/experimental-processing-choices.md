@@ -34,5 +34,6 @@ The [method registry contract](../../architecture/pipeline-methods.md) owns inte
 
 Before promoting the new methods as validated research presets, compare
 retained harmonics and artifact suppression on representative de-identified
-recordings with an analyst's reference decisions. Automatic component
-classification would additionally require a qualified ICLabel fit path.
+recordings with an analyst's reference decisions. In the ICLabel-assisted
+workflow, evaluate per-class performance against independent expert labels
+before recommending population- or montage-specific thresholds.

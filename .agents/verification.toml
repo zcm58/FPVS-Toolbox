@@ -115,8 +115,8 @@ tests = [
   "tests/gui/test_project_protocol.py",
   "tests/project_io/test_project_pipeline_settings.py",
 ]
-include = ["src/Main_App/gui/pipeline_setup*.py", "src/Main_App/gui/settings*.py", "src/Main_App/projects/pipeline_setup.py", "src/Main_App/processing/pipeline_settings_freshness.py", "src/Main_App/processing/processing_ledger.py", "src/Main_App/processing/frequency_domain_qc.py", "tests/gui/test_pipeline_setup*", "tests/project_io/test_pipeline_setup.py", "tests/processing/test_pipeline_settings_freshness.py"]
-manual_smoke = ["At 1200x800 and 1280x900, open Settings > Processing > Guided setup using a synthetic project. Traverse recording, raw review, reference, ICA, filtering, sampling, bad channels, electrode repair, epochs, spectra and final review. Change filter order and interpolation, enable ICA, verify its decision requirement and the live filter summary, then cancel or save and reopen. Check that Unicorn disables unavailable operations, Back retains unfinished values, invalid cutoffs and concurrent edits give a recoverable error, and changing methods requires reprocessing. Keep visible Qt runs explicitly authorized."]
+include = ["src/Main_App/gui/pipeline_setup*.py", "src/Main_App/gui/iclabel_thresholds.py", "src/Main_App/gui/ica_review_dialog.py", "src/Main_App/gui/settings*.py", "src/Main_App/projects/pipeline_setup.py", "src/Main_App/processing/pipeline_settings_freshness.py", "src/Main_App/processing/processing_ledger.py", "src/Main_App/processing/frequency_domain_qc.py", "tests/gui/test_pipeline_setup*", "tests/project_io/test_pipeline_setup.py", "tests/processing/test_pipeline_settings_freshness.py"]
+manual_smoke = ["At 1200x800 and 1280x900, open Settings > Processing > Guided setup using a synthetic project. Traverse recording, raw review, reference, ICA, filtering, sampling, bad channels, electrode repair, epochs, spectra and final review. Change filter order and interpolation, enable ICA, verify its decision requirement and the live filter summary, then cancel or save and reopen. Check that Unicorn disables unavailable operations, Back retains unfinished values, invalid cutoffs and concurrent edits give a recoverable error, and changing methods requires reprocessing. In extended Infomax with ICLabel, change a class threshold and disable another. Reopen a fitted recording, pin one suggested component to keep and a second to remove, save and rerun. Change the threshold and confirm the same fit retains the manual overrides and requests a fresh review. Keep visible Qt runs explicitly authorized."]
 
 [scopes.updates]
 audits = ["gui", "paths"]
@@ -363,6 +363,8 @@ audits = ["protected", "paths"]
 tests = [
   "tests/processing/test_temporal_filters.py",
   "tests/processing/test_reviewed_ica.py",
+  "tests/processing/test_iclabel_policy.py",
+  "tests/processing/test_iclabel_inference.py",
   "tests/processing/test_brain_products_integration.py",
   "tests/processing/test_condition_electrode_interpolation.py",
   "tests/processing/test_pipeline_plan.py",
@@ -378,7 +380,7 @@ tests = [
   "tests/processing/test_multi_hardware_bids_integration.py",
 ]
 include = ["src/Main_App/processing/**", "src/Main_App/projects/**", "src/Main_App/exports/**", "src/Main_App/workers/process_runner.py", "tests/processing/**", "tests/project_io/**"]
-manual_smoke = ["Use Settings > Processing > Guided setup in a disposable project. Choose a Butterworth order, select positioned electrodes for one recording, and enable reviewed ICA. Save, reopen, and start Processing. Inspect fitted components, explicitly keep all or exclude selected components, save, and rerun. Check the stored methods, recordings, event grid and output metadata. Repeat with historical defaults for parity."]
+manual_smoke = ["Use Settings > Processing > Guided setup in a disposable project. Choose a Butterworth order, select positioned electrodes for one recording, and enable reviewed ICA. Save, reopen, and start Processing. Inspect fitted components, explicitly keep all or exclude selected components, save, and rerun. Check the stored methods, recordings, event grid and output metadata. Repeat with historical defaults for parity.", "For ICLabel, use positioned EEG covering 1–100 Hz with a sample rate above 200 Hz. Save three reviews of the same fit in separate project copies: keep all, accept threshold suggestions, and override a suggested exclusion. Compare the saved decisions, exported amplitudes and retained event samples across copies."]
 
 [scopes.plot-generator]
 audits = ["gui", "paths"]

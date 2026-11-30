@@ -73,11 +73,32 @@ random seed is 97. Preserve these details when comparing processing recipes.
 [MNE ICA](https://mne.tools/1.9/generated/mne.preprocessing.ICA.html)
 and [Infomax parameters](https://mne.tools/1.9/generated/mne.preprocessing.infomax.html).
 
-**Automatic component labels.** This version uses human review. ICLabel's
-training domain includes average-referenced EEG, a 1–100 Hz passband and
-extended Infomax. Qualifying an automatic classifier calls for a matching
-fit path, the trained model and a reviewed EEG dataset for checking labels.
-[MNE-ICALabel model requirements](https://mne.tools/mne-icalabel/stable/generated/api/mne_icalabel.iclabel.iclabel_label_components.html)
+**ICLabel-assisted review.** In **Artifact components**, enable ICA and
+select **Extended Infomax with ICLabel**. Set a percentage for eye blink,
+muscle, heart, line noise and channel noise, or uncheck a class to ignore
+it. Each class starts at 80%. This is an editable starting value. A
+component is suggested for removal when any enabled artifact score meets
+or exceeds its own threshold. Brain and Other scores are shown for context.
+The classifier provides a single ocular category.
+
+Save the pipeline and run Processing to prepare the fits. Open **Review
+fitted components** and select a component to inspect all seven probabilities,
+its scalp weights, time trace and spectrum. Use **Always keep** to retain a
+flagged component, **Always remove** to exclude an additional component, or
+**Follow thresholds** to clear an override. Retain at least one component.
+Confirm each recording, save the pipeline and run Processing to apply the
+decisions. A threshold edit recalculates the suggestions and requires fresh
+confirmation. Overrides follow their specific component on the same fit.
+
+Toolbox runs the bundled MNE-ICALabel model locally. It trains extended
+Infomax on a separate copy of the eligible scalp channels using their
+common average, a 1–100 Hz bandpass and continuous two-second epochs.
+The input needs head-coordinate electrode positions, sufficient EEG rank,
+a sampling rate above 200 Hz and recorded bandwidth covering 1–100 Hz.
+The analysis retains its own filter settings, reference and sample grid.
+A high artifact score is a model estimate. Inspect components carrying the
+stimulus frequencies before removing them.
+[MNE-ICALabel model and classes](https://mne.tools/mne-icalabel/stable/generated/api/mne_icalabel.iclabel.iclabel_label_components.html)
 and [original ICLabel study](https://doi.org/10.1016/j.neuroimage.2019.05.026).
 
 The [MCCTR comparison](../quality/mcctr-guided-processing-sensitivity.md)

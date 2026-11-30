@@ -19,7 +19,10 @@ from Main_App.gui.components import (
 from Main_App.gui.pipeline_setup_pages import PAGE_BUILDERS
 from Main_App.gui.hardware_selection import confirm_hardware_change
 from Main_App.processing.experimental_settings import ICA_KEY, MANUAL_REPAIR_KEY
-from Main_App.processing.ica_settings import ICA_DEFAULTS
+from Main_App.processing.ica_settings import (
+    ICA_DEFAULTS, ICLABEL_DEFAULT_THRESHOLDS, ICLABEL_METHOD, iclabel_review_current,
+)
+from Main_App.gui.iclabel_thresholds import CLASS_LABELS
 from Main_App.processing.temporal_filters import BUTTERWORTH_ORDERS, FIR_METHOD
 from Main_App.processing.pipeline_plan import resolve_pipeline_plan
 from Main_App.gui.project_protocol import (
@@ -221,6 +224,7 @@ class PipelineSetupDialog(AppDialog):
                 self._set_row_visible("ica", key, enabled)
         self.ica_note.setVisible(enabled)
         self.ica_review_button.setVisible(enabled)
+        self.iclabel_thresholds.setVisible(enabled and self._value("ica_solver") == ICLABEL_METHOD)
 
     def _collect_ica(self):
         if not self._value("ica_enabled"):
@@ -234,6 +238,8 @@ class PipelineSetupDialog(AppDialog):
                             anneal_step=float(self._value("ica_anneal_step")))
         except ValueError as exc:
             raise ValueError("Enter a whole-number iteration limit and numeric learning rate settings.") from exc
+        if settings["method"] == ICLABEL_METHOD:
+            settings["thresholds"] = self.iclabel_thresholds.thresholds()
         self.draft.set_ica_fit_options(settings)
 
     def _edit_ica_reviews(self):
@@ -281,6 +287,7 @@ class PipelineSetupDialog(AppDialog):
         self._set_value("ica_max_iter", ica["max_iter"])
         self._set_value("ica_learning_rate", ica["learning_rate"])
         self._set_value("ica_anneal_step", ica["anneal_step"])
+        self.iclabel_thresholds.set_thresholds(ica.get("thresholds", ICLABEL_DEFAULT_THRESHOLDS))
         self._refresh_ica()
         self._set_value("hardware_platform", resolve_hardware(settings).platform)
         self._set_value("channel_types", ", ".join(f"{key}={value}" for key, value in settings.get("channel_types", {}).items()))
@@ -420,11 +427,13 @@ class PipelineSetupDialog(AppDialog):
             *self._page_fields["filtering"], *self._page_fields["epochs"], *self._page_fields["ica"], "rejection_z",
         )}
         target_rate = self._value("downsample")
+        thresholds = self.iclabel_thresholds.thresholds()
         try:
             self.draft.confirm_hardware(selected, confirmed_change=True)
             self._load_values()
             for key, value in retained.items():
                 self._set_value(key, value)
+            self.iclabel_thresholds.set_thresholds(thresholds)
             if self.draft.capabilities.resampling_allowed:
                 self._set_value("downsample", target_rate)
             self._refresh_ica()
@@ -584,7 +593,12 @@ class PipelineSetupDialog(AppDialog):
                 for recording, selection in self.draft.preprocessing.get(MANUAL_REPAIR_KEY, {}).items():
                     rows.append((page.label, f"Manual electrodes · {recording}", self._display(selection["channels"]), page_index))
             if page.id == "ica" and ICA_KEY in self.draft.preprocessing:
-                reviews = self.draft.preprocessing[ICA_KEY]["reviews"]
+                config = self.draft.preprocessing[ICA_KEY]
+                reviews = config["reviews"]
+                if config["method"] == ICLABEL_METHOD:
+                    for key, threshold in config["thresholds"].items():
+                        value = "Off" if threshold is None else f"{100 * threshold:g}%"
+                        rows.append((page.label, f"{CLASS_LABELS[key]} threshold", value, page_index))
                 status = ("Processing checks each saved choice against the recording and fitted components."
                           if reviews else "Run Processing to prepare fits for review.")
                 rows.append((page.label, "Component review", status, page_index))
@@ -592,6 +606,10 @@ class PipelineSetupDialog(AppDialog):
                     excluded = decision["exclude"]
                     value = (", ".join(f"Remove IC {index + 1}" for index in excluded)
                              if excluded else "Keep all components")
+                    if config["method"] == ICLABEL_METHOD and not iclabel_review_current(
+                        decision, decision["fit_id"], config["thresholds"]
+                    ):
+                        value = "Review with updated thresholds"
                     rows.append((page.label, f"Saved choice · {recording}",
                                  f"{value} · fit {decision['fit_id'][:8]}", page_index))
             rows.extend((page.label, step, method, page_index) for step, method in methods[page.id])
