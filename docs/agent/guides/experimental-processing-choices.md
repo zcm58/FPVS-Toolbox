@@ -29,12 +29,20 @@ with the same entered frequencies can produce different amplitudes.
 [SciPy Butterworth design](https://docs.scipy.org/doc/scipy/reference/generated/scipy.signal.butter.html)
 and [MNE filter design and phase](https://mne.tools/1.9/auto_tutorials/preprocessing/25_background_filtering.html).
 
+For FIR, enter zero to disable the high-pass or choose at least 0.1 Hz. Leave
+0.1 Hz above the low-pass for the transition before the recording's Nyquist
+frequency (half its sampling rate). For either family, the low-pass can equal
+the target Nyquist when downsampling from a faster recording.
+
 **Interpolation.** The spline and minimum-norm methods use MNE's spherical
 head models. The local mean uses the three closest good electrodes in the
 recording's head coordinates. Scalp spacing, missing electrodes and clusters
 of bad channels affect these estimates. Check the recording, montage and
-retained donors before confirming a repair. Selections are bound to the
-recording source and electrode layout. The eight-channel Unicorn route
+retained donors before confirming a repair. The picker uses the montage and
+retained channels currently entered in Guided setup. Selections are bound to
+the recording source and electrode layout. When upgrading an experimental
+Windows project with saved manual selections, review those electrodes once
+to bind them to the updated recording identity. The eight-channel Unicorn route
 prohibits interpolation. [MNE EEG interpolation methods](https://mne.tools/1.9/generated/mne.io.Raw.html#mne.io.Raw.interpolate_bads).
 
 Select known persistently bad electrodes before fitting ICA so the fit excludes
@@ -44,14 +52,21 @@ earlier mixing of an artifact into other channels.
 
 **ICA.** After setting the initial reference and retaining scalp channels,
 Toolbox fits ICA on a separate training copy high-passed to at least 1 Hz.
+Channels that are flat within every retained training interval are excluded
+from the fit and component removal. At least two varying, independent scalp
+channels must remain.
 The analysis data retain their own filter settings. Start Processing to prepare
 the fit, return to Guided setup to inspect the component weights, time series
 and spectra, then confirm the components to remove or explicitly keep them all.
+For multiple recordings, reopening the review selects the first current
+recording that still needs a decision.
 Save and rerun Processing. An exclusion applies only to that recording and fitted
 decomposition. Removing a component can attenuate genuine FPVS responses.
 Look for the tagged frequencies when inspecting the component evidence.
 For long files, the fit samples up to twelve distributed windows inside the
-approved intervals. The cap is the smaller of 160,000 samples and 8 million
+approved intervals. If gaps or bad annotations leave those windows without
+enough usable EEG, Toolbox samples the remaining continuous intervals within
+the same budget. The cap is the smaller of 160,000 samples and 8 million
 values divided by the number of fitted channels. The review shows the training
 duration, fitted channel and component counts, and iterations reported. The
 random seed is 97. Preserve these details when comparing processing recipes.

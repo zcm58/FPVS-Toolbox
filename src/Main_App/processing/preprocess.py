@@ -73,7 +73,9 @@ from Main_App.processing.prepared_kurtosis_cache import (
     checkpoint_identity, load_checkpoint, save_checkpoint,
 )
 from Main_App.processing.prepared_fir import filter_raw_with_prepared_fir
-from Main_App.processing.temporal_filters import FIR_METHOD, selected_temporal_filter
+from Main_App.processing.temporal_filters import (
+    FIR_METHOD, FIR_TRANSITION_HZ, fir_filter_length, selected_temporal_filter, validate_recording_filter,
+)
 from Main_App.processing.condition_electrode_interpolation import (
     apply_condition_repairs,
     execute_condition_repairs,
@@ -466,27 +468,6 @@ def _interpolate_current_bads(
     params["_fpvs_interpolation_status"] = "succeeded"
     params["_fpvs_interpolated_channels"] = list(targets)
     log_func(f"Interpolation OK for {filename_for_log}.")
-
-
-def _scaled_filter_length(
-    base_length: int,
-    *,
-    current_sfreq: float,
-    downsample_rate: Any,
-) -> int:
-    """Preserve the historical filter duration when filtering before resample."""
-
-    try:
-        target_sfreq = float(downsample_rate)
-    except (TypeError, ValueError):
-        target_sfreq = 0.0
-    if target_sfreq <= 0 or current_sfreq <= target_sfreq:
-        return base_length
-
-    scaled = int(round((base_length - 1) * (current_sfreq / target_sfreq))) + 1
-    if scaled % 2 == 0:
-        scaled += 1
-    return max(base_length, scaled)
 
 
 def begin_preproc_audit(
@@ -1291,15 +1272,11 @@ def _stage_temporal_filter(context: PreprocessingContext) -> None:
     effective_low_pass_for_notch: Optional[float] = None
     if l_freq or h_freq:
         try:
-            low_trans_bw, high_trans_bw = 0.1, 0.1
+            low_trans_bw, high_trans_bw = FIR_TRANSITION_HZ, FIR_TRANSITION_HZ
             effective_l = l_freq if l_freq is not None else "DC"
             effective_h = h_freq if h_freq is not None else "Nyq"
             sf_current = float(raw.info.get("sfreq", 0.0))
-            filter_len_points = _scaled_filter_length(
-                8449,
-                current_sfreq=sf_current,
-                downsample_rate=downsample_rate,
-            )
+            filter_len_points = fir_filter_length(sf_current, float(downsample_rate) if downsample_rate else None)
             snapshot_payload = (
                 f"file={filename_for_log} "
                 f"param_high_pass={high_pass!r} "
@@ -1769,6 +1746,7 @@ def perform_preprocessing(
                 "preprocess_start_logging_failed", extra={"file": filename_for_log}
             )
 
+        validate_recording_filter(params, raw.info["sfreq"])
         checkpoint = checkpoint_identity(raw, params, fingerprint_in)
         capture_input_digest = params.get("_fpvs_capture_kurtosis_input_digest")
         if checkpoint is not None and callable(capture_input_digest):

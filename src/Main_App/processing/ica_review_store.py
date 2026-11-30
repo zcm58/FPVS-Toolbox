@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -10,6 +11,10 @@ import numpy as np
 
 from Main_App.io.atomic_write import atomic_write, replace_with_retry
 from Main_App.processing.ica_settings import SHA256
+from Main_App.processing.interpolation_methods import source_revision
+
+
+logger = logging.getLogger(__name__)
 
 
 def _digest(path):
@@ -38,6 +43,13 @@ def source_folder(project_root, source_key):
     return folder
 
 
+def recording_source_key(project_root, source):
+    root = Path(project_root).resolve()
+    source = Path(source).resolve()
+    locator = source.relative_to(root).as_posix() if source.is_relative_to(root) else str(source)
+    return hashlib.sha256(locator.encode()).hexdigest()
+
+
 def _identity(index):
     payload = {key: val for key, val in index.items() if key != "fit_id"}
     encoded = json.dumps(payload, sort_keys=True, separators=(",", ":"), allow_nan=False)
@@ -57,18 +69,60 @@ def read_index(folder):
         return None
 
 
-def available_reviews(project_root, fit_settings):
+def _recorded_source_revision(folder, fit_id):
+    try:
+        return child(folder, fit_id + ".source").read_text(encoding="ascii")
+    except (FileNotFoundError, UnicodeError):
+        return None
+
+
+def confirm_source_revision(folder, fit_id, source, observed_revision):
+    """Bind UI freshness to this fit without changing its scientific identity."""
+    if source_revision(source) != observed_revision:
+        raise ValueError("The recording changed during ICA preparation. Run Processing again.")
+    if _recorded_source_revision(folder, fit_id) != observed_revision:
+        with atomic_write(child(folder, fit_id + ".source"), replace=replace_with_retry) as stream:
+            stream.write(observed_revision)
+
+
+def available_reviews(project_root, fit_settings, *, current_sources=None):
     root = cache_root(project_root)
     if not root.exists():
         return []
     reviews = []
-    for folder in root.iterdir():
+    folders = root.iterdir() if current_sources is None else (child(root, key) for key in current_sources)
+    for folder in folders:
         if not SHA256.fullmatch(folder.name) or not folder.is_dir() or folder.resolve().parent != root.resolve():
             continue
         index = read_index(folder)
-        if index and index["settings"] == fit_settings:
-            reviews.append((folder, index))
+        if not index or index["settings"] != fit_settings:
+            continue
+        if current_sources is not None:
+            owner, path = current_sources[folder.name]
+            revision = _recorded_source_revision(folder, index["fit_id"])
+            if not revision or index["recording_id"].casefold() != owner:
+                continue
+            try:
+                current_revision = source_revision(path)
+            except (OSError, ValueError) as exc:
+                logger.warning("Cannot verify ICA source %s: %s", path, exc)
+                continue
+            if current_revision != revision:
+                continue
+        reviews.append((folder, index))
     return sorted(reviews, key=lambda item: (item[1]["recording_id"], item[1]["label"]))
+
+
+def available_project_reviews(project, fit_settings):
+    from Main_App.processing.recording_discovery import prepare_batch_file_infos
+
+    if not cache_root(project.project_root).exists():
+        return []
+    sources = {}
+    for info in prepare_batch_file_infos(project):
+        key = recording_source_key(project.project_root, info.path)
+        sources[key] = ((info.recording_id or info.subject_id or key).casefold(), info.path)
+    return available_reviews(project.project_root, fit_settings, current_sources=sources)
 
 
 def load_evidence(folder, index):

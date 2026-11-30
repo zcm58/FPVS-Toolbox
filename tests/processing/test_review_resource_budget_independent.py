@@ -50,6 +50,14 @@ def _estimate(geometry=None):
     )
 
 
+@pytest.mark.parametrize("target", [None, 384, 512])
+def test_high_rate_fir_credit_includes_the_full_transition_kernel(target):
+    geometry = _geometry(source_n_times=20_480, source_rate_hz=512., target_rate_hz=target)
+    estimate = estimate_review_memory(geometry, filter_enabled=True, raw_qc_enabled=False)
+    # 65 retained channels, 16,897 taps and a 131,072-point FFT bound.
+    assert dict(estimate.components)["fir"] == 20_955_136
+
+
 def _snapshot(available, commit=112 * GIB, *, required=True):
     return ReviewMemorySnapshot(
         total_bytes=128 * GIB,

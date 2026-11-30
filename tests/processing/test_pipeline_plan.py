@@ -52,6 +52,18 @@ def test_replacement_executes_only_its_slot_and_changes_identity(monkeypatch):
     assert plan.to_config()["methods"]["temporal_filter"] == "test_gain_v1"
 
 
+@pytest.mark.parametrize("target", [None, 384, 512])
+def test_native_and_fast_fir_grids_invalidate_older_short_kernel_evidence(target):
+    settings = {"high_pass": .1, "low_pass": 50, "downsample_rate": target}
+    expected = {"fir_kernel_duration": "minimum_33_seconds_v1"}
+    assert pipeline_fingerprint_payload(settings) == expected
+    assert pipeline_fingerprint_payload({"low_pass": 50, "downsample": target}) == expected
+    assert not pipeline_fingerprint_payload(dict(settings, downsample_rate=256))
+    config = default_pipeline_config()
+    config["methods"]["temporal_filter"] = "butterworth_order2_zero_phase_v1"
+    assert "fir_kernel_duration" not in pipeline_fingerprint_payload(dict(settings, processing_pipeline=config))
+
+
 @pytest.mark.parametrize("change", [
     lambda value: value.update(schema_version="2.0"),
     lambda value: value.update(order=["resample", "temporal_filter"]),

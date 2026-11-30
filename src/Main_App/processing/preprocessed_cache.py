@@ -45,6 +45,9 @@ from Main_App.processing.kurtosis_qc import (
     KURTOSIS_CORROBORATOR_REGISTRY_VERSION,
     KURTOSIS_QC_METHOD_VERSION,
 )
+from Main_App.processing.interpolation_methods import (
+    MANUAL_INTERPOLATION_KEY, STALE_REPAIR_SOURCE, manual_review_matches_source,
+)
 from Main_App.processing.pipeline_plan import pipeline_fingerprint_payload
 from Main_App.processing.preflight_qc_pruning import safe_cache_directory
 from Main_App.processing.preprocessed_cache_info import (
@@ -57,6 +60,9 @@ from Main_App.processing.recording_job_settings import (
     REMOVED_ELECTRODE_REVIEW_SCALAR_KEYS,
     manual_removed_electrodes_for_file,
     mapping_list,
+    participant_id_for_file,
+    recording_id_for_file,
+    recording_mapping_payload,
     review_metadata_from_settings,
     string_list,
     string_list_mapping,
@@ -168,6 +174,11 @@ def preprocessed_cache_payload(
     event_map: Mapping[str, int] | None = None,
 ) -> Dict[str, object]:
     pipeline_identity = pipeline_fingerprint_payload(settings)
+    if repairs := pipeline_identity.get(MANUAL_INTERPOLATION_KEY):
+        owner = (settings.get("_fpvs_recording_id") or recording_id_for_file(file_path, settings)
+                 or settings.get("_fpvs_participant_id") or participant_id_for_file(file_path, settings))
+        if not manual_review_matches_source(file_path, recording_mapping_payload(repairs, owner)):
+            raise ValueError(STALE_REPAIR_SOURCE)
     stat = file_path.stat()
     channel_limit = configured_channel_limit(settings)
     source_span_plan = settings.get("_fpvs_source_analysis_span_plan")
@@ -404,6 +415,11 @@ def load_preprocessed_cache(
         audit_before = metadata.get("audit_before")
         if not isinstance(audit_before, dict):
             return None, None, 0, "miss_missing_audit"
+        from Main_App.processing.temporal_filters import validate_recording_filter
+        try:
+            validate_recording_filter(settings, audit_before.get("sfreq"))
+        except (ValueError, TypeError, OverflowError):
+            return None, None, 0, "miss_invalid_filter_design"
         if audit_before.get("source_sha256_by_file") != payload.get("source_sha256_by_file"):
             return None, None, 0, "miss_studio_source_evidence"
         exact_filter_info = metadata.get("exact_filter_info")

@@ -10,7 +10,7 @@ from PySide6.QtCore import Qt, QThread, QTimer, Slot
 from PySide6.QtWidgets import QComboBox, QDialog, QHBoxLayout, QLabel, QListWidget, QListWidgetItem, QVBoxLayout
 
 from Main_App.gui.components import AppDialog, SurfaceSize, make_action_button
-from Main_App.processing.ica_review_store import available_reviews, load_evidence
+from Main_App.processing.ica_review_store import available_project_reviews, load_evidence
 from Main_App.processing.ica_settings import normalize_ica_settings, review_for_recording
 
 
@@ -38,7 +38,7 @@ class _ReadWorker(QThread):
 
 
 class IcaReviewDialog(AppDialog):
-    def __init__(self, parent, project_root, settings):
+    def __init__(self, parent, project, settings):
         super().__init__("Review ICA components", parent, size=SurfaceSize(920, 630, 720, 480))
         config = normalize_ica_settings(settings)
         self.reviews = config.pop("reviews")
@@ -78,7 +78,7 @@ class IcaReviewDialog(AppDialog):
         self.components.currentRowChanged.connect(self._plot)
         self.components.itemChanged.connect(self._update_action)
         self.recording.currentIndexChanged.connect(self._choose)
-        self._read(partial(available_reviews, project_root, config), self._show_recordings)
+        self._read(partial(available_project_reviews, project, config), self._show_recordings)
 
     def _read(self, operation, callback):
         worker = _ReadWorker(operation, self)
@@ -111,11 +111,17 @@ class IcaReviewDialog(AppDialog):
             self.status.setText("Run Processing with ICA enabled to prepare recording-specific components for review.")
             return
         self.recording.blockSignals(True)
-        for folder, index in rows:
+        first_pending = None
+        for row, (_, index) in enumerate(rows):
             label = f"{index['recording_id']} · {index['label']} · {index['fit_id'][:8]}"
+            decision = review_for_recording(self.reviews, index["recording_id"])
+            if first_pending is None and (decision is None or decision["fit_id"] != index["fit_id"]):
+                first_pending = row
             self.recording.addItem(label)
+        selected = first_pending if first_pending is not None else 0
+        self.recording.setCurrentIndex(selected)
         self.recording.blockSignals(False)
-        self._choose(0)
+        self._choose(selected)
 
     def _choose(self, row):
         if row < 0:
@@ -214,6 +220,6 @@ class IcaReviewDialog(AppDialog):
             super().closeEvent(event)
 
 
-def edit_ica_reviews(parent, project_root, settings):
-    dialog = IcaReviewDialog(parent, project_root, settings)
+def edit_ica_reviews(parent, project, settings):
+    dialog = IcaReviewDialog(parent, project, settings)
     return dialog.reviews if dialog.exec() == QDialog.Accepted else None

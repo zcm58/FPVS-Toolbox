@@ -5,7 +5,7 @@ from functools import partial
 import logging
 from types import SimpleNamespace
 
-from PySide6.QtCore import QSignalBlocker, QThread, Qt
+from PySide6.QtCore import QSignalBlocker, QThread, Qt, Slot
 from PySide6.QtWidgets import QComboBox, QDialog, QHBoxLayout, QLabel, QListWidget, QListWidgetItem
 
 from Main_App.gui.components import ActionRow, AppDialog, SurfaceSize, make_action_button
@@ -73,11 +73,13 @@ class ManualInterpolationDialog(AppDialog):
         self.settings["project_root"] = str(project.project_root)
         self.settings[STUDIO_SOURCE_APPROVALS_KEY] = studio_source_approvals(project.manifest)
         self.decisions = normalize_manual_interpolation(settings.get(MANUAL_INTERPOLATION_KEY))
+        self._initial_decisions = self.decisions.copy()
         self.files = {}
         self.positions = {}
         self.revision = None
         self.worker = None
         self._closing = False
+        self._discovery_error = ""
         self.recording = QComboBox(self)
         self.recording.setAccessibleName("Recording")
         self.root_layout.addWidget(self.recording)
@@ -112,9 +114,10 @@ class ManualInterpolationDialog(AppDialog):
         self.status.setText(status)
         self.worker = _ReadWorker(call, self)
         self._receive = receive
-        self.worker.finished.connect(self._finished)
+        self.worker.finished.connect(self._finished, Qt.QueuedConnection)
         self.worker.start()
 
+    @Slot()
     def _finished(self):
         worker = self.worker
         worker.wait()
@@ -125,8 +128,12 @@ class ManualInterpolationDialog(AppDialog):
             return
         self.recording.setEnabled(True)
         if worker.error:
-            self.status.setText(worker.error)
-            self.clear.setEnabled(self._stored_key() is not None)
+            if self._receive == self._set_files and self.decisions:
+                self._discovery_error = worker.error
+                self._set_files({})
+            else:
+                self.status.setText(worker.error)
+                self.clear.setEnabled(self._stored_key() is not None)
         else:
             self._receive(worker.result)
 
@@ -156,8 +163,13 @@ class ManualInterpolationDialog(AppDialog):
         self.apply.setEnabled(False)
         identity = self.recording.currentData()
         if identity not in self.files:
-            self.status.setText("Clear the saved selection to remove it from this project.")
-            self.clear.setEnabled(self._stored_key() is not None)
+            saved = self._stored_key() is not None
+            message = ("Clear the saved selection to remove it from this project." if saved
+                       else "No electrodes selected for this recording.")
+            self.status.setText((self._discovery_error + "\n" if self._discovery_error else "")
+                                + message)
+            self.clear.setEnabled(saved)
+            self.apply.setEnabled(not saved and self.decisions != self._initial_decisions)
             return
         self._read(partial(_load_positions, self.files[identity], self.settings), self._set_positions,
                    "Reading electrode coordinates…")
@@ -209,6 +221,9 @@ class ManualInterpolationDialog(AppDialog):
                 self.channels.item(i).setCheckState(Qt.Unchecked)
         self._sync(edited=False)
         self._store_selection()
+        if not self.positions:
+            self.status.setText("No electrodes selected for this recording.")
+        self.clear.setEnabled(False)
         self.apply.setEnabled(True)
 
     def _store_selection(self):

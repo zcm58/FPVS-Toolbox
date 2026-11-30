@@ -138,6 +138,24 @@ def test_filter_then_downsample_order_is_fingerprint_guarded() -> None:
     assert "|fft_multinotch=True,60,fft_hann_multinotch_v1,0.5,3" in fingerprint
 
 
+@pytest.mark.parametrize("target", [None, 512, 384])
+def test_fir_at_higher_target_rates_matches_full_duration_mne_kernel(target):
+    raw = _comparison_raw()
+    expected = raw.copy().set_eeg_reference(["EXG1", "EXG2"], projection=False, verbose=False)
+    expected.drop_channels(["EXG1", "EXG2"])
+    expected.filter(.1, 50., method="fir", phase="zero-double", fir_window="hamming",
+                    fir_design="firwin", l_trans_bandwidth=.1, h_trans_bandwidth=.1,
+                    filter_length=16897, skip_by_annotation="edge", verbose=False)
+    if target == 384:
+        expected.resample(target, npad="auto", window="hann", verbose=False)
+    expected.set_eeg_reference("average", projection=True, verbose=False).apply_proj(verbose=False)
+    params = dict(_params(), downsample_rate=target, line_noise_filter_enabled=False)
+    processed, _ = perform_preprocessing(raw, params, lambda _: None)
+    assert processed is not None, params.get("_fpvs_preprocessing_error")
+    assert processed.info["highpass"] == .1 and processed.info["lowpass"] == 50.
+    np.testing.assert_array_equal(processed.get_data(), expected.get_data())
+
+
 def test_effective_multinotch_runs_between_fir_and_downsample() -> None:
     params = _params()
     params["low_pass"] = 100.0

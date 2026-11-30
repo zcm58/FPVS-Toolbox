@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock
@@ -104,6 +105,27 @@ def test_legacy_signature_shape_and_entrypoint_filters_remain_explicit(tmp_path)
     for name in ("._P01.vhdr", "P01.eeg", "P01.vmrk", "P01.bvrd", "P01.bvrm", "P01.bvri"):
         assert not is_eeg_recording_file(name)
     assert not is_bdf_file("P01.vhdr")
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows file attributes and change journal")
+def test_manual_source_revision_uses_available_metadata_when_journal_access_is_denied(tmp_path, monkeypatch):
+    import pywintypes
+    import win32file
+    import winerror
+
+    from Main_App.io.recording_sources import bdf_change_identity, recording_file_change_identity
+
+    source = tmp_path / "P01.eeg"
+    source.write_bytes(b"EEG")
+    stat = source.stat()
+    basic = bdf_change_identity(source, stat)
+    assert "windows_change_ms" in basic and "windows_usn" not in basic
+    denied = pywintypes.error(winerror.ERROR_ACCESS_DENIED, "DeviceIoControl", "Access denied")
+    monkeypatch.setattr(win32file, "DeviceIoControl", Mock(side_effect=denied))
+    assert recording_file_change_identity(source, stat) == basic
+    monkeypatch.setattr(win32file, "CreateFile", Mock(side_effect=denied))
+    with pytest.raises(OSError, match="Cannot read recording file identity"):
+        recording_file_change_identity(source, stat)
 
 
 @pytest.mark.parametrize("settings,message", _INVALID_HARDWARE)

@@ -20,6 +20,15 @@ The [method registry contract](../../architecture/pipeline-methods.md) owns inte
 - Native Windows Qt tests exercised step navigation, unsupported hardware,
   Save/Cancel, reopening, ICA review, and the 3D electrode picker. The
   default-output comparison with main matched 271 checks across 13 fixtures.
+- A Windows mouse walkthrough reproduced a skipped reference edit in the
+  repair picker. With an eight-channel synthetic recording limited to five,
+  returning through Back and the sidebar now offered exactly five electrodes.
+  The saved sixth-order Butterworth, keep-all ICA and three-neighbor recipe
+  reproduced the expected 2 Hz amplitudes and repaired waveform after reload.
+- Twenty synthetic filter, sampling and repair configurations each ran cold
+  and from cache. All 130 source events survived on the expected sample grids.
+  Across four additional high-rate/grid cases within that matrix, exported
+  amplitudes agreed with an independent FFT to within 9 × 10⁻¹⁶ µV.
 
 ## Remaining qualification
 

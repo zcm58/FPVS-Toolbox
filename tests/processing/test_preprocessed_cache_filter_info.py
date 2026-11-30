@@ -20,7 +20,7 @@ from Main_App.processing.spectral_eligibility import (
 from Main_App.projects.frequency_protocol import FrequencyProtocol
 
 
-def _cache_case(tmp_path, *, high_pass=0.1, low_pass=50.0, sfreq=256.0):
+def _cache_case(tmp_path, *, high_pass=0.1, low_pass=50.0, sfreq=256.0, method=None):
     source = tmp_path / "P1.bdf"
     source.write_bytes(b"Synthetic source identity")
     project = tmp_path / "Project"
@@ -28,6 +28,10 @@ def _cache_case(tmp_path, *, high_pass=0.1, low_pass=50.0, sfreq=256.0):
         "stim_channel": "Status", "max_idx_keep": 1,
         "high_pass": high_pass, "low_pass": low_pass, "downsample_rate": sfreq,
     }
+    if method is not None:
+        from Main_App.processing.pipeline_plan import default_pipeline_config
+        settings["processing_pipeline"] = default_pipeline_config()
+        settings["processing_pipeline"]["methods"]["temporal_filter"] = method
     values = np.zeros((2, 256), dtype=np.float64)
     values[0] = np.linspace(-30e-6, 25e-6, values.shape[1])
     raw = mne.io.RawArray(
@@ -66,6 +70,7 @@ def test_cache_restores_exact_filter_edges_and_identical_spectral_eligibility(
 ):
     raw, kwargs, _key, fif_path, _meta_path = _cache_case(
         tmp_path, high_pass=high_pass, low_pass=low_pass, sfreq=sfreq,
+        method="butterworth_order2_zero_phase_v1" if high_pass == 0.01 else None,
     )
     original = raw.get_data().tobytes()
     with mne.io.read_raw_fif(fif_path, preload=True, verbose=False) as direct:
@@ -102,6 +107,18 @@ def test_cache_restores_exact_fractional_sampling_rate_without_changing_samples(
         assert loaded.get_data().tobytes() == raw.get_data().tobytes()
     finally:
         loaded.close()
+
+
+@pytest.mark.parametrize("high,low,source_rate", [(0.05, 50, 512), (.1, 127.95, 256)])
+def test_cache_cannot_replay_an_impossible_historical_fir_design(tmp_path, high, low, source_rate):
+    raw, kwargs, _key, _fif, meta = _cache_case(tmp_path, high_pass=high, low_pass=low)
+    # An older failed filter could leave matching nominal metadata in a genuine FIF.
+    stored = json.loads(meta.read_bytes())
+    stored["audit_before"]["sfreq"] = source_rate
+    meta.write_text(json.dumps(stored), encoding="utf-8")
+    loaded, _, _, status = process_runner._load_preprocessed_cache(**kwargs)
+    assert loaded is None and status == "miss_invalid_filter_design"
+    raw.close()
 
 
 @pytest.mark.parametrize("mutation", ["missing", "checksum", "cache_key", "different_request", "different_fif"])

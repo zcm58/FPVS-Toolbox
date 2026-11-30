@@ -205,6 +205,9 @@ class PipelineSetupDialog(AppDialog):
         from Main_App.gui.manual_interpolation_dialog import edit_manual_interpolation
 
         try:
+            # Back keeps unfinished fields editable. The picker needs the same
+            # montage, channel roles and retained channels that Save will use.
+            self._collect_pages(("recording", "reference"))
             decisions = edit_manual_interpolation(self, self.project, self.draft.preprocessing)
             if decisions is not None:
                 self.draft.set_optional_method(MANUAL_REPAIR_KEY, decisions)
@@ -239,7 +242,7 @@ class PipelineSetupDialog(AppDialog):
         try:
             self._collect_ica()
             settings = self.draft.preprocessing[ICA_KEY]
-            reviews = edit_ica_reviews(self, self.draft.project_root, settings)
+            reviews = edit_ica_reviews(self, self.project, settings)
             if reviews is not None:
                 self.draft.set_optional_method(ICA_KEY, dict(settings, reviews=reviews))
         except (ValueError, RuntimeError, OSError) as exc:
@@ -468,8 +471,10 @@ class PipelineSetupDialog(AppDialog):
                 raw_signal_screening_enabled=self._value("raw_signal_screening_enabled"),
                 raw_spectral_screening=replace(experimental.raw_spectral_screening, enabled=self._value("raw_spectral_screening_enabled"))))
         elif page_id == "qc":
-            self.draft.update_preprocessing({key: self._value(key) for key in ("rejection_z", "kurtosis_auto_interpolate_all")})
-            self.draft.update_experimental_qc_settings({"kurtosis_screening_enabled": self._value("kurtosis_screening_enabled")})
+            enabled = self._value("kurtosis_screening_enabled")
+            if enabled:
+                self.draft.update_preprocessing({key: self._value(key) for key in ("rejection_z", "kurtosis_auto_interpolate_all")})
+            self.draft.update_experimental_qc_settings({"kurtosis_screening_enabled": enabled})
         elif page_id == "repair":
             self.draft.select_method("interpolation", self._value("interpolation"))
             self.draft.update_preprocessing({"manual_removed_electrodes_enabled": self._value("manual_removed_electrodes_enabled")})
@@ -530,13 +535,17 @@ class PipelineSetupDialog(AppDialog):
             self._refresh_methods()
         self.error_banner.hide()
 
-    def _collect_all(self):
-        for index, page in enumerate(PIPELINE_SETUP_PAGES[:-1]):
+    def _collect_pages(self, page_ids):
+        for page_id in page_ids:
             try:
-                self._collect_page(page.id)
+                self._collect_page(page_id)
             except (ValueError, RuntimeError):
+                index = next(i for i, page in enumerate(PIPELINE_SETUP_PAGES) if page.id == page_id)
                 self._show_page(index)
                 raise
+
+    def _collect_all(self):
+        self._collect_pages(page.id for page in PIPELINE_SETUP_PAGES[:-1])
         self.draft.validate()
 
     @staticmethod
@@ -560,7 +569,16 @@ class PipelineSetupDialog(AppDialog):
                 if not self._forms[page.id].isRowVisible(self._fields[key]):
                     continue
                 control = self._fields[key]
-                value = control.currentText() if isinstance(control, QComboBox) else self._display(self._value(key))
+                if isinstance(control, QComboBox):
+                    value = control.currentText()
+                elif key in ("high_pass", "low_pass", "downsample", "rejection_z", "max_chan_idx_keep"):
+                    value = self._display(self.draft.preprocessing[key])
+                    if key == "max_chan_idx_keep" and self.draft.preprocessing[key] is None:
+                        value = "All scalp channels"
+                elif key == "ica_learning_rate" and not self._value(key):
+                    value = "Automatic"
+                else:
+                    value = self._display(self._value(key))
                 rows.append((page.label, self._field_labels[key], value, page_index))
             if page.id == "repair":
                 for recording, selection in self.draft.preprocessing.get(MANUAL_REPAIR_KEY, {}).items():

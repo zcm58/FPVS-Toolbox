@@ -1292,6 +1292,7 @@ def _preflight_file_identity(
     file_path: Path,
     *,
     recording_id: str | None = None,
+    repair_review: Mapping | None = None,
 ) -> dict[str, object]:
     stat = file_path.stat()
     payload: dict[str, object] = {
@@ -1304,6 +1305,11 @@ def _preflight_file_identity(
     payload.update(companion_identity(file_path))
     if recording_id:
         payload["recording_id"] = recording_id
+    if repair_review:
+        from Main_App.processing.interpolation_methods import STALE_REPAIR_SOURCE, manual_review_matches_source
+
+        if not manual_review_matches_source(file_path, repair_review):
+            raise ValueError(STALE_REPAIR_SOURCE)
     return payload
 
 
@@ -1777,15 +1783,18 @@ def _scan_one_preflight_file_v2(
             raise RuntimeError("The BDF changed during Status-based memory admission; run preflight QC again.")
 
     _require_current_status_bound()
-    source_stat_identity = _preflight_file_identity(file_path, recording_id=recording_id)
     cache_settings = _preflight_cache_settings(
         file_qc_settings, participant_id=participant_id, recording_id=recording_id,
         condition_labels=tuple(str(label) for label in event_map),
     )
+    # _preflight_cache_settings scopes this map to at most one recording.
+    repair_review = next(iter(cache_settings.get("manual_interpolation_by_recording", {}).values()), None)
+    source_stat_identity = _preflight_file_identity(file_path, recording_id=recording_id, repair_review=repair_review)
     cache_method = _preflight_cache_method(file_qc_settings)
 
     def _require_unchanged_source() -> None:
-        if _preflight_file_identity(file_path, recording_id=recording_id) != source_stat_identity:
+        current = _preflight_file_identity(file_path, recording_id=recording_id, repair_review=repair_review)
+        if current != source_stat_identity:
             raise RuntimeError("The source recording changed during preflight QC; run QC again.")
 
     bounded_status = status_bound is not None and status_bound.bounded_status

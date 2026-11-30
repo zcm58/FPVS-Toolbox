@@ -256,6 +256,60 @@ def test_unconfirmed_hardware_is_confirmed_by_recording_next(qtbot, project):
     assert project.manifest_path.read_bytes() == original
 
 
+@pytest.mark.parametrize("channel_limit", ["5", "invalid"])
+def test_picker_uses_reference_edits_after_back_and_sidebar_jump(qtbot, project, monkeypatch, channel_limit):
+    from Main_App.gui import manual_interpolation_dialog as picker
+
+    seen = []
+    monkeypatch.setattr(picker, "edit_manual_interpolation",
+                        lambda parent, target, settings: seen.append(settings["max_chan_idx_keep"]))
+    original = project.manifest_path.read_bytes()
+    dialog = _dialog(qtbot, project)
+    dialog.show()
+    qtbot.waitExposed(dialog)
+    dialog.navigation.setCurrentRow(_page("reference"))
+    dialog._fields["max_chan_idx_keep"].setText(channel_limit)
+    qtbot.mouseClick(dialog.back_button, Qt.LeftButton)
+    dialog.navigation.setCurrentRow(_page("repair"))
+    qtbot.mouseClick(dialog.manual_repair_button, Qt.LeftButton)
+    if channel_limit == "5":
+        assert seen == [5]
+        assert dialog.pages.currentIndex() == _page("repair")
+    else:
+        assert seen == []
+        assert dialog.pages.currentIndex() == _page("reference")
+        assert not dialog.error_banner.isHidden()
+    assert project.manifest_path.read_bytes() == original
+
+
+def test_review_shows_applied_defaults_for_blank_numeric_inputs(qtbot, project):
+    dialog = _dialog(qtbot, project)
+    for field in ("low_pass", "high_pass", "downsample", "max_chan_idx_keep"):
+        dialog._fields[field].clear()
+    dialog.navigation.setCurrentRow(_page("review"))
+    assert dialog.pages.currentIndex() == _page("review")
+    rows = {dialog.review_table.item(row, 1).text(): dialog.review_table.item(row, 2).text()
+            for row in range(dialog.review_table.rowCount())}
+    for field in ("low_pass", "high_pass", "downsample", "max_chan_idx_keep"):
+        assert rows[dialog._field_labels[field]] == str(dialog.draft.preprocessing[field])
+
+
+def test_switching_off_kurtosis_after_invalid_edit_does_not_block_save(qtbot, project):
+    dialog = _dialog(qtbot, project)
+    dialog.show()
+    qtbot.waitExposed(dialog)
+    dialog.navigation.setCurrentRow(_page("qc"))
+    screening = dialog._fields["kurtosis_screening_enabled"]
+    screening.setChecked(True)
+    dialog._fields["rejection_z"].setText("nan")
+    qtbot.mouseClick(dialog.next_button, Qt.LeftButton)
+    assert dialog.pages.currentIndex() == _page("qc") and dialog.error_banner.isVisible()
+    qtbot.mouseClick(screening, Qt.LeftButton)
+    dialog.navigation.setCurrentRow(_page("review"))
+    assert dialog.pages.currentIndex() == _page("review")
+    assert dialog.draft.preprocessing["rejection_z"] == project.preprocessing["rejection_z"]
+
+
 def test_walkthrough_method_previews_and_saved_choices(qtbot, project):
     from Main_App.processing.experimental_settings import ICA_KEY
     from Main_App.processing.ica_settings import ICA_DEFAULTS
@@ -363,20 +417,23 @@ def test_ica_review_buttons_bind_only_selected_fit(qtbot, monkeypatch, tmp_path)
              "sfreq": 100., "n_iter": 2, "settings": {"max_iter": 5}, "label": "p01.bdf", "recording_id": "R"}
     arrays = {"weights": np.eye(2), "xy": np.array([[0., 1.], [0., 0.]]),
               "trace": np.ones((2, 5)), "times": np.arange(5), "freq": np.arange(4), "psd": np.ones((2, 4))}
-    monkeypatch.setattr(review_gui, "available_reviews", lambda *_: [(tmp_path, index)])
+    already_reviewed = {**index, "recording_id": "Other", "fit_id": "b" * 64}
+    decisions = {"Other": {"fit_id": already_reviewed["fit_id"], "exclude": [0]}}
+    monkeypatch.setattr(review_gui, "available_project_reviews", lambda *_: [(tmp_path, already_reviewed), (tmp_path, index)])
     monkeypatch.setattr(review_gui, "load_evidence", lambda *_: arrays)
-    dialog = review_gui.IcaReviewDialog(None, tmp_path, {})
+    dialog = review_gui.IcaReviewDialog(None, tmp_path, {"reviews": decisions})
     qtbot.addWidget(dialog)
     dialog.show()
     qtbot.waitUntil(lambda: dialog.components.count() == 2)
-    assert dialog.reviews == {}
+    assert dialog.recording.currentIndex() == 1
+    assert dialog.reviews == decisions
     assert dialog.save.text() == "Keep all components"
     item = dialog.components.item(1)
     rect = dialog.components.visualItemRect(item)
     qtbot.mouseClick(dialog.components.viewport(), Qt.LeftButton, pos=QPoint(rect.left() + 9, rect.center().y()))
     assert dialog.save.text() == "Remove 1 selected"
     qtbot.mouseClick(dialog.save, Qt.LeftButton)
-    assert dialog.reviews == {"R": {"fit_id": fit_id, "exclude": [1]}}
+    assert dialog.reviews == {**decisions, "R": {"fit_id": fit_id, "exclude": [1]}}
 
 
 def test_preflight_table_displays_recording_specific_ica_recovery(qtbot, tmp_path):

@@ -5,11 +5,13 @@ from collections.abc import Mapping
 from functools import partial
 import hashlib
 import json
+import os
 from pathlib import Path
 import re
 
 
 MANUAL_INTERPOLATION_KEY = "manual_interpolation_by_recording"
+STALE_REPAIR_SOURCE = "The recording changed after electrode selection. Review manual interpolation in Guided setup."
 MINIMUM_NORM_METHOD = "mne_minimum_norm_eeg_v1"
 NEIGHBOR_METHOD = "three_neighbor_mean_eeg_v1"
 
@@ -115,13 +117,20 @@ def _fingerprint(value):
 
 def source_revision(path):
     """Bind a decision to the header and signal/marker companion revisions."""
-    from Main_App.io.recording_sources import recording_source_files
+    from Main_App.io.recording_sources import recording_file_change_identity, recording_source_files
 
     rows = []
     for source in recording_source_files(Path(path)):
         stat = source.stat()
-        rows.append((source.name, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns))
+        row = [source.name, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns]
+        if os.name == "nt":
+            row.append(recording_file_change_identity(source, stat))
+        rows.append(row)
     return _fingerprint(rows)
+
+
+def manual_review_matches_source(path, decision):
+    return not decision or decision["source_fingerprint"] == source_revision(path)
 
 
 def electrode_positions(raw, policy):

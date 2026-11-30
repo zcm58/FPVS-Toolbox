@@ -13,8 +13,11 @@ from mne.io.constants import FIFF
 from scipy.signal import resample_poly, welch
 
 from Main_App.processing.analysis_spans import relative_spans_from_plan
-from Main_App.processing.ica_review_store import load_evidence, load_model, publish_fit, read_index, source_folder
+from Main_App.processing.ica_review_store import (
+    confirm_source_revision, load_evidence, load_model, publish_fit, read_index, recording_source_key, source_folder,
+)
 from Main_App.processing.ica_settings import ICA_KEY, normalize_ica_settings, review_for_recording
+from Main_App.processing.interpolation_methods import source_revision
 
 _MAX_TRAIN_SAMPLES = 160_000
 _MAX_TRAIN_VALUES = 8_000_000
@@ -42,34 +45,94 @@ def _ranges(spans, budget, rate):
     return result
 
 
-def _uncropped_training_segments(raw, picks, intervals):
+def _usable_training_intervals(raw, intervals):
+    """Split at acquisition joins and discard annotated or too-short intervals."""
     rate = raw.info["sfreq"]
+    minimum = max(16, math.ceil(2 * rate))
+    gaps = []
+    for onset, duration, description in zip(raw.annotations.onset, raw.annotations.duration, raw.annotations.description):
+        kind = str(description).lower()
+        if kind.startswith(("bad", "edge")):
+            relative = onset - raw.first_time
+            left, right = round(relative * rate), round((relative + duration) * rate)
+            if right > left or kind.startswith(("edge", "bad boundary")):
+                gaps.append((left, right))
+    kept = []
+    first_gap = 0
+    for start, stop in intervals:
+        while first_gap < len(gaps) and gaps[first_gap][1] <= start:
+            first_gap += 1
+        cursor = start
+        for pos in range(first_gap, len(gaps)):
+            left, right = gaps[pos]
+            if left >= stop:
+                break
+            if left - cursor >= minimum:
+                kept.append((cursor, left))
+            cursor = max(cursor, right)
+            if cursor >= stop:
+                break
+        if stop - cursor >= minimum:
+            kept.append((cursor, stop))
+    return kept
+
+
+def _training_intervals(raw, spans, budget, n_channels):
+    rate = raw.info["sfreq"]
+    windows = _ranges(spans, budget, rate)
+    usable = _usable_training_intervals(raw, windows)
+    if sum(b - a for a, b in usable) > n_channels or sum(b - a for a, b in spans) <= budget:
+        return usable
+    # Every distributed window can land in a movement annotation or at a join.
+    # Redistribute the same bounded budget over the actual usable recording.
+    eligible = _usable_training_intervals(raw, spans)
+    minimum = max(16, math.ceil(2 * rate))
+    split = [(a, b) for a, b in _ranges(eligible, budget, rate) if b - a >= minimum]
+    if sum(b - a for a, b in split) > n_channels:
+        return split
+    # A window crossing several short trials can cut them all below the minimum.
+    remaining = budget
+    selected = []
+    for start, stop in eligible:
+        count = min(remaining, stop - start)
+        if count < minimum:
+            break
+        selected.append((start, start + count))
+        remaining -= count
+    return selected
+
+
+def _uncropped_training_segments(raw, picks, intervals):
     info = mne.pick_info(raw.info, picks, copy=True)
     parts = []
+    varying = np.zeros(len(picks), dtype=bool)
     for start, stop in intervals:
-        data = raw.get_data(picks=picks, start=start, stop=stop, reject_by_annotation="NaN", verbose=False)
-        good = np.all(np.isfinite(data), axis=0)
-        # MNE masks positive BAD spans above. Also honor acquisition edges, including zero-duration joins.
-        edges = set()
-        for onset, duration, description in zip(raw.annotations.onset, raw.annotations.duration, raw.annotations.description):
-            if not str(description).lower().startswith(("edge", "bad boundary")):
-                continue
-            bounds = [int(round((time - raw.first_time) * rate)) - start for time in (onset, onset + duration)]
-            left, right = np.clip(bounds, 0, stop - start)
-            good[left:right] = False
-            edges.add(int(left))
-        boundaries = np.flatnonzero(np.diff(good.astype(int), prepend=0, append=0))
-        for left, right in boundaries.reshape(-1, 2):
-            cuts = [left, *sorted(point for point in edges if left < point < right), right]
-            for lo, hi in zip(cuts, cuts[1:]):
-                if hi - lo < max(16, math.ceil(2 * rate)):
-                    continue
-                part = mne.io.RawArray(data[:, lo:hi].copy(), info, verbose=False)
-                if part.info["highpass"] < 1.0:
-                    part.filter(1., None, method="iir", iir_params={"order": 4, "ftype": "butter"},
-                                picks="eeg", verbose=False)
-                parts.append((part, start + int(lo)))
-    return parts
+        data = raw.get_data(picks=picks, start=start, stop=stop)
+        if not varying.all():
+            varying |= np.ptp(data, axis=1) > 0
+        part = mne.io.RawArray(data, info, verbose=False)
+        if part.info["highpass"] < 1.0:
+            part.filter(1., None, method="iir", iir_params={"order": 4, "ftype": "butter"},
+                        picks="eeg", verbose=False)
+        parts.append((part, start))
+    return parts, varying
+
+
+def _legacy_fit_has_training_signals(raw, index):
+    """Old fits could amplify filter roundoff on channels flat within every interval."""
+    if index.get("verified_training_variation"):
+        return True
+    names = index["channels"]
+    varying = np.zeros(len(names), dtype=bool)
+    for start, stop in index["training_ranges"]:
+        for pos in range(start, stop, _APPLY_CHUNK):
+            block = raw.get_data(picks=names, start=pos, stop=min(pos + _APPLY_CHUNK, stop))
+            if pos == start:
+                first = block[:, :1].copy()
+            varying |= np.any(block != first, axis=1)
+            if varying.all():
+                return True
+    return False
 
 
 def _fit(raw, picks, settings, spans):
@@ -77,10 +140,16 @@ def _fit(raw, picks, settings, spans):
     if rate <= 2:
         raise ValueError("ICA requires a sampling rate above 2 Hz for the training high-pass.")
     budget = min(_MAX_TRAIN_SAMPLES, _MAX_TRAIN_VALUES // len(picks))
-    parts = _uncropped_training_segments(raw, picks, _ranges(spans, budget, rate))
+    parts, varying = _uncropped_training_segments(raw, picks, _training_intervals(raw, spans, budget, len(picks)))
     lengths = [int(part.n_times) for part, _ in parts]
     if not parts or sum(lengths) <= len(picks):
         raise ValueError("ICA needs enough retained EEG, with continuous intervals of at least two seconds.")
+    if np.count_nonzero(varying) < 2:
+        raise ValueError("ICA requires at least two scalp EEG channels that vary within the retained training intervals.")
+    if not varying.all():
+        picks = [pick for pick, active in zip(picks, varying) if active]
+        for part, _ in parts:
+            part.pick(np.flatnonzero(varying))
     first_start = parts[0][1]
     training_ranges = [[start, start + length] for (_, start), length in zip(parts, lengths)]
     training = mne.io.RawArray(np.concatenate([part.get_data() for part, _ in parts], axis=1),
@@ -121,7 +190,8 @@ def _fit(raw, picks, settings, spans):
               "freq": freq[band], "psd": (spectral_sum / sum(lengths))[:, band]}
     details = {"n_components": int(model.n_components_), "n_iter": int(model.n_iter_),
                "fit_samples": int(model.n_samples_), "sfreq": rate,
-               "channels": list(model.ch_names), "training_ranges": training_ranges, "random_seed": 97}
+               "channels": list(model.ch_names), "training_ranges": training_ranges, "random_seed": 97,
+               "verified_training_variation": True}
     return model, arrays, details
 
 
@@ -164,8 +234,8 @@ def process_reviewed_ica(raw, params, contract, log):
         raise ValueError("ICA review requires an active project and an identified source recording.")
     root = Path(params["project_root"]).resolve()
     source = Path(params["_fpvs_source_file_path"]).resolve()
-    locator = source.relative_to(root).as_posix() if source.is_relative_to(root) else str(source)
-    source_key = hashlib.sha256(locator.encode()).hexdigest()
+    revision = source_revision(source) if source.is_file() else None
+    source_key = recording_source_key(root, source)
     recording_id = str(params.get("_fpvs_recording_id") or params.get("_fpvs_participant_id") or source_key)
     folder = source_folder(root, source_key)
     scalp = set(contract.scalp_channels(raw))
@@ -195,7 +265,7 @@ def process_reviewed_ica(raw, params, contract, log):
         raise ValueError("ICA requires at least two nonconstant scalp EEG channels.")
     index = read_index(folder)
     model = None
-    if index and index["input_id"] == input_id:
+    if index and index["input_id"] == input_id and _legacy_fit_has_training_signals(raw, index):
         try:
             # Also verify the evidence the operator used to make the decision.
             load_evidence(folder, index)
@@ -208,6 +278,8 @@ def process_reviewed_ica(raw, params, contract, log):
         _check_cancel(params)
         index = publish_fit(folder, model, arrays, {"input_id": input_id, "recording_id": recording_id,
             "label": source.name, "settings": settings, **details})
+    if revision is not None:
+        confirm_source_revision(folder, index["fit_id"], source, revision)
     decision = review_for_recording(reviews, recording_id)
     if not decision or decision["fit_id"] != index["fit_id"]:
         raise ValueError(f"Review ICA components for {source.name} in Guided Setup, save your decision, then rerun.")

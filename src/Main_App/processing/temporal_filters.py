@@ -1,4 +1,4 @@
-"""Versioned Butterworth designs for the existing temporal-filter slot."""
+"""Shared filter design bounds, FIR duration, and versioned Butterworth methods."""
 from __future__ import annotations
 
 from collections.abc import Mapping
@@ -13,6 +13,7 @@ if TYPE_CHECKING:
 
 FIR_METHOD = "fir_hamming_zero_double_v1"
 FIR_EDGE_VERSION = "mne_fir_nominal_edges_v1"
+FIR_TRANSITION_HZ = 0.1
 BUTTERWORTH_ORDERS = {f"butterworth_order{order}_zero_phase_v1": order for order in (2, 4, 6)}
 
 
@@ -40,6 +41,61 @@ def filter_edge_version(settings: Mapping[str, Any]) -> str:
     return FIR_EDGE_VERSION if method == FIR_METHOD else method
 
 
+def fir_filter_length(source_rate: float, target_rate: float | None) -> int:
+    """Retain the historic kernel, including the 33 s minimum for a 0.1 Hz transition."""
+    reference_rate = min(target_rate, 256.0) if target_rate and target_rate > 0 else 256.0
+    if source_rate <= reference_rate:
+        return 8449
+    length = round(8448 * (source_rate / reference_rate)) + 1
+    return length if length % 2 else length + 1
+
+
+def validate_filter_edges(method: str, high: float | None, low: float | None, *,
+                          source_rate: float | None = None, target_rate: float | None = None) -> None:
+    """Check the nominal edges, and the fixed FIR transition where the source grid is known."""
+    if any(edge is not None and not math.isfinite(edge) for edge in (high, low)):
+        raise ValueError("Filter cutoffs must be finite numbers.")
+    if (high is not None and high < 0) or (low is not None and low <= 0):
+        raise ValueError("The high-pass cutoff must be non-negative and the low-pass cutoff positive.")
+    if high is not None and low is not None and high >= low:
+        raise ValueError("The high-pass cutoff must be below the low-pass cutoff.")
+    if method == FIR_METHOD and high is not None and 0 < high < FIR_TRANSITION_HZ:
+        raise ValueError("The FIR high-pass cutoff must be zero (off) or at least 0.1 Hz for its transition band.")
+    if source_rate is not None:
+        if not math.isfinite(source_rate) or source_rate <= 0:
+            raise ValueError("The recording sampling rate must be finite and positive.")
+        nyquist = source_rate / 2
+        if any(edge is not None and edge >= nyquist for edge in (high, low)):
+            raise ValueError(f"Filter cutoffs must be below the recording Nyquist ({nyquist:g} Hz).")
+        if method == FIR_METHOD and low is not None and low + FIR_TRANSITION_HZ > nyquist:
+            raise ValueError(f"The FIR low-pass cutoff needs a 0.1 Hz transition below the recording Nyquist ({nyquist:g} Hz).")
+    if target_rate is not None:
+        if not math.isfinite(target_rate) or target_rate <= 0:
+            raise ValueError("The target sampling rate must be finite and positive.")
+        nyquist = target_rate / 2
+        if (high is not None and high >= nyquist) or (low is not None and low > nyquist):
+            raise ValueError(f"The filter cutoffs exceed the target Nyquist ({nyquist:g} Hz). "
+                             "Increase the target rate or lower the cutoffs.")
+
+
+def validate_recording_filter(settings: Mapping[str, Any], source_rate: float | None) -> None:
+    """Check stored settings against the original recording before skipping scientific work."""
+    high, low = settings.get("high_pass"), settings.get("low_pass")
+    if high is None and low is None:
+        return
+    method = selected_temporal_filter(settings)
+    if method != FIR_METHOD and method not in BUTTERWORTH_ORDERS:
+        return
+    target = settings.get("downsample_rate", settings.get("downsample"))
+    if source_rate is None and settings.get("hardware_platform") == "unicorn":
+        from Main_App.io.acquisition_metadata import resolve_recording_contract
+        source_rate = resolve_recording_contract(settings).required_sfreq
+    validate_filter_edges(method, float(high) if high is not None else None,
+                          float(low) if low is not None else None,
+                          source_rate=float(source_rate) if source_rate is not None else None,
+                          target_rate=float(target) if target else None)
+
+
 def _apply_butterworth(context: PreprocessingContext, *, order: int) -> None:
     import mne
     import numpy as np
@@ -54,15 +110,11 @@ def _apply_butterworth(context: PreprocessingContext, *, order: int) -> None:
     low = None if context.low_pass is None else float(context.low_pass)
     if high == 0:
         high = None  # The project editor uses zero to disable the high-pass.
-    for edge in (high, low):
-        if edge is not None and not (math.isfinite(edge) and 0 < edge < source_rate / 2):
-            raise PipelineExecutionError(
-                f"Butterworth cutoffs must be positive and below the recording Nyquist ({source_rate / 2:g} Hz)."
-            )
-    if (high is not None and high >= output_rate / 2) or (low is not None and low > output_rate / 2):
-        raise PipelineExecutionError(f"The requested filter exceeds the output Nyquist ({output_rate / 2:g} Hz).")
-    if high is not None and low is not None and high >= low:
-        raise PipelineExecutionError("The Butterworth high-pass cutoff must be below the low-pass cutoff.")
+    try:
+        validate_filter_edges(f"butterworth_order{order}_zero_phase_v1", high, low,
+                              source_rate=source_rate, target_rate=output_rate)
+    except ValueError as exc:
+        raise PipelineExecutionError(str(exc)) from exc
 
     # A Butterworth roll-off has no finite upper stopband edge. Do not apply
     # the historical FIR's +0.1 Hz shortcut to a requested line-noise notch.

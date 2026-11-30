@@ -89,6 +89,30 @@ def _sha256(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
+@pytest.mark.parametrize("target", [256, 512])
+def test_source_partial_merge_requires_recorded_ica_and_fir_policies(tmp_path, target):
+    from Main_App.processing.pipeline_plan import PipelineConfigurationError, pipeline_fingerprint_payload
+
+    settings = {"ica_artifact_review": {}, "downsample_rate": target, "high_pass": 1., "low_pass": 80.}
+    policies = pipeline_fingerprint_payload(settings)
+    epochs = {"A": _epochs(), "B": _epochs()}
+    write = dict(project_root=tmp_path, participant_id="P01", condition_epochs=epochs)
+    legacy = {**_processing_provenance(), "ica_artifact_review": policies["ica_artifact_review"]}
+    original = write_source_ready_time_domain_derivatives(**write, processing_provenance=legacy)
+    before = original.manifest_path.read_bytes()
+    current = {**_processing_provenance(), **policies}
+    partial = {**write, "condition_epochs": {"A": epochs["A"]}, "merge_existing": True}
+    with pytest.raises(PipelineConfigurationError, match="different pipeline methods"):
+        write_source_ready_time_domain_derivatives(**partial, pipeline_settings=settings, processing_provenance=current)
+    assert original.manifest_path.read_bytes() == before
+    write_source_ready_time_domain_derivatives(**write, pipeline_settings=settings, processing_provenance=current)
+    result = write_source_ready_time_domain_derivatives(**partial, pipeline_settings=settings, processing_provenance=current)
+    for artifact in result.artifacts:
+        recorded = json.loads(artifact.sidecar_path.read_text())["processing"]["provenance"]
+        assert recorded["ica_training_signal_policy"] == policies["ica_training_signal_policy"]
+        assert recorded.get("fir_kernel_duration") == policies.get("fir_kernel_duration")
+
+
 def test_focused_condition_repair_preserves_other_condition_derivative_bytes(tmp_path):
     kwargs = dict(
         project_root=tmp_path.resolve(), participant_id="P01",

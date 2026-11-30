@@ -7,8 +7,10 @@ import os
 from pathlib import Path
 
 
-def bdf_change_identity(path: Path, info: os.stat_result) -> dict[str, int]:
-    """Identify replaced/changed BDFs in roster review without reading signal samples."""
+def recording_file_change_identity(
+    path: Path, info: os.stat_result, *, include_update_sequence: bool = True,
+) -> dict[str, int]:
+    """Identify a replaced or modified recording member without reading signal samples."""
     identity = {"device": info.st_dev, "inode": info.st_ino, "ctime_ns": info.st_ctime_ns}
     if os.name != "nt":
         return identity
@@ -21,6 +23,7 @@ def bdf_change_identity(path: Path, info: os.stat_result) -> dict[str, int]:
     import win32con
     import win32file
     import winerror
+    import winioctlcon
 
     sharing = win32con.FILE_SHARE_READ | win32con.FILE_SHARE_WRITE | win32con.FILE_SHARE_DELETE
     try:
@@ -29,11 +32,29 @@ def bdf_change_identity(path: Path, info: os.stat_result) -> dict[str, int]:
         with closing(handle):
             change = win32file.GetFileInformationByHandleEx(handle, win32file.FileBasicInfo)["ChangeTime"]
             identity["windows_change_ms"] = round(change.timestamp() * 1000)
+            if include_update_sequence:
+                try:
+                    record = win32file.DeviceIoControl(handle, winioctlcon.FSCTL_READ_FILE_USN_DATA, None, 1024)
+                except pywintypes.error as exc:
+                    # Some volumes or shared drives expose ChangeTime but no readable change journal.
+                    if exc.winerror in {winerror.ERROR_ACCESS_DENIED, winerror.ERROR_JOURNAL_NOT_ACTIVE,
+                                        winerror.ERROR_JOURNAL_DELETE_IN_PROGRESS}:
+                        return identity
+                    raise
+                # USN_RECORD_V2 and V3 have two 8- or 16-byte file IDs before the USN.
+                offset = {2: 24, 3: 40}.get(int.from_bytes(record[4:6], "little"))
+                if offset is not None and len(record) >= offset + 8:
+                    identity["windows_usn"] = int.from_bytes(record[offset:offset + 8], "little")
     except pywintypes.error as exc:
         if exc.winerror not in {winerror.ERROR_INVALID_FUNCTION, winerror.ERROR_INVALID_PARAMETER,
                                 winerror.ERROR_NOT_SUPPORTED}:
-            raise OSError(f"Cannot read BDF file identity for {path.name}: {exc}") from exc
+            raise OSError(f"Cannot read recording file identity for {path.name}: {exc}") from exc
     return identity
+
+
+def bdf_change_identity(path: Path, info: os.stat_result) -> dict[str, int]:
+    """Preserve the existing Studio roster review identity."""
+    return recording_file_change_identity(path, info, include_update_sequence=False)
 
 
 def recording_source_files(path: str | Path) -> tuple[Path, ...]:

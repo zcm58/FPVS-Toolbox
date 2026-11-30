@@ -62,6 +62,22 @@ def test_all_steps_have_one_review_location_and_descriptive_methods(project):
     assert not draft.requires_reprocessing
 
 
+def test_manual_repair_review_shows_one_row_per_recording_and_receipt_renewal(project):
+    from Main_App.processing.experimental_settings import MANUAL_REPAIR_KEY
+
+    draft = PipelineSetupDraft.from_project(project)
+    receipt = {"channels": ["Oz"], "coordinates_fingerprint": "a" * 64, "source_fingerprint": "b" * 64}
+    draft.set_optional_method(MANUAL_REPAIR_KEY, {"P01.Visit2": receipt})
+    change, = draft.review_changes()
+    assert (change.section, change.label, change.before, change.after) == (
+        "repair", "Manual electrodes · P01.Visit2", None, ["Oz"])
+    draft.save(project)
+    draft = PipelineSetupDraft.from_project(project)
+    draft.set_optional_method(MANUAL_REPAIR_KEY, {"P01.Visit2": dict(receipt, source_fingerprint="c" * 64)})
+    renewed, = draft.review_changes()
+    assert (renewed.label, renewed.before, renewed.after) == (change.label, ["Oz"], "Oz (review renewed)")
+
+
 def test_save_persists_processing_once_and_keeps_unrelated_live_and_disk_edits(project, monkeypatch):
     draft = PipelineSetupDraft.from_project(project)
     draft.update_preprocessing({"low_pass": 42})
@@ -180,6 +196,45 @@ def test_default_method_explicitness_preserves_legacy_identity(project):
     assert Project.load(project.project_root).preprocessing["processing_pipeline"] == pipeline_plan.default_pipeline_config()
 
 
+@pytest.mark.parametrize("method", ["fir_hamming_zero_double_v1", "butterworth_order4_zero_phase_v1"])
+def test_cutoffs_fit_the_target_grid_and_known_unicorn_source(project, method):
+    draft = PipelineSetupDraft.from_project(project)
+    draft.select_method("temporal_filter", method)
+    draft.update_preprocessing({"downsample": 100, "low_pass": 50})
+    draft.validate_page("resampling")  # A faster source may be filtered at the target Nyquist.
+    draft.update_preprocessing({"low_pass": 50.01})
+    with pytest.raises(ValueError, match="target Nyquist"):
+        draft.validate_page("resampling")
+    draft.confirm_hardware("unicorn", confirmed_change=True)
+    draft.select_method("temporal_filter", method)
+    draft.update_preprocessing({"low_pass": 125})
+    with pytest.raises(ValueError, match="recording Nyquist"):
+        draft.validate_page("filtering")
+
+
+def test_fir_transition_validation_allows_disabled_highpass_and_iir_near_native_nyquist(project):
+    draft = PipelineSetupDraft.from_project(project)
+    draft.confirm_hardware("unicorn", confirmed_change=True)
+    draft.update_preprocessing({"high_pass": 0, "low_pass": 124.9})
+    draft.validate_page("filtering")
+    draft.update_preprocessing({"high_pass": .05})
+    with pytest.raises(ValueError, match="FIR high-pass"):
+        draft.validate_page("filtering")
+    draft.update_preprocessing({"high_pass": .1, "low_pass": 124.95})
+    with pytest.raises(ValueError, match="0.1 Hz transition"):
+        draft.validate_page("filtering")
+    draft.select_method("temporal_filter", "butterworth_order2_zero_phase_v1")
+    draft.update_preprocessing({"high_pass": .05})
+    draft.validate_page("filtering")
+
+
+def test_unrepresentable_sampling_rate_reports_validation_error(project):
+    draft = PipelineSetupDraft.from_project(project)
+    draft.update_preprocessing({"downsample": "9" * 320})
+    with pytest.raises(ValueError, match="Target sampling rate"):
+        draft.validate_page("resampling")
+
+
 def test_unknown_methods_fail_before_publication_and_registered_alternative_roundtrips(project, monkeypatch):
     draft = PipelineSetupDraft.from_project(project)
     with pytest.raises(ValueError, match="Unavailable"):
@@ -246,8 +301,8 @@ def test_native_cap_choices_validate_and_roundtrip_in_setup(project, platform, m
                                          ("rejection_z", float("inf"), "qc")])
 def test_invalid_numbers_rejected_by_relevant_page(project, key, value, page):
     draft = PipelineSetupDraft.from_project(project)
-    draft.update_preprocessing({key: value})
     with pytest.raises(ValueError):
+        draft.update_preprocessing({key: value})
         draft.validate_page(page)
 
 

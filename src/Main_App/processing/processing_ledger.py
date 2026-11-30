@@ -900,6 +900,16 @@ def _preprocessing_qc_required_entries(
         yield identity, entry
 
 
+def _stored_filter_problem(settings: Mapping, entry: Mapping) -> str:
+    from Main_App.processing.temporal_filters import validate_recording_filter
+
+    try:
+        validate_recording_filter(settings, entry.get("native_sampling_rate_hz"))
+    except (ValueError, TypeError, OverflowError) as exc:
+        return f"Review the recording's filter settings: {exc}"
+    return ""
+
+
 def require_current_preprocessing_qc_settings(
     project_root: str | Path, ledger: Mapping[str, Any] | None = None,
     *, required_processing_ids: Iterable[str] | None = None,
@@ -933,6 +943,8 @@ def require_current_preprocessing_qc_settings(
     for identity, entry in _preprocessing_qc_required_entries(
         root, manifest, entries, required_processing_ids,
     ):
+        if entry.get("status") == "completed" and (problem := _stored_filter_problem(manifest.get("preprocessing") or {}, entry)):
+            raise PreprocessingQcSettingsChangedError(f"{identity}: {problem}")
         stored = entry.get("preprocessing_qc_settings")
         if stored is None:
             # An exact historical run snapshot can prove that the existing raw
@@ -1000,6 +1012,12 @@ def classify_processing_inputs(
     payload = processing_fingerprint_payload(project, settings, event_map)
     fingerprint = fingerprint_digest(payload)
     scoped_settings = recording_settings_receipts(payload, files)
+    from Main_App.processing.interpolation_methods import (
+        MANUAL_INTERPOLATION_KEY, STALE_REPAIR_SOURCE, manual_review_matches_source,
+    )
+
+    repairs = {key.casefold(): decision
+               for key, decision in payload["settings"].get(MANUAL_INTERPOLATION_KEY, {}).items()}
     from Main_App.processing.pipeline_settings_freshness import (
         pipeline_settings_requirement_enabled, recording_pipeline_identities,
     )
@@ -1060,6 +1078,19 @@ def classify_processing_inputs(
             continue
 
         entry_status = str(entry.get("status") or "incomplete")
+        if entry_status == "completed" and (problem := _stored_filter_problem(settings, entry)):
+            states.append(ProcessingInputState(
+                info=info, participant_id=participant_id, status="changed_settings",
+                reason=problem, expected_outputs=expected_outputs,
+            ))
+            continue
+        if (entry.get("exclusion_reason") not in _PRE_ADMISSION_EXCLUSION_REASONS
+                and not manual_review_matches_source(info.path, repairs.get(processing_id.casefold()))):
+            states.append(ProcessingInputState(
+                info=info, participant_id=participant_id, status="changed_raw",
+                reason=STALE_REPAIR_SOURCE, expected_outputs=expected_outputs,
+            ))
+            continue
         if not entry_matches_studio_approval(approvals, info.path, entry):
             states.append(ProcessingInputState(
                 info=info, participant_id=participant_id, status="changed_raw",

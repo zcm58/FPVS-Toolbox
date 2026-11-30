@@ -29,10 +29,12 @@ from Main_App.io.acquisition_metadata import resolve_recording_contract
 from Main_App.projects.manifest_store import project_manifest_transaction
 from Main_App.processing.experimental_settings import EXPERIMENTAL_METHOD_KEYS
 from Main_App.processing.pipeline_plan import (
+    PIPELINE_EXECUTION_POLICY_KEYS,
     PIPELINE_SETTINGS_KEY,
     PipelineConfigurationError,
     PipelineExecutionError,
     pipeline_fingerprint_payload,
+    recorded_pipeline_fingerprint_payload,
     resolve_pipeline_plan,
 )
 
@@ -124,12 +126,14 @@ def write_source_ready_time_domain_derivatives(
 
     selected_settings = pipeline_settings if pipeline_settings is not None else processing_provenance or {}
     pipeline_plan = resolve_pipeline_plan(selected_settings)
-    pipeline_identity = pipeline_fingerprint_payload(selected_settings, plan=pipeline_plan)
-    method_keys = (PIPELINE_SETTINGS_KEY, *EXPERIMENTAL_METHOD_KEYS)
+    pipeline_identity = (pipeline_fingerprint_payload(selected_settings, plan=pipeline_plan)
+                         if pipeline_settings is not None else
+                         recorded_pipeline_fingerprint_payload(selected_settings, plan=pipeline_plan))
+    method_keys = (PIPELINE_SETTINGS_KEY, *EXPERIMENTAL_METHOD_KEYS, *PIPELINE_EXECUTION_POLICY_KEYS)
     if pipeline_settings is not None and processing_provenance is not None and any(
         key in processing_provenance for key in method_keys
     ):
-        if pipeline_fingerprint_payload(processing_provenance) != pipeline_identity:
+        if recorded_pipeline_fingerprint_payload(processing_provenance) != pipeline_identity:
             raise PipelineConfigurationError(
                 "Source derivative processing provenance disagrees with the selected pipeline methods."
             )
@@ -205,7 +209,7 @@ def write_source_ready_time_domain_derivatives(
                 if sidecar.get("source_signature") != signature:
                     raise ValueError("Cannot preserve source derivatives from a changed recording.")
                 prior_processing = sidecar.get("processing", {}).get("provenance", {})
-                if not isinstance(prior_processing, Mapping) or pipeline_fingerprint_payload(prior_processing) != pipeline_identity:
+                if not isinstance(prior_processing, Mapping) or recorded_pipeline_fingerprint_payload(prior_processing) != pipeline_identity:
                     raise PipelineConfigurationError(
                         "Cannot preserve source derivatives produced by different pipeline methods."
                     )

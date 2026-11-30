@@ -12,6 +12,7 @@ from dataclasses import dataclass
 import json
 import math
 from pathlib import Path
+import sys
 from typing import Any, TYPE_CHECKING
 
 from Main_App.processing.pipeline_plan import (
@@ -19,6 +20,7 @@ from Main_App.processing.pipeline_plan import (
 )
 from Main_App.processing.experimental_settings import ICA_KEY, MANUAL_REPAIR_KEY
 from Main_App.processing.ica_settings import ICA_DEFAULTS, normalize_ica_settings
+from Main_App.processing.temporal_filters import selected_temporal_filter, validate_filter_edges
 from Main_App.processing.pipeline_settings_freshness import (
     apply_pipeline_setup_freshness, pipeline_settings_identity,
 )
@@ -174,6 +176,11 @@ def _read_manifest(path: Path) -> dict[str, Any] | None:
     return value
 
 
+def _validate_kurtosis_threshold(value: float) -> None:
+    if not math.isfinite(value) or value <= 0:
+        raise ValueError("Kurtosis threshold must be a finite positive number.")
+
+
 def _namespace_snapshot(manifest: Mapping[str, Any] | None) -> dict[str, Any]:
     return deepcopy({key: manifest[key] for key in _NAMESPACES if manifest is not None and key in manifest})
 
@@ -295,6 +302,8 @@ class PipelineSetupDraft:
                 profile.pop("source_to_canonical", None)
                 profile.pop("label_mapping_evidence", None)
         normalized = normalize_preprocessing_settings(candidate)
+        if "rejection_z" in values:
+            _validate_kurtosis_threshold(normalized["rejection_z"])
         self._require_approved_hardware(normalized)
         self.preprocessing = normalized
         return deepcopy(normalized)
@@ -410,18 +419,13 @@ class PipelineSetupDraft:
         if page_id == "recording":
             require_hardware_ready(settings)
         elif page_id == "filtering":
-            for key in ("low_pass", "high_pass"):
-                if not math.isfinite(float(settings[key])):
-                    raise ValueError("Filter cutoffs must be finite numbers.")
+            validate_filter_edges(selected_temporal_filter(settings), settings["high_pass"], settings["low_pass"],
+                                  source_rate=contract.required_sfreq)
         elif page_id == "resampling":
-            if settings["downsample"] <= 0:
-                raise ValueError("Target sampling rate must be a positive whole number.")
-            from Main_App.processing.temporal_filters import BUTTERWORTH_ORDERS, selected_temporal_filter
-            if selected_temporal_filter(settings) in BUTTERWORTH_ORDERS:
-                nyquist = settings["downsample"] / 2
-                if settings["high_pass"] >= nyquist or settings["low_pass"] > nyquist:
-                    raise ValueError(f"The Butterworth cutoffs exceed the target Nyquist ({nyquist:g} Hz). "
-                                     "Increase the target rate or lower the cutoffs on Temporal & mains filters.")
+            if not 0 < settings["downsample"] <= sys.maxsize:
+                raise ValueError("Target sampling rate must be a positive whole number within the supported sample index range.")
+            validate_filter_edges(selected_temporal_filter(settings), settings["high_pass"], settings["low_pass"],
+                                  target_rate=settings["downsample"])
         elif page_id == "screening":
             try:
                 require_removed_electrode_detection_choice_ready(settings)
@@ -432,8 +436,7 @@ class PipelineSetupDraft:
             if not contract.removed_electrode_screening_supported and settings["auto_detect_removed_electrodes"]:
                 raise ValueError("Removed-electrode detection is unavailable for this recording setup.")
         elif page_id == "qc":
-            if not math.isfinite(float(settings["reject_thresh"])) or float(settings["reject_thresh"]) <= 0:
-                raise ValueError("Kurtosis threshold must be a finite positive number.")
+            _validate_kurtosis_threshold(settings["rejection_z"])
             if not contract.kurtosis_screening_supported and self.experimental_qc_settings.kurtosis_screening_enabled:
                 raise ValueError("Kurtosis screening is unavailable for this recording setup.")
         elif page_id == "repair":
@@ -496,8 +499,21 @@ class PipelineSetupDraft:
         for state in (baseline, current):
             settings = state["preprocessing"]
             settings["processing_pipeline"] = resolve_pipeline_plan(settings).to_config()
-        before, after = _flatten(baseline), _flatten(current)
+
+        saved_repairs = baseline["preprocessing"].pop(MANUAL_REPAIR_KEY, {})
+        draft_repairs = current["preprocessing"].pop(MANUAL_REPAIR_KEY, {})
         changes = []
+        for recording in sorted(saved_repairs.keys() | draft_repairs.keys()):
+            old, new = saved_repairs.get(recording, {}), draft_repairs.get(recording, {})
+            if old != new:
+                original, revised = old.get("channels"), new.get("channels")
+                if original == revised:
+                    revised = f"{', '.join(revised)} (review renewed)"
+                changes.append(PipelineSettingChange(
+                    "repair", f"preprocessing.{MANUAL_REPAIR_KEY}.{recording}",
+                    f"Manual electrodes · {recording}", original, revised,
+                ))
+        before, after = _flatten(baseline), _flatten(current)
         for key in sorted(before.keys() | after.keys()):
             old, new = before.get(key), after.get(key)
             if old == new:

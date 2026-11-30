@@ -64,6 +64,62 @@ def test_reader_finishes_before_dialog_closes(qtbot, tmp_path, monkeypatch):
     reading.set()
     qtbot.waitUntil(lambda: dialog.worker is None and not dialog.isVisible())
 
+
+def test_unavailable_recording_folder_allows_clearing_one_saved_review(qtbot, tmp_path, monkeypatch):
+    def unavailable(project):
+        raise FileNotFoundError("Visit folder is missing")
+
+    monkeypatch.setattr(gui, "_recordings", unavailable)
+    review = gui.selection_receipt(["Top"], POSITIONS, "a" * 64)
+    saved = {"A-V1": review, "A-V2": review}
+    dialog = gui.ManualInterpolationDialog(None, SimpleNamespace(manifest={}, project_root=tmp_path),
+                                           {MANUAL_INTERPOLATION_KEY: saved})
+    qtbot.addWidget(dialog)
+    dialog.show()
+    qtbot.waitUntil(lambda: dialog.worker is None)
+    assert dialog.recording.count() == 2
+    dialog.recording.setFocus()
+    qtbot.keyClick(dialog.recording, Qt.Key_Down)
+    assert dialog.recording.currentData() == "A-V2"
+    assert "Visit folder is missing" in dialog.status.text()
+    assert not dialog.apply.isEnabled()
+    qtbot.mouseClick(dialog.clear, Qt.LeftButton)
+    assert not dialog.clear.isEnabled()
+    qtbot.keyClick(dialog.recording, Qt.Key_Up)
+    qtbot.keyClick(dialog.recording, Qt.Key_Down)
+    assert dialog.apply.isEnabled() and "No electrodes selected" in dialog.status.text()
+    qtbot.mouseClick(dialog.apply, Qt.LeftButton)
+    assert dialog.result() == QDialog.Accepted
+    assert dialog.decisions == {"A-V1": review}
+    assert len(saved) == 2
+
+
+def test_replaced_visit_needs_new_selection_and_invalid_donor_count_blocks_switch(qtbot, tmp_path, monkeypatch):
+    files = {"A-V1": Path("first.bdf"), "A-V2": Path("second.bdf")}
+    monkeypatch.setattr(gui, "_recordings", lambda _: files)
+    monkeypatch.setattr(gui, "_load_positions", lambda path, settings: (POSITIONS, "b" * 64))
+    old = gui.selection_receipt(["Back"], POSITIONS, "a" * 64)
+    saved = {"A-V1": old, "A-V2": gui.selection_receipt(["L"], POSITIONS, "b" * 64)}
+    dialog = gui.ManualInterpolationDialog(None, SimpleNamespace(manifest={}, project_root=tmp_path),
+                                           {MANUAL_INTERPOLATION_KEY: saved})
+    qtbot.addWidget(dialog)
+    dialog.show()
+    qtbot.waitUntil(lambda: dialog.channels.count() == len(POSITIONS))
+    assert "changed" in dialog.status.text() and not dialog.apply.isEnabled()
+    assert not dialog.map.selected
+    for index in (0, 1, 2):
+        dialog.channels.setCurrentRow(index)
+        qtbot.keyClick(dialog.channels, Qt.Key_Space)
+    assert len(dialog.map.selected) == 3 and not dialog.apply.isEnabled()
+    assert not dialog.recording.isEnabled()
+    qtbot.keyClick(dialog.channels, Qt.Key_Space)
+    assert dialog.apply.isEnabled() and dialog.recording.isEnabled()
+    qtbot.keyClick(dialog.recording, Qt.Key_Down)
+    qtbot.waitUntil(lambda: dialog.map.selected == {"L"})
+    qtbot.mouseClick(dialog.apply, Qt.LeftButton)
+    assert dialog.decisions["A-V1"] == gui.selection_receipt(["Front", "R"], POSITIONS, "b" * 64)
+    assert dialog.decisions["A-V2"] == saved["A-V2"] and saved["A-V1"] == old
+
 def test_picker_loads_real_synthetic_registered_bdf_without_changing_source(qtbot, tmp_path, monkeypatch):
     from tests.bdf_factory import write_bdf
     from Main_App.io.eeg_geometry import BIOSEMI64_CHANNELS

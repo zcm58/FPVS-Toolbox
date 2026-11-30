@@ -325,3 +325,17 @@ def test_reviewed_ica_neighbor_repair_and_iir_preserve_brainvision_marker_grid(t
             assert provenance[ICA_KEY]["reviews"] == {"P01": review}
     np.testing.assert_array_equal(*spectra)
     assert all(p.read_bytes() == content for p, content in original_sources.items())
+    # A companion can be overwritten without changing the header, size or mtime.
+    import os
+
+    signal = path.with_suffix(".eeg")
+    stamp = signal.stat()
+    with signal.open("r+b") as stream:
+        first_byte = stream.read(1)[0]
+        stream.seek(0)
+        stream.write(bytes([first_byte ^ 1]))
+    os.utime(signal, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
+    published = bundle.read_bytes()
+    stale = run()
+    assert stale["status"] != "ok" and "Review manual interpolation" in str(stale), stale
+    assert bundle.read_bytes() == published

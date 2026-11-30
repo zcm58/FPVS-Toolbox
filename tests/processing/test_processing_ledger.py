@@ -710,6 +710,72 @@ def _write_expected_outputs(plan) -> None:
             output_path.write_text("ok", encoding="utf-8")
 
 
+@pytest.mark.parametrize("high,low,source_rate,message", [
+    (.05, 50, None, "FIR high-pass"),
+    (.1, 127.95, 256, "0.1 Hz transition"),
+    (.1, 128, 256, "recording Nyquist"),
+    (.1, 129, 512, "target Nyquist"),
+])
+def test_old_completed_fir_entries_require_usable_cutoffs(tmp_path, high, low, source_rate, message):
+    project, info = _project_with_raw(tmp_path)
+    settings = dict(_settings(), high_pass=high, low_pass=low)
+    project.preprocessing.update(high_pass=high, low_pass=low)
+    project.save()
+    plan = classify_processing_inputs(project, [info], settings, project.event_map)
+    _write_expected_outputs(plan)
+    record_processing_results(
+        project, plan, [{"status": "ok", "geometry": biosemi64_geometry_identity(), "file": str(info.path),
+                         "audit": {"source_analysis_span_plan": {"source_grid": {"sfreq_hz": source_rate}}}}],
+        run_mode="Batch", user_choice="incremental", cancelled=False,
+    )
+    state, = classify_processing_inputs(project, [info], settings, project.event_map).states
+    assert state.status == "changed_settings" and message in state.reason
+    with pytest.raises(processing_ledger_module.PreprocessingQcSettingsChangedError, match=message):
+        processing_ledger_module.require_current_preprocessing_qc_settings(
+            project.project_root, required_processing_ids=("P01",),
+        )
+
+
+def test_restored_file_timestamp_cannot_reuse_another_source_for_manual_repair(tmp_path):
+    import os
+
+    from Main_App.processing.interpolation_methods import MANUAL_INTERPOLATION_KEY, source_revision
+    from Main_App.processing.preflight_qc import _preflight_file_identity
+    from Main_App.processing.preprocessed_cache import preprocessed_cache_payload
+
+    project, first = _project_with_raw(tmp_path)
+    second = _add_raw_file(first.path.parent, "P02")
+    review = {"channels": ["Oz"], "source_fingerprint": source_revision(first.path),
+              "coordinates_fingerprint": "a" * 64}
+    project.preprocessing[MANUAL_INTERPOLATION_KEY] = {"p01": review}
+    project.save()
+    project = Project.load(project.project_root)
+    settings = {**_settings(), MANUAL_INTERPOLATION_KEY: project.preprocessing[MANUAL_INTERPOLATION_KEY]}
+    files = [first, second]
+    plan = classify_processing_inputs(project, files, settings, project.event_map)
+    _write_expected_outputs(plan)
+    record_processing_results(
+        project, plan, [{"status": "ok", "geometry": biosemi64_geometry_identity(), "file": str(info.path)}
+                        for info in files],
+        run_mode="Batch", user_choice="incremental", cancelled=False,
+    )
+    clean = classify_processing_inputs(project, files, settings, project.event_map)
+    assert [state.status for state in clean.states] == ["completed", "completed"]
+    stat = first.path.stat()
+    first.path.write_bytes(b"new")
+    os.utime(first.path, ns=(stat.st_atime_ns, stat.st_mtime_ns))
+    assert first.path.stat().st_mtime_ns == stat.st_mtime_ns
+    assert first.path.stat().st_size == stat.st_size
+    changed = classify_processing_inputs(project, files, settings, project.event_map)
+    assert [state.status for state in changed.states] == ["changed_raw", "completed"]
+    assert "electrode selection" in changed.states[0].reason
+    with pytest.raises(ValueError, match="Review manual interpolation"):
+        _preflight_file_identity(first.path, repair_review=review)
+    with pytest.raises(ValueError, match="Review manual interpolation"):
+        preprocessed_cache_payload(first.path, settings, mne_version="1.9.0")
+    assert preprocessed_cache_payload(second.path, settings, mne_version="1.9.0")
+
+
 @pytest.mark.parametrize("failure", ["missing", "corrupt"])
 @pytest.mark.parametrize(
     "companion_key,sheet_name,label",

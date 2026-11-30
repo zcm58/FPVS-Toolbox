@@ -78,6 +78,20 @@ decisions. `ica_artifact_review` opts into a recording-scoped Infomax fit after
 channel selection and before the analysis filter. A decision (including
 keep-all) must identify the exact fit. `manual_interpolation_by_recording`
 associates selected EEG channel names with the source and layout reviewed.
+An ICA-enabled run binds the within-interval signal-variation check to its
+derived results. Older ICA outputs require processing again. A valid older
+fit retains its saved decision when each fitted channel varies within at
+least one retained interval before the training high-pass. Partial exports
+compare the policy versions actually recorded for every retained condition.
+The ICA review list matches a separate file revision receipt to the current
+recording and its companions. Processing refreshes this receipt when it
+verifies an older fit, preserving the fit ID and its approval.
+Preflight, incremental classification and preprocessed-cache reuse check the
+review against the current recording and its signal and marker companions.
+Windows binds the file change identity, including the update sequence number
+on journaled volumes. Older experimental Windows selections require review
+once under the stronger identity. An unavailable recording's saved selection
+can be cleared in the electrode picker.
 Absent keys retain the historical numerical path and fingerprints. Per-file
 worker settings, checkpoint keys, spectral/derivative provenance and ledger
 receipts bind the applicable choices. Independent recordings can reuse
@@ -153,8 +167,11 @@ confirmation does not activate it. The GUI clears its harmonic selection cache
 and restores Start Processing only after a changed pipeline saves successfully.
 
 `pipeline_fingerprint_payload` produces no extra fields for the exact historical
-plan, whether implicit or explicitly selected. Existing default numerical results,
-fingerprints and caches therefore remain compatible. A different registered
+plan on the default sampling grid, whether implicit or explicitly selected.
+Existing default numerical results, fingerprints and caches therefore remain
+compatible. A FIR run with a target above 256 Hz or explicit native sampling
+binds its minimum 33-second kernel duration so earlier high-rate results that
+could have skipped filtering must be regenerated. A different registered
 method ID adds its canonical plan to preprocessing, processed-cache, preflight
 evidence and processing-ledger identity. Prepared-kurtosis checkpoints inherit
 the preprocessing fingerprint. Project/runtime selection disagreement fails

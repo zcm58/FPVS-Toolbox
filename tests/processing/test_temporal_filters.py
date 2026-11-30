@@ -74,6 +74,17 @@ def test_invalid_cutoffs_fail_before_mutating_data(high, low, downsample):
     np.testing.assert_array_equal(raw._data, before)
 
 
+def test_invalid_legacy_fir_cannot_resume_a_prepared_checkpoint(monkeypatch):
+    raw, contract = _admitted_recording()
+    before = raw.get_data()
+    monkeypatch.setattr(preprocess, "checkpoint_identity", lambda *_: pytest.fail("Inspected stale checkpoint"))
+    settings = {"high_pass": .05, "low_pass": 40, "downsample_rate": 128,
+                "line_noise_filter_enabled": False, "kurtosis_screening_enabled": False}
+    processed, _ = preprocess.perform_preprocessing(raw, settings, lambda _: None, recording_contract=contract)
+    assert processed is None and "FIR high-pass" in settings["_fpvs_preprocessing_error"]
+    np.testing.assert_array_equal(raw.get_data(), before)
+
+
 def test_spectral_qc_notches_and_export_bind_the_filter_that_ran():
     first, second, *_ = BUTTERWORTH_ORDERS
     default = {"high_pass": 0, "low_pass": 40, "line_noise_frequency_hz": 60}

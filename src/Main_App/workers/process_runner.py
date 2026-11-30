@@ -698,6 +698,8 @@ def _run_full_pipeline_for_file(
                 start_time=t0,
             )
         settings["_fpvs_source_analysis_span_plan"] = source_analysis_span_plan
+        from Main_App.processing.temporal_filters import validate_recording_filter
+        validate_recording_filter(settings, source_analysis_span_plan["source_grid"]["sfreq_hz"])
         settings["_fpvs_excluded_condition_labels"] = list(
             excluded_condition_labels
         )

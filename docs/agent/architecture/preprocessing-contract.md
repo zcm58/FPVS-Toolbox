@@ -1064,10 +1064,16 @@ Filtering:
   `method="fir"`, `phase="zero-double"`, `fir_window="hamming"`,
   `fir_design="firwin"`, `l_trans_bandwidth=0.1`,
   `h_trans_bandwidth=0.1`, `skip_by_annotation="edge"`.
-- The historical `filter_length=8449` sample kernel is preserved at the
-  downsample target rate. When filtering now runs before downsampling, the
-  sample count is scaled to the current sampling rate to preserve the same
-  filter duration and MNE transition-band validity.
+- The historical `filter_length=8449` sample kernel is preserved at a target
+  of 256 Hz or lower, scaled to the input rate when filtering before
+  downsampling. Faster targets and native grids above 256 Hz retain at least
+  the 33-second kernel required for the 0.1 Hz Hamming transitions.
+- Guided setup checks a positive FIR high-pass against that transition and
+  checks requested cutoffs against the target Nyquist. On a known native
+  grid the FIR low-pass transition must also fit below or at the source
+  Nyquist. The runner checks the approved recording grid before cache lookup
+  and the actual input before checkpoint reuse. Completed recording entries
+  and cached preprocessed FIFs also check recorded grid evidence before reuse.
 - `Main_App.processing.prepared_fir` may reuse only MNE's exact direct
   `np.convolve(h, h[::-1])` result in an explicit processing-worker batch.
   A runtime and implementation guard protects an isolated copy of the existing

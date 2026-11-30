@@ -112,6 +112,38 @@ def test_only_current_recording_in_cache_projection():
     assert recording_ica_settings({"reviews": {"a": entry, "b": entry}}, "a")["reviews"] == {"a": entry}
 
 
+def test_review_list_requires_current_source_and_recording_identity(tmp_path, monkeypatch):
+    import os
+    from pathlib import Path
+    from Main_App.processing import recording_discovery
+    from Main_App.processing.ica_review_store import available_project_reviews
+
+    raw, params, contract = _case(tmp_path)
+    Path(params["_fpvs_source_file_path"]).write_bytes(b"first")
+    _, old = _prepare(raw, params, contract)
+    replacement = tmp_path / "replacement" / old["label"]
+    replacement.parent.mkdir()
+    replacement.write_bytes(b"second")
+    params["_fpvs_source_file_path"] = str(replacement)
+    with pytest.raises(ValueError, match="Review ICA components"):
+        stage.process_reviewed_ica(raw, params, contract, lambda _: None)
+    rows = [SimpleNamespace(path=params["_fpvs_source_file_path"], recording_id="r1", subject_id="P")]
+    monkeypatch.setattr(recording_discovery, "prepare_batch_file_infos", lambda _: rows)
+    project = SimpleNamespace(project_root=tmp_path)
+    [(_, current)] = available_project_reviews(project, old["settings"])
+    assert current["fit_id"] != old["fit_id"]
+    rows[0].recording_id = "another-visit"
+    assert available_project_reviews(project, old["settings"]) == []
+    rows[0].recording_id = "r1"
+    previous = replacement.stat()
+    swap = replacement.with_suffix(".tmp")
+    swap.write_bytes(b"other!")
+    swap.replace(replacement)
+    os.utime(replacement, ns=(previous.st_atime_ns, previous.st_mtime_ns))
+    assert replacement.stat().st_size == previous.st_size
+    assert available_project_reviews(project, old["settings"]) == []
+
+
 def test_window_sampling_uses_only_retained_time_and_covers_long_files():
     spans = [(0, 10_000), (30_000, 50_000)]
     windows = stage._ranges(spans, 3000, 64)
@@ -212,6 +244,89 @@ def test_compromised_or_incomplete_review_evidence_never_authorizes_different_fi
 def test_training_copy_skips_acquisition_edges_and_zero_duration_joins(tmp_path):
     raw, _, _ = _case(tmp_path)
     raw.set_annotations(mne.Annotations([3., 10.], [2., 0.], ["EDGE gap", "EDGE boundary"]))
-    parts = stage._uncropped_training_segments(raw, [0, 1], [(0, raw.n_times)])
-    assert [(start, start + part.n_times) for part, start in parts] == [
+    assert stage._training_intervals(raw, [(0, raw.n_times)], raw.n_times, 2) == [
         (0, 3 * 128), (5 * 128, 10 * 128), (10 * 128, raw.n_times)]
+
+
+def test_ica_uses_retained_eeg_when_all_distributed_windows_are_bad(tmp_path, monkeypatch):
+    raw, params, contract = _case(tmp_path)
+    before = raw.get_data()
+    monkeypatch.setattr(stage, "_MAX_TRAIN_SAMPLES", 1024)
+    [(left, right)] = stage._ranges([(0, raw.n_times)], 1024, raw.info["sfreq"])
+    raw.set_annotations(mne.Annotations([left / 128], [(right - left) / 128], ["BAD movement"]))
+    _, index = _prepare(raw, params, contract)
+    assert index["fit_samples"] == 1024
+    assert len(index["training_ranges"]) == 2
+    assert all(stop <= left or start >= right for start, stop in index["training_ranges"])
+    np.testing.assert_array_equal(raw.get_data(), before)
+    raw.set_annotations(mne.Annotations([0], [raw.n_times / 128], ["BAD movement"]))
+    with pytest.raises(ValueError, match="continuous intervals"):
+        stage.process_reviewed_ica(raw, params, contract, lambda _: None)
+
+
+def test_reviewed_removal_matches_mne_and_preserves_untargeted_signal(tmp_path, monkeypatch):
+    from Main_App.processing.ica_review_store import load_model
+
+    raw, params, contract = _case(tmp_path)
+    # Exercise uneven chunks at a nonzero acquisition sample.
+    monkeypatch.setattr(stage, "_APPLY_CHUNK", 503)
+    folder, index = _prepare(raw, params, contract)
+    model = load_model(folder, index)
+    source = model.get_sources(raw).get_data()
+    component = np.argmax(np.abs(np.corrcoef(source, np.sin(raw.times * 18))[:-1, -1]))
+    original = raw.get_data()
+    expected = model.apply(raw.copy(), exclude=[int(component)], verbose=False).get_data()
+    params[ICA_KEY]["reviews"] = {"R1": {"fit_id": index["fit_id"], "exclude": [int(component)]}}
+    stage.process_reviewed_ica(raw, params, contract, lambda _: None)
+    np.testing.assert_allclose(raw.get_data(), expected, rtol=1e-12, atol=1e-18)
+    np.testing.assert_array_equal(raw.get_data()[3:], original[3:])
+    cleaned = model.get_sources(raw).get_data()
+    assert np.std(cleaned[component]) < 1e-9 * np.std(source[component])
+    np.testing.assert_allclose(np.delete(cleaned, component, axis=0), np.delete(source, component, axis=0),
+                               rtol=1e-10, atol=1e-12)
+
+
+def test_disconnected_training_channels_cannot_become_roundoff_components(tmp_path):
+    raw, params, _ = _case(tmp_path)
+    spans = [(400, 800), (1200, 1600)]
+    config = normalize_ica_settings(params[ICA_KEY])
+    # A disconnected electrode can hold a different DC value during each stimulus.
+    for start, stop in spans:
+        raw._data[0, start:stop] = start * 1e-9
+    _, arrays, details = stage._fit(raw, [0, 1, 2], config, spans)
+    assert details["channels"] == ["Cz", "Pz"]
+    assert arrays["xy"].shape == (2, 2)
+    # Older fits that included the disconnected electrode require fresh evidence.
+    legacy = {"channels": ["Fz", "Cz", "Pz"], "training_ranges": spans}
+    assert not stage._legacy_fit_has_training_signals(raw, legacy)
+    assert stage._legacy_fit_has_training_signals(raw, {**legacy, "channels": ["Cz", "Pz"]})
+    for start, stop in spans:
+        raw._data[1:3, start:stop] = np.array([[2.], [3.]]) * start * 1e-9
+    with pytest.raises(ValueError, match="vary within the retained training intervals"):
+        stage._fit(raw, [0, 1, 2], config, spans)
+
+
+def test_ica_policy_invalidates_derived_results_but_preserves_valid_legacy_review(tmp_path, monkeypatch):
+    import json
+    from pathlib import Path
+    from Main_App.processing.ica_review_store import _identity
+    from Main_App.processing.pipeline_plan import pipeline_fingerprint_payload
+
+    raw, params, contract = _case(tmp_path)
+    Path(params["_fpvs_source_file_path"]).write_bytes(b"present")
+    folder, index = _prepare(raw, params, contract)
+    # Recreate the previous on-disk metadata for this exact, valid fit.
+    index.pop("verified_training_variation")
+    index["fit_id"] = _identity(index)
+    (folder / "index.json").write_text(json.dumps(index), encoding="utf-8")
+    approved = {"fit_id": index["fit_id"], "exclude": []}
+    params[ICA_KEY]["reviews"] = {"R1": approved}
+    identity = pipeline_fingerprint_payload(params)
+    assert identity["ica_training_signal_policy"] == "within_interval_variation_v1"
+    assert identity[ICA_KEY]["reviews"]["R1"] == approved
+    assert pipeline_fingerprint_payload({}) == {}
+    monkeypatch.setattr(stage, "_fit", lambda *_: pytest.fail("A valid historical fit can retain its decision"))
+    before = raw.get_data()
+    stage.process_reviewed_ica(raw, params, contract, lambda _: None)
+    np.testing.assert_array_equal(raw.get_data(), before)
+    assert (folder / (approved["fit_id"] + ".source")).is_file()

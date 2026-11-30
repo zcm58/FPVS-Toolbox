@@ -17,6 +17,7 @@ from pathlib import Path
 
 import psutil
 
+from Main_App.processing.temporal_filters import fir_filter_length
 from Main_App.workers.linux_cgroup import cgroup_limits
 from Main_App.workers.mp_env import compute_dynamic_worker_ceiling, project_worker_override
 
@@ -158,10 +159,7 @@ def estimate_review_memory(
                   "reference": 2 * r0 + 8 * n0,
                   "drop": r0 + r1}
     if filter_enabled or notch_enabled:
-        h = 8449
-        if source_rate > target_rate:
-            h = max(h, int(round((h - 1) * source_rate / target_rate)) + 1)
-            h += not h % 2
+        h = fir_filter_length(source_rate, target_rate)
         # Includes zero-double coefficients and an upper FFT allocation bound;
         # this is deliberately not the optimizer's smaller chosen FFT size.
         e, hd = min(h, n0) - 1, 2 * h - 1

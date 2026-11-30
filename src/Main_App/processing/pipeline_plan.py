@@ -13,9 +13,12 @@ from typing import Any
 
 from Main_App.projects.studio_recording_identity import STUDIO_SOURCE_APPROVALS_KEY
 from Main_App.processing.experimental_settings import experimental_method_settings
+from Main_App.processing.ica_settings import ICA_KEY
+from Main_App.processing.temporal_filters import FIR_METHOD
 
 
 PIPELINE_SETTINGS_KEY = "processing_pipeline"
+PIPELINE_EXECUTION_POLICY_KEYS = ("ica_training_signal_policy", "fir_kernel_duration")
 PIPELINE_SCHEMA_VERSION = "1.0"
 PREPARED_RAW_QC_BY_FILE = "_fpvs_prepared_raw_qc_by_file"
 RECORDING_CACHE_SETTING_KEYS = (
@@ -214,8 +217,31 @@ def resolve_pipeline_plan(settings: Mapping[str, Any] | None = None, *, registry
 def pipeline_fingerprint_payload(settings: Mapping[str, Any] | None = None, *, plan: PipelinePlan | None = None) -> dict[str, Any]:
     """Keep legacy identities exact; bind any genuinely different method plan."""
     plan = plan if plan is not None else resolve_pipeline_plan(settings)
+    payload = _method_identity(settings or {}, plan)
+    if ICA_KEY in payload:
+        # A cached export could bypass the check for flat channels in an older fit.
+        payload["ica_training_signal_policy"] = "within_interval_variation_v1"
+    if settings and (settings.get("high_pass") or settings.get("low_pass")):
+        target = settings.get("downsample_rate", settings.get("downsample"))
+        if isinstance(target, str):
+            target = float(target)
+        if (not target or target > 256) and any(method.method_id == FIR_METHOD for method in plan.methods):
+            # Older native/high-target runs could continue after MNE rejected
+            # the short kernel. Their checkpoints and exports cannot be reused.
+            payload["fir_kernel_duration"] = "minimum_33_seconds_v1"
+    return payload
+
+
+def _method_identity(settings: Mapping[str, Any], plan: PipelinePlan) -> dict[str, Any]:
     payload = {} if plan.is_legacy_default else {PIPELINE_SETTINGS_KEY: plan.to_config()}
-    payload.update(experimental_method_settings(settings or {}))
+    payload.update(experimental_method_settings(settings))
+    return payload
+
+
+def recorded_pipeline_fingerprint_payload(provenance: Mapping[str, Any], *, plan: PipelinePlan | None = None) -> dict[str, Any]:
+    """Read the policies attested by an existing derivative without upgrading them."""
+    payload = _method_identity(provenance, plan if plan is not None else resolve_pipeline_plan(provenance))
+    payload.update({key: provenance[key] for key in PIPELINE_EXECUTION_POLICY_KEYS if key in provenance})
     return payload
 
 
