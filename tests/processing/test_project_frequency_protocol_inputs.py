@@ -62,9 +62,11 @@ def _kurtosis_worker_settings(host, params):
     settings = next((keyword.value for keyword in worker.keywords if keyword.arg == "settings"), None)
     if settings is None:
         settings = worker.args[1]
-    expression = ast.Expression(body=settings)
-    return eval(compile(ast.fix_missing_locations(expression), str(path), "eval"),
-                {"host": host, "params": params})
+    project_binding = next(node for node in function.body if isinstance(node, ast.Assign)
+                           and isinstance(node.targets[0], ast.Name) and node.targets[0].id == "project")
+    namespace = {"host": host, "params": params}
+    exec(compile(ast.Module(body=[project_binding], type_ignores=[]), str(path), "exec"), namespace)
+    return eval(compile(ast.Expression(body=settings), str(path), "eval"), namespace)
 
 
 def test_processing_params_use_one_frozen_project_protocol_snapshot(tmp_path, condition_validation) -> None:

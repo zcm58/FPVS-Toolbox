@@ -21,7 +21,7 @@ from Main_App.gui.components import (
     make_action_button,
     make_action_row,
 )
-from Main_App.processing.processing_controller import ParticipantReviewRow
+from Main_App.processing.recording_registration import ParticipantReviewRow
 
 
 class ParticipantReviewDialog(AppDialog):

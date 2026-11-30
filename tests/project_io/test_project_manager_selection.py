@@ -19,9 +19,9 @@ from Main_App.projects.fpvs_config_import import (
     fpvs_config_import_message, read_fpvs_config,
 )
 from Main_App.projects.hardware import confirm_hardware_selection
-from Main_App.projects.manifest_store import project_manifest_transaction
 from Main_App.projects.preprocessing_settings import new_project_preprocessing_settings
 from Main_App.projects.project import DEFAULTS, Project
+from Main_App.projects.project_publication import publish_new_project
 from Main_App.projects.project_metadata import ProjectMetadata, read_project_metadata
 
 
@@ -31,7 +31,7 @@ def workflow() -> dict:
     path = Path(__file__).parents[2] / "src/Main_App/projects/project_manager.py"
     source = ast.parse(path.read_text(encoding="utf-8"))
     names = {
-        "_new_project_directory", "_publish_new_project", "new_project", "_select_project_metadata",
+        "_new_project_directory", "new_project", "_select_project_metadata",
         "_open_selected_project", "openProjectPath", "loadProject", "new_project_from_fpvs_config",
         "edit_project_settings",
     }
@@ -40,7 +40,7 @@ def workflow() -> dict:
     messages = []
     env = {
         "Path": Path, "Counter": Counter, "Project": Project,
-        "project_manifest_transaction": project_manifest_transaction,
+        "_publish_new_project": publish_new_project,
         "ProjectMetadata": ProjectMetadata, "QWidget": object,
         "validate_group_folder_name": validate_group_folder_name,
         "GroupConfigurationError": GroupConfigurationError,

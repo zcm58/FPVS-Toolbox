@@ -55,7 +55,9 @@ def record_outputs(checkout: Path, work: Path, receipt: Path) -> None:
     # selected checkout.
     sys.path[:0] = [str(checkout / "src"), str(CANDIDATE)]
     from tests.processing import test_brain_products_integration as fixture
+    from refactor_detectability_fixture import detectability_outputs
     from refactor_fhc_fixture import fhc_publication_outputs
+    from refactor_policy_fixture import policy_parity_outputs
     from refactor_projects_fixture import project_parity_outputs
     from refactor_source_fixture import fullfft_input_hashes, source_output_hashes
     from refactor_stats_fixture import stats_parity_outputs
@@ -102,8 +104,10 @@ def record_outputs(checkout: Path, work: Path, receipt: Path) -> None:
     snapshots["source-writers"] = source_output_hashes(work / "source-writers")
     snapshots["source-FullFFT"] = fullfft_input_hashes(work / "source-FullFFT")
     snapshots["FHC-publication"] = fhc_publication_outputs(work / "FHC-publication")
+    snapshots["individual-detectability"] = detectability_outputs(work / "detectability")
     snapshots["project-contracts"] = project_parity_outputs(work / "project-contracts")
     snapshots["stats"] = stats_parity_outputs(work / "stats")
+    snapshots["harmonic-selection-and-qc"] = policy_parity_outputs(work / "policy")
     receipt.write_text(json.dumps(snapshots, sort_keys=True), encoding="utf-8")
 
 
@@ -129,7 +133,8 @@ def main() -> int:
     for checkout in (baseline, CANDIDATE):
         with tempfile.TemporaryDirectory(prefix="fpvs-refactor-") as folder:
             receipt = Path(folder) / "receipt.json"
-            env = dict(os.environ, OPENBLAS_NUM_THREADS="1", OMP_NUM_THREADS="1",
+            env = dict(os.environ, MPLBACKEND="Agg", SOURCE_DATE_EPOCH="1704067200",
+                       OPENBLAS_NUM_THREADS="1", OMP_NUM_THREADS="1",
                        MKL_NUM_THREADS="1", FPVS_CONFIG_HOME=str(Path(folder) / "preferences"))
             subprocess.run([sys.executable, str(Path(__file__).resolve()), "--baseline", str(checkout),
                             "--record", str(receipt)], cwd=checkout, env=env, check=True)

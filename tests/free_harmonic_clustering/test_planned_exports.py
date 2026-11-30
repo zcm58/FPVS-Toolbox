@@ -187,3 +187,15 @@ def test_plan_export_is_cancel_safe_and_contained(planned_result, monkeypatch, t
         planned_exports.export_analysis_plan_result(planned_result, run_id="cancelled")
     assert not (parent / "cancelled").exists()
     assert not list(parent.glob(".*.staging-*"))
+
+
+def test_plan_report_failure_leaves_no_staging_directory(planned_result, monkeypatch):
+    def fail_report(_result):
+        raise ValueError("report unavailable")
+
+    monkeypatch.setattr(planned_exports, "build_analysis_plan_report", fail_report)
+    root = planned_result.plan.project_root
+    with pytest.raises(ValueError, match="report unavailable"):
+        planned_exports.export_analysis_plan_result(planned_result, destination=root / "failed-report")
+    assert not (root / "failed-report").exists()
+    assert not list(root.glob(".failed-report.staging-*"))

@@ -144,7 +144,7 @@ def test_preprocessing_workflow_runs_and_persists_the_fail_closed_review() -> No
     assert "reconciliation, parent=host, auto_interpolate_all=auto_all" in source
     assert "dialog.exec() != QDialog.DialogCode.Accepted" in source
     assert "KURTOSIS_REVIEW_DECISIONS_BY_RECORDING_KEY" in source
-    assert "project.update_preprocessing(updated_preprocessing)" in source
+    assert "saved, changed = save_kurtosis_review(" in source
 
     event_plan_index = source.index(
         'params["_fpvs_preflight_event_plans_by_file"] = '
@@ -318,26 +318,32 @@ def test_experimental_preference_accessor_requires_acceptance():
     assert state.auto_interpolate_all() is True
 
 
-@pytest.mark.parametrize("accepted", [False, True])
+@pytest.mark.parametrize(("accepted", "switched"), [(False, False), (True, False), (True, True)])
 @pytest.mark.parametrize("extreme_default", [False, True])
-def test_workflow_only_reads_and_saves_new_preference_after_acceptance(accepted, extreme_default):
+def test_workflow_only_reads_and_saves_new_preference_after_acceptance(tmp_path, accepted, switched, extreme_default):
+    from Main_App.projects.preprocessing_review import save_kurtosis_review
+    from Main_App.projects.preprocessing_settings import KURTOSIS_REVIEW_DECISIONS_BY_RECORDING_KEY
+
+
     calls = []
     preference = "kurtosis_auto_interpolate_all"
-    decisions_key = "decisions"
-    project = SimpleNamespace(
-        preprocessing={preference: False}, project_root=ROOT,
+    decisions_key = KURTOSIS_REVIEW_DECISIONS_BY_RECORDING_KEY
+    class ProjectStub(SimpleNamespace):
+        def update_preprocessing(self, values):
+            calls.append(("update", deepcopy(values)))
+            self.preprocessing = deepcopy(values)
+            return self.preprocessing
+
+        def save(self):
+            calls.append(("save",))
+
+    project = ProjectStub(
+        manifest={}, preprocessing={preference: False}, project_root=ROOT, manifest_path=tmp_path / "project.json",
         experimental_qc_settings=SimpleNamespace(
             kurtosis_review_auto_interpolate_extreme=extreme_default,
         ),
     )
 
-    def update(values):
-        calls.append(("update", deepcopy(values)))
-        project.preprocessing = deepcopy(values)
-        return project.preprocessing
-
-    project.update_preprocessing = update
-    project.save = lambda: calls.append(("save",))
     host = SimpleNamespace(currentProject=project)
 
     class Dialog:
@@ -349,6 +355,8 @@ def test_workflow_only_reads_and_saves_new_preference_after_acceptance(accepted,
             calls.append(("dialog", auto_interpolate_all))
 
         def exec(self):
+            if switched:
+                host.currentProject = object()
             return int(accepted)
 
         def review_decisions_by_recording(self):
@@ -366,9 +374,11 @@ def test_workflow_only_reads_and_saves_new_preference_after_acceptance(accepted,
         return SimpleNamespace(pending_items=(object(),), processing_decisions_by_recording={})
 
     namespace = _load_functions(
-        WORKFLOW_PATH, ("_save_kurtosis_review_receipts", "_review_kurtosis_findings"),
+        WORKFLOW_PATH, ("_save_kurtosis_review_receipts", "_review_kurtosis_findings", "_review_project_is_current"),
         {
             "KURTOSIS_REVIEW_DECISIONS_BY_RECORDING_KEY": decisions_key,
+            "QMessageBox": SimpleNamespace(warning=lambda *_: calls.append(("warning",))),
+            "save_kurtosis_review": save_kurtosis_review,
             "KurtosisReviewDialog": Dialog, "KurtosisReviewDialogError": ValueError,
             "QDialog": SimpleNamespace(DialogCode=SimpleNamespace(Accepted=1)),
             "reconcile_kurtosis_review_decisions": reconcile,
@@ -378,14 +388,14 @@ def test_workflow_only_reads_and_saves_new_preference_after_acceptance(accepted,
     )
     scan = SimpleNamespace(cancelled=False, errors=(), results=(SimpleNamespace(recording_id="P01"),))
     params = {preference: False}
-    assert namespace["_review_kurtosis_findings"](host, params, scan) is accepted
+    assert namespace["_review_kurtosis_findings"](host, params, scan) is (accepted and not switched)
     assert calls[:2] == [("reconcile", False), ("dialog", False)]
-    if accepted:
+    if accepted and not switched:
         assert params[preference] is True
         assert project.preprocessing[preference] is True
         assert [call[0] for call in calls] == ["reconcile", "dialog", "receipts", "preference", "update", "save", "stale"]
     else:
-        assert len(calls) == 2
+        assert [call[0] for call in calls[2:]] == (["receipts", "preference", "warning"] if switched else [])
         assert project.preprocessing == {preference: False}
         assert params == {preference: False}
     assert project.experimental_qc_settings.kurtosis_review_auto_interpolate_extreme is extreme_default
@@ -451,7 +461,8 @@ def test_turning_off_auto_all_collects_omitted_manual_findings_before_continuing
         return len(reviews) == 1 or second_review_accepted
 
     namespace = {
-        "host": object(), "active_infos": (), "params": params,
+        "host": object(), "project": object(), "_review_project_is_current": lambda *_: True,
+        "active_infos": (), "params": params,
         "current_event_plans": {}, "display_only_raw_qc": {},
         "prefetch": None,
         "_refresh_qc_source_prefetch_exclusions": lambda *_args: None,

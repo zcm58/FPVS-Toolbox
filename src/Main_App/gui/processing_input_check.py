@@ -12,7 +12,7 @@ from PySide6.QtWidgets import QDialog, QDialogButtonBox, QLabel, QProgressBar, Q
 from shiboken6 import isValid
 
 from Main_App.gui.components import AppDialog
-from Main_App.processing.processing_controller import RawFileInfo
+from Main_App.processing.recording_discovery import RawFileInfo
 from Main_App.processing.processing_ledger import (
     ProcessingPlan, carry_forward_pre_qc_completed_states, classify_processing_inputs,
 )

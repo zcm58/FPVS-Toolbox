@@ -9,6 +9,12 @@ and qualified ROI coverage rather than adding local hardware detection or
 silently intersecting electrode sets. Import compatibility alone does not
 qualify the existing detectability method for a new recording context.
 
+`conditions.py` owns the condition model and participant ordering. `harmonics.py`
+owns frequency planning and summed-harmonic statistics. `workbook_signals.py`
+validates spectral inputs and builds scalp and SNR vectors. `participants.py`
+owns cache reuse and worker-pool collection. The grid renderer
+in `core.py` consumes those ordered results and retains historical import paths.
+
 Managed input selection belongs to `project_coverage.py`. The Qt-free
 `export_run.run_detectability_export` binds the request, prevalidates all
 selected conditions in managed runs, then writes metadata, logs and figures.

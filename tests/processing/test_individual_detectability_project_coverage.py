@@ -346,7 +346,7 @@ def test_two_condition_managed_prevalidation_fails_before_outputs(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from Tools.Individual_Detectability import core
+    from Tools.Individual_Detectability import participants
 
     first = tmp_path / "P1_Faces_Results.xlsx"
     second = tmp_path / "P1_Objects_Results.xlsx"
@@ -358,7 +358,7 @@ def test_two_condition_managed_prevalidation_fails_before_outputs(
         if path == second:
             raise ValueError("late workbook is invalid")
 
-    monkeypatch.setattr(core, "_require_managed_fullfft_noise_support", validate)
+    monkeypatch.setattr(participants, "require_managed_noise_support", validate)
 
     with pytest.raises(
         ManagedDetectabilityInputError,
@@ -385,20 +385,20 @@ def test_managed_participant_read_error_is_fatal_integrity_failure(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from Tools.Individual_Detectability import core
+    from Tools.Individual_Detectability import participants
 
     workbook = tmp_path / "P1_Faces_Results.xlsx"
     pd.DataFrame({"Electrode": ["Oz"]}).to_excel(workbook, index=False)
     monkeypatch.setattr(
-        core,
-        "_excel_minimal_read",
+        participants,
+        "read_workbook_spectra",
         lambda *_args, **_kwargs: (_ for _ in ()).throw(
             ValueError("FullFFT source is incomplete")
         ),
     )
     monkeypatch.setattr(
-        core,
-        "_require_managed_fullfft_noise_support",
+        participants,
+        "require_managed_noise_support",
         lambda *_args, **_kwargs: None,
     )
 
@@ -419,13 +419,13 @@ def test_projectless_participant_read_error_preserves_legacy_skip_policy(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from Tools.Individual_Detectability import core
+    from Tools.Individual_Detectability import participants
 
     workbook = tmp_path / "P1_Faces_Results.xlsx"
     workbook.write_text("placeholder", encoding="utf-8")
     monkeypatch.setattr(
-        core,
-        "_excel_minimal_read",
+        participants,
+        "read_workbook_spectra",
         lambda *_args, **_kwargs: (_ for _ in ()).throw(ValueError("Unreadable")),
     )
 
@@ -473,20 +473,43 @@ def test_individual_detectability_reads_companions_and_rejects_stale_cache(tmp_p
 
 
 def test_managed_noise_support_is_checked_before_cache_reuse() -> None:
-    source_path = (
-        Path(__file__).parents[2]
-        / "src"
-        / "Tools"
-        / "Individual_Detectability"
-        / "core.py"
-    )
-    source = source_path.read_text(encoding="utf-8")
-    participant_body = source[
-        source.index("def _process_one_participant(") : source.index(
-            "def generate_condition_figure("
-        )
-    ]
+    from inspect import getsource
 
+    participant_body = getsource(_process_one_participant)
     assert participant_body.index(
-        "_require_managed_fullfft_noise_support"
-    ) < participant_body.index("if cache_path.exists()")
+        "require_managed_noise_support"
+    ) < participant_body.index("_cached_participant(cache_path)")
+
+
+def test_project_discovery_can_order_participants_without_loading_renderer(tmp_path, monkeypatch):
+    import pickle
+    import sys
+
+    from Main_App import projects
+    from Tools.Individual_Detectability import conditions, project_coverage
+
+    # A historical GLOBAL opcode still resolves through the old import path.
+    assert pickle.loads(b"cTools.Individual_Detectability.core\nConditionInfo\n.") is conditions.ConditionInfo
+    assert ConditionInfo is conditions.ConditionInfo
+    index = SimpleNamespace(
+        excel_root=tmp_path, groups={}, workbooks=[
+            SimpleNamespace(condition="Faces", group_id=None, path=tmp_path / pid, participant_id=pid)
+            for pid in ("P11", "P2")
+        ],
+    )
+    monkeypatch.setattr(projects, "load_project_dataset_index", lambda _: index)
+    monkeypatch.setitem(sys.modules, "Tools.Individual_Detectability.core", None)
+    selection, = project_coverage.discover_project_conditions(tmp_path, tmp_path)
+    assert selection.participant_ids == ("P2", "P11")
+    assert selection.name == "Faces"
+
+
+def test_incomplete_numpy_cache_is_closed_and_discarded(tmp_path):
+    import numpy as np
+
+    from Tools.Individual_Detectability.participants import _cached_participant
+
+    cache = tmp_path / "incomplete.npz"
+    np.savez(cache, pid="P1")
+    assert _cached_participant(cache) is None
+    assert not cache.exists()

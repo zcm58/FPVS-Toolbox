@@ -52,7 +52,10 @@ IDs, manifest construction, and application of the accepted source preflight
 report. The project manager retains its existing entry points, folder prompts,
 worker lifetime, cancellation and activation. Check source IDs and visit order
 in the returned manifest, rejection of a missing cell or reused folder, and
-the accepted empty scaffold. [Project setup](project-io.md#repeated-session-setup) · [Setup cases](../../../tests/project_io/test_repeated_session_project_setup.py) · [Qt continuation and cancellation](../../../tests/project_io/test_repeated_session_project_setup_qt.py)
+the accepted empty scaffold. Source registration and Studio cohort review use
+the same [desktop progress worker](../../../src/Main_App/gui/source_registration_work.py).
+The [project publication module](../../../src/Main_App/projects/project_publication.py) checks
+the destination and publishes a new manifest under the same lock. [Project setup](project-io.md#repeated-session-setup) · [Setup cases](../../../tests/project_io/test_repeated_session_project_setup.py) · [Qt continuation and cancellation](../../../tests/project_io/test_repeated_session_project_setup_qt.py)
 
 **3. Individual Detectability.** `run_detectability_export` takes a
 `RunRequest` and ordinary log, status and progress callbacks. It binds
@@ -75,6 +78,12 @@ project's worker ceiling for recording checks. The desktop keeps its event loop
 available, offers cancellation on longer checks and discards the result if the
 project changes. Only a completed check for the current project can continue
 to the next prompt or launch processing.
+
+Preprocessing QC passes reviewed choices to the [project review writer](../../../src/Main_App/projects/preprocessing_review.py).
+The writer prepares settings on a draft and updates the live project only after its manifest save succeeds.
+A failed exclusion save stops this run. The desktop publishes run parameters
+and invalidates affected downstream outputs only after the decision is saved.
+A result from a scan or a review dialog belongs to the project that started it.
 
 The post-processing worker validates frequency-domain freshness when publishing
 FullFFT provenance. After the worker completes the required steps, the desktop

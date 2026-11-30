@@ -36,7 +36,7 @@ from Main_App.io.acquisition_metadata import (
 from Main_App.io.bdf_format import count_bdf_status_transitions
 from Main_App.io.load_utils import RECORDING_NOT_STARTED_REASON, RecordingPreflightInfo
 from Main_App.io.pipeline_events import canonical_recording_events
-from Main_App.processing.processing_controller import RawFileInfo
+from Main_App.processing.recording_discovery import RawFileInfo
 
 from Main_App.processing.preflight_qc_cache import (
     load_preflight_qc_cache,

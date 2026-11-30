@@ -44,9 +44,9 @@ from Main_App.processing.spectral_eligibility import (
     intersect_eligible_harmonics,
     spectral_eligibility_from_rows,
 )
-from Tools.Stats.analysis.dv_policy_group_significant import (
+from Tools.Stats.analysis.dv_policy_group_significant import build_group_significant_harmonic_selection
+from Tools.Stats.analysis.harmonic_selection_metadata import (
     GroupSignificantHarmonicSelection,
-    build_group_significant_harmonic_selection,
     group_significant_selection_from_metadata,
 )
 from Tools.Stats.analysis.dv_policy_fixed_predefined import (

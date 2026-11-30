@@ -15,23 +15,15 @@ from openpyxl import Workbook
 
 from config import FPVS_TOOLBOX_VERSION
 from .analysis import global_cluster_two_sided_p_value, holm_adjust_p_values
-from .exports import (
-    _RunBundle,
-    _check_export_cancelled,
-    _cluster_membership_rows,
-    _cluster_summary_rows,
-    _dependency_version,
-    _export_cluster_maps,
-    _frequency_plan_manifest,
-    _node_statistic_rows,
-    _resolve_project_root,
-    _source_workbook_rows,
-    _validate_result,
-    _write_csv,
-    _write_manifest,
-    _write_table_sheet,
-    resolve_run_destination,
+from .export_bundle import (
+    MANIFEST_FILENAME, RunBundle, check_export_cancelled, resolve_project_root, resolve_run_destination,
+    write_csv, write_manifest,
 )
+from .export_evidence import (
+    cluster_membership_rows, cluster_summary_rows, dependency_version, export_cluster_maps,
+    frequency_plan_manifest, node_statistic_rows, source_workbook_rows, validate_result,
+)
+from .workbook_tables import write_table_sheet
 from .models import ExportReceipt
 from .planned_reporting import build_analysis_plan_report, build_planned_cluster_map_data, outcome_status
 
@@ -100,7 +92,7 @@ def _validate_complete_result(result: PlannedAnalysisResult) -> None:
         for index, value in zip(indices, adjusted, strict=True):
             family_p[index] = value
     for index, outcome in enumerate(result.outcomes):
-        _validate_result(outcome.contrast, outcome.result)
+        validate_result(outcome.contrast, outcome.result)
         if outcome.result.seed != outcome.derived_seed or outcome.derived_seed != derive_planned_comparison_seed(
             result.prepared.method.seed, outcome.comparison.comparison_id
         ):
@@ -146,19 +138,19 @@ def export_analysis_plan_result(
     cancel_check: Callable[[], bool] | None = None,
 ) -> ExportReceipt:
     """Publish the entire plan or nothing; historical run bundles are immutable."""
-    _check_export_cancelled(cancel_check)
+    check_export_cancelled(cancel_check)
     _validate_complete_result(result)
     first = result.outcomes[0].contrast
-    root = _resolve_project_root(first)
+    root = resolve_project_root(first)
     if Path(result.plan.project_root).resolve(strict=True) != root:
         raise ValueError("Plan and prepared data belong to different managed projects.")
     for row in result.outcomes:
-        if _resolve_project_root(row.contrast) != root:
+        if resolve_project_root(row.contrast) != root:
             raise ValueError("All comparisons must belong to the same managed project.")
     resolved_id, final_directory = resolve_run_destination(first, run_id=run_id, destination=destination)
     if final_directory.exists():
         raise FileExistsError(f"Free-harmonic run already exists: {final_directory}")
-    bundle = _RunBundle(root, final_directory, resolved_id)
+    bundle = RunBundle(root, final_directory, resolved_id)
     staging = bundle.staging
 
     summary = _summary_rows(result)
@@ -170,13 +162,13 @@ def export_analysis_plan_result(
     report = build_analysis_plan_report(result)
     with bundle.publishing(cancel_check):
         plan_path = staging / "analysis_plan.json"
-        _write_manifest(plan_path, {**result.plan.to_dict(), "plan_fingerprint": result.plan.fingerprint})
+        write_manifest(plan_path, {**result.plan.to_dict(), "plan_fingerprint": result.plan.fingerprint})
         bundle.record(plan_path, "analysis_plan")
         for index, outcome in enumerate(result.outcomes):
-            _check_export_cancelled(cancel_check)
+            check_export_cancelled(cancel_check)
             comparison, prepared, raw = outcome.comparison, outcome.contrast, outcome.result
             identity = {"comparison_id": comparison.comparison_id, "family_id": comparison.family_id}
-            for row in _cluster_summary_rows(prepared, raw):
+            for row in cluster_summary_rows(prepared, raw):
                 row["arm_a_analyzed_cluster_node_mean"] = row.pop("arm_a_normalized_cluster_node_mean")
                 row["arm_b_analyzed_cluster_node_mean"] = row.pop("arm_b_normalized_cluster_node_mean")
                 row["arm_a_minus_b_analyzed_difference"] = row.pop("arm_a_minus_b_normalized_difference")
@@ -184,7 +176,7 @@ def export_analysis_plan_result(
                 row["effect_value_scale"] = _tensor_semantics(comparison)
                 row["descriptive_effect_label"] = "Post-selection cluster-node effect in the analyzed tensors"
                 clusters.append({**identity, **row})
-            membership.extend({**identity, **row} for row in _cluster_membership_rows(prepared, raw))
+            membership.extend({**identity, **row} for row in cluster_membership_rows(prepared, raw))
             sources.extend(
                 {
                     **identity,
@@ -194,7 +186,7 @@ def export_analysis_plan_result(
                     "session_label": source.session_label,
                     "visit_index": source.visit_index,
                 }
-                for row, source in zip(_source_workbook_rows(prepared, root), prepared.source_workbooks, strict=True)
+                for row, source in zip(source_workbook_rows(prepared, root), prepared.source_workbooks, strict=True)
             )
             for arm, label, ids in (
                 ("A", prepared.arm_a_label, prepared.participant_ids_a),
@@ -209,10 +201,10 @@ def export_analysis_plan_result(
             _write_plan_arrays(array_path, outcome)
             bundle.record(array_path, "comparison_arrays")
             node_path = detail_directory / "node_statistics.csv"
-            nodes = _node_statistic_rows(prepared, raw)
-            _write_csv(node_path, tuple(nodes[0]), nodes)
+            nodes = node_statistic_rows(prepared, raw)
+            write_csv(node_path, tuple(nodes[0]), nodes)
             bundle.record(node_path, "node_statistics")
-            for map_path in _export_cluster_maps(
+            for map_path in export_cluster_maps(
                 build_planned_cluster_map_data(outcome),
                 detail_directory / "cluster_maps",
                 cancel_check=cancel_check,
@@ -383,11 +375,11 @@ def export_analysis_plan_result(
         workbook.remove(workbook.active)
         try:
             for title, filename, rows, fields in tables:
-                _check_export_cancelled(cancel_check)
+                check_export_cancelled(cancel_check)
                 csv_path = staging / filename
-                _write_csv(csv_path, fields, rows)
+                write_csv(csv_path, fields, rows)
                 bundle.record(csv_path, filename.removesuffix(".csv"))
-                _write_table_sheet(
+                write_table_sheet(
                     workbook.create_sheet(title),
                     title=title,
                     description="Frozen FHC analysis families. See Methods and Provenance for interpretation.",
@@ -422,7 +414,7 @@ def export_analysis_plan_result(
                 "fpvs_toolbox_version": FPVS_TOOLBOX_VERSION,
                 "python_version": platform.python_version(),
                 "numpy_version": np.__version__,
-                "scipy_version": _dependency_version("scipy"),
+                "scipy_version": dependency_version("scipy"),
             },
             "multiplicity": {
                 "primary": "Holm within each declared analysis family",
@@ -431,7 +423,7 @@ def export_analysis_plan_result(
                 "pointwise_significance_claimed": False,
             },
             "validation": "Toolbox extension; legacy single-contrast calibration does not validate this plan pipeline",
-            "frequency_plan": _frequency_plan_manifest(first),
+            "frequency_plan": frequency_plan_manifest(first),
             "selected_harmonic_orders": selection.selected_orders.tolist(),
             "selected_harmonics_hz": selection.selected_harmonics_hz.tolist(),
             "preparation": asdict(result.prepared.provenance),
@@ -445,6 +437,6 @@ def export_analysis_plan_result(
             "results": summary,
             "artifacts": bundle.artifacts,
         }
-        _write_manifest(staging / "manifest.json", payload)
+        write_manifest(staging / MANIFEST_FILENAME, payload)
 
     return bundle.receipt()

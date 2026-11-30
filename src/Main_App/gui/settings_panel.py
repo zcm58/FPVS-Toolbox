@@ -76,7 +76,7 @@ from Main_App.gui.settings_feedback import (
     preprocessing_error_field,
     refresh_preprocessing_feedback,
 )
-from Main_App.processing.processing_controller import prepare_batch_file_infos
+from Main_App.processing.recording_discovery import prepare_batch_file_infos
 from Main_App.processing.processing_ledger import load_ledger
 from Main_App.processing.frequency_domain_qc import (
     mark_frequency_domain_outputs_stale,

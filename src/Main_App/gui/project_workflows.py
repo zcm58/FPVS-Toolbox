@@ -10,7 +10,7 @@ from typing import Any, Callable
 from PySide6.QtCore import QThread
 from PySide6.QtWidgets import QLineEdit, QMessageBox
 
-from Main_App.processing.processing_controller import prepare_batch_files
+from Main_App.processing.recording_discovery import prepare_batch_files
 from Main_App.processing.project_processing_cache import ProjectProcessingCacheUsage
 from Main_App.gui import shell_status
 from Main_App.gui.processing_host_compat import QtEntryAdapter

@@ -24,7 +24,7 @@ from .artifact_freshness import (
     HARMONIC_SELECTION_SUMMARY_ARTIFACT,
     SELECTION_DEPENDENT_ARTIFACTS,
 )
-from .frequency_domain_qc import (
+from .frequency_qc_exclusions import (
     DECISION_EXCLUDE_PARTICIPANT,
     DECISION_EXCLUDE_RECORDING,
     frequency_domain_exclusions_from_state,

@@ -103,6 +103,53 @@ def test_prepare_batch_files_multigroup_does_not_fallback_to_input_folder(tmp_pa
     assert prepare_batch_files(project) == []
 
 
+def test_recording_models_keep_historical_pickle_lookups():
+    import pickle
+
+    from Main_App.processing import recording_discovery, recording_registration
+
+    for model in (recording_discovery.RawFileInfo, recording_registration.ParticipantReviewRow,
+                  recording_registration.RawRegistrationReview):
+        # Protocol 0 GLOBAL opcode, as written with the old module name.
+        historical_global = f"cMain_App.processing.processing_controller\n{model.__name__}\n.".encode("ascii")
+        assert pickle.loads(historical_global) is model
+
+
+@pytest.mark.parametrize("repeated", [False, True])
+def test_failed_membership_save_can_be_retried(tmp_path, monkeypatch, repeated):
+    from Main_App.projects import project as project_module
+
+    if repeated:
+        project, folders = _build_repeated_project(tmp_path)
+        folder = folders["bc_luteal"]
+    else:
+        folder = tmp_path / "raw"
+        folder.mkdir()
+        project = _build_group_project(tmp_path, {
+            "bc": {"label": "BC", "folder_name": "BC", "raw_input_folder": folder},
+        })
+    (folder / "P01_BC.bdf").touch()
+    files = discover_raw_files(project)
+    before = project.manifest_path.read_bytes()
+
+    def deny_write(*_args):
+        raise PermissionError("manifest is read-only")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(project_module, "_write_manifest_if_changed", deny_write)
+        with pytest.raises(PermissionError, match="read-only"):
+            register_participants(project, files)
+    assert project.participants == project.recordings == {}
+    assert project.manifest_path.read_bytes() == before
+    project.save()
+    reopened = Project.load(project.project_root)
+    assert reopened.participants == reopened.recordings == {}
+    assert register_participants(project, files)
+    reopened = Project.load(project.project_root)
+    assert list(reopened.participants) == ["P01"]
+    assert list(reopened.recordings) == (["P01__luteal"] if repeated else [])
+
+
 def test_discover_raw_files_enumerates_every_registered_group(tmp_path) -> None:
     control_dir = tmp_path / "raw" / "Control"
     treatment_dir = tmp_path / "raw" / "Treatment"

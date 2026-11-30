@@ -28,7 +28,7 @@ def test_archived_result_is_verified_before_desktop_dispatch(qtbot, tmp_path, mo
     from openpyxl import Workbook
     from PySide6.QtWidgets import QPushButton
     from Main_App.gui import open_paths
-    from Main_App.projects import project_manager
+    from Main_App.gui import studio_cohort_review
 
     visit = {"visit_id": "visit1", "participant_number": "001", "participant_session_number": 1,
              "protocol_version_id": "version-one"}
@@ -44,7 +44,7 @@ def test_archived_result_is_verified_before_desktop_dispatch(qtbot, tmp_path, mo
         return True
 
     monkeypatch.setattr(open_paths, "open_path_in_file_manager", open_verified)
-    monkeypatch.setattr(project_manager, "_run_source_registration_work", lambda _, work, label: work())
+    monkeypatch.setattr(studio_cohort_review, "run_source_registration_work", lambda _, work, label: work())
     button = next(button for button in window.findChildren(QPushButton) if button.text() == "Open previous Excel result")
     button.click()
     assert not launched

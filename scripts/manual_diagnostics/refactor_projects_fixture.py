@@ -79,4 +79,75 @@ def project_parity_outputs(work: Path) -> dict[str, str]:
             result = (type(exc).__name__, str(exc))
         digest.update(json.dumps(result).encode())
     outputs["repeated-session-selection"] = digest.hexdigest()
+    outputs.update(recording_registration_outputs(work / "registration"))
+    outputs.update(preprocessing_review_outputs(work / "review"))
     return outputs
+
+
+def recording_registration_outputs(root: Path) -> dict:
+    from dataclasses import asdict
+
+    from Main_App.processing.processing_controller import (
+        commit_raw_registration_review, discover_raw_files, prepare_raw_registration_review,
+    )
+    from Main_App.projects import Project
+
+    root.mkdir()
+    project = Project.load(root)
+    project.save()
+    folder = project.input_folder
+    folder.mkdir(parents=True, exist_ok=True)
+    for name in ("P12.vhdr", "P12.eeg", "P12.vmrk", "P02.bdf"):
+        (folder / name).touch()
+
+    def portable(rows):
+        return [{k: v.relative_to(root).as_posix() if isinstance(v, Path) else v
+                 for k, v in asdict(row).items()} for row in rows]
+
+    before = project.manifest_path.read_bytes()
+    review = prepare_raw_registration_review(project)
+    assert project.manifest_path.read_bytes() == before
+    assert len(review.review_rows) == 2
+    committed = commit_raw_registration_review(project, review)
+    reopened = discover_raw_files(Project.load(root))
+    assert reopened == committed
+    return {
+        "discovery": portable(review.files),
+        "review-rows": portable(review.review_rows),
+        "registered-files": portable(reopened),
+        "saved-participants": json.loads(project.manifest_path.read_bytes())["participants"],
+    }
+
+
+def preprocessing_review_outputs(root: Path) -> dict:
+    from types import SimpleNamespace
+    from unittest.mock import patch
+    from Main_App.gui import preprocessing_qc_workflow as workflow
+    from Main_App.projects import Project
+    from Main_App.projects.project_manager import _publish_new_project
+    from tests.processing.test_kurtosis_qc import (
+        KURTOSIS_DECISION_APPROVE, _evidence, _scope, build_kurtosis_review_decision,
+    )
+
+    root.mkdir()
+    project = _publish_new_project(root, "Review fixture", {})
+    results = {"new-project-manifest": hashlib.sha256(project.manifest_path.read_bytes()).hexdigest()}
+    host = SimpleNamespace(currentProject=project)
+    evidence = _evidence()
+    channel = evidence.candidate_channels[0]
+    receipt = build_kurtosis_review_decision(
+        evidence.to_payload(), channel=channel, decision=KURTOSIS_DECISION_APPROVE,
+        reason="Reviewed.", review_scope=_scope("P001_session-1.bdf"), reviewed_at_utc="2024-01-01T00:00:00Z",
+    ).to_payload()
+    key = workflow.KURTOSIS_REVIEW_DECISIONS_BY_RECORDING_KEY
+    receipts = {receipt["recording_id"]: {channel: receipt}}
+    for label, policy in (("changed", True), ("repeated", None)):
+        params = {}
+        with patch.object(workflow, "QMessageBox") as prompts:
+            assert workflow._save_kurtosis_review_receipts(host, params, receipts, auto_interpolate_all=policy)
+            assert not prompts.mock_calls
+        saved = Project.load(root)
+        assert saved.preprocessing[key] == host.validated_params[key] == receipts
+        results[f"review/{label}/settings"] = params
+        results[f"review/{label}/stale"] = saved.manifest["tools"]["frequency_domain_qc"]["downstream_outputs_stale"]
+    return results

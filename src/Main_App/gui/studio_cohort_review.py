@@ -12,6 +12,7 @@ from PySide6.QtWidgets import (
 )
 
 from Main_App.gui.components import AppDialog, SubsectionHeaderLabel, SurfaceSize, make_action_button, make_action_row
+from Main_App.gui.source_registration_work import run_source_registration_work
 from Main_App.gui.hardware_selection import choose_new_project_hardware
 from Main_App.projects.hardware import SUPPORTED_ELECTRODE_MONTAGES
 from Main_App.projects.preprocessing_settings import new_project_preprocessing_settings
@@ -200,11 +201,10 @@ class StudioCohortReview(AppDialog):
             open_result = make_action_button("Open previous Excel result", parent=self)
             def open_previous():
                 from Main_App.gui.open_paths import open_path_in_file_manager
-                from Main_App.projects.project_manager import _run_source_registration_work
                 from Main_App.projects.studio_archive import verified_archived_workbook
                 receipt = prior_results[history.currentIndex()]
                 try:
-                    target = _run_source_registration_work(
+                    target = run_source_registration_work(
                         self, lambda: verified_archived_workbook(Path(project_root), receipt),
                         "Checking the archived workbook…",
                     )
@@ -336,8 +336,6 @@ class StudioCohortReview(AppDialog):
 
 
 def review_imported_study(host, parent, projects_root, imported, existing=None):
-    from Main_App.projects.project_manager import _run_source_registration_work
-
     study_id = imported.provenance["study_id"]
     unreadable = []
     if existing is None:
@@ -345,7 +343,7 @@ def review_imported_study(host, parent, projects_root, imported, existing=None):
         if active and active.manifest.get("tools", {}).get(NAMESPACE, {}).get("study_id") == study_id:
             existing = active
         else:
-            existing = _run_source_registration_work(
+            existing = run_source_registration_work(
                 parent, lambda: find_study_project(projects_root, study_id, warnings=unreadable),
                 "Finding the study project…",
             )
@@ -361,7 +359,7 @@ def review_imported_study(host, parent, projects_root, imported, existing=None):
     if existing:
         from Main_App.projects.project import Project
         root = existing.project_root
-        existing = _run_source_registration_work(parent, lambda: Project.load(root),
+        existing = run_source_registration_work(parent, lambda: Project.load(root),
                                                  "Reading the current project…")
     prior = existing.manifest["tools"][NAMESPACE] if existing else {}
     folder = prior.get("raw_folder")
@@ -378,7 +376,7 @@ def review_imported_study(host, parent, projects_root, imported, existing=None):
         if not hardware:
             return None
         platform = hardware["hardware_platform"]
-    review = _run_source_registration_work(parent, lambda: review_study(imported, Path(folder), existing, hardware=platform),
+    review = run_source_registration_work(parent, lambda: review_study(imported, Path(folder), existing, hardware=platform),
                                            "Comparing the roster and recordings…")
     dialog = StudioCohortReview(imported, review, parent, project_root=existing.project_root if existing else None)
     while dialog.exec():
@@ -404,7 +402,7 @@ def review_imported_study(host, parent, projects_root, imported, existing=None):
             if not accepted:
                 continue
         try:
-            project = _run_source_registration_work(parent, lambda: commit_study_review(
+            project = run_source_registration_work(parent, lambda: commit_study_review(
                 projects_root, imported, review, decisions=decisions, omissions=omissions,
                 versions=versions, warnings=warnings, hardware=platform, existing=existing,
                 group_assignments=assignments, accepted_unreadable=unreadable,
@@ -427,7 +425,6 @@ def reopen_study_review(host):
     from Main_App.projects.fpvs_config_import import _import_setup, with_study_roster
     from Main_App.projects.studio_cohort import validate_study_handoff
     from Main_App.projects.studio_archive import studio_evidence_path
-    from Main_App.projects.project_manager import _run_source_registration_work
 
     project = getattr(host, "currentProject", None)
     state = project.manifest.get("tools", {}).get(NAMESPACE) if project else None
@@ -444,7 +441,7 @@ def reopen_study_review(host):
         imported = with_study_roster(_import_setup(setup, Path(saved["source_filename"]), b""), study)
         return replace(imported, source_sha256=state["source_sha256"])
     try:
-        imported = _run_source_registration_work(host, read_saved, "Reading saved study evidence…")
+        imported = run_source_registration_work(host, read_saved, "Reading saved study evidence…")
         review_imported_study(host, host, project.project_root.parent, imported, project)
     except (OSError, RuntimeError, ValueError) as exc:
         QMessageBox.warning(host, "Study review", str(exc))

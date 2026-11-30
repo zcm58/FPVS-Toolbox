@@ -5,6 +5,7 @@ from typing import Any
 
 from PySide6.QtWidgets import QMessageBox
 
+from Main_App.projects.preprocessing_review import save_reviewed_preprocessing
 from Main_App.projects.preprocessing_settings import MANUAL_REMOVED_ELECTRODES_ENABLED_KEY
 
 
@@ -13,8 +14,7 @@ def save_reviewed_electrodes(
     log: logging.Logger, save_error: str,
 ) -> bool:
     try:
-        normalized = host.currentProject.update_preprocessing(preprocessing)
-        host.currentProject.save()
+        normalized = save_reviewed_preprocessing(host.currentProject, preprocessing)
     except ValueError as exc:
         QMessageBox.warning(host, "Invalid Manual Removed Electrodes", str(exc))
         return False

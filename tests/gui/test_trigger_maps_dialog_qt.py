@@ -100,7 +100,11 @@ def test_new_source_participant_needs_explicit_saved_profile(qtbot, project):
 def test_source_registration_io_runs_outside_gui_thread_and_reports_failure(qtbot):
     import threading
     from PySide6.QtWidgets import QWidget
+    from Main_App.gui import source_registration_work, studio_cohort_review
     from Main_App.projects.project_manager import _run_source_registration_work
+
+    assert _run_source_registration_work is source_registration_work.run_source_registration_work
+    assert studio_cohort_review.run_source_registration_work is _run_source_registration_work
 
     parent = QWidget()
     qtbot.addWidget(parent)

@@ -268,6 +268,7 @@ tests = [
   "tests/processing/test_missing_condition_outputs.py",
   "tests/processing/test_expected_processing_ledger.py",
   "tests/processing/test_frequency_domain_qc.py",
+  "tests/processing/test_saved_qc_readers.py",
   "tests/processing/test_provisional_harmonic_cache.py",
   "tests/processing/test_post_processing_validation_context.py",
   "tests/processing/test_source_harmonic_validation.py",

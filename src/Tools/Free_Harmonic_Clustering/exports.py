@@ -2,38 +2,53 @@
 
 from __future__ import annotations
 
-from contextlib import contextmanager
-import csv
 from dataclasses import asdict
 from datetime import UTC, datetime
-from enum import Enum
 import hashlib
-from importlib.metadata import PackageNotFoundError, version as package_version
 import json
 import os
 import platform
-from pathlib import Path, PurePosixPath, PureWindowsPath
+from pathlib import Path
 import re
-import shutil
-from typing import TYPE_CHECKING, Callable, Iterable, Iterator, Mapping, Sequence
-from uuid import uuid4
+from typing import TYPE_CHECKING, Callable, Mapping, Sequence
 
 import numpy as np
 from openpyxl import Workbook
-from openpyxl.cell.cell import Cell
-from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
-from openpyxl.utils import get_column_letter
-from openpyxl.worksheet.worksheet import Worksheet
 
 from config import FPVS_TOOLBOX_VERSION
 
+from .export_bundle import (
+    DEFAULT_RESULTS_SUBFOLDER,
+    MANIFEST_FILENAME,
+    TOOL_TITLE,
+    RunBundle as _RunBundle,
+    check_export_cancelled as _check_export_cancelled,
+    project_relative_path as _relative_to,
+    resolve_project_root as _resolve_project_root,
+    resolve_run_destination,
+    write_csv as _write_csv,
+    write_manifest as _write_manifest,
+)
+from .export_evidence import (
+    validate_source_workbook as _validate_source_workbook,
+    validate_result as _validate_result,
+    cluster_summary_rows as _cluster_summary_rows,
+    cluster_membership_rows as _cluster_membership_rows,
+    node_statistic_rows as _node_statistic_rows,
+    source_workbook_rows as _source_workbook_rows,
+    dependency_version as _dependency_version,
+    export_cluster_maps as _export_cluster_maps,
+    frequency_plan_manifest as _frequency_plan_manifest,
+)
+from .workbook_tables import (
+    cluster_sort_key as _cluster_sort_key,
+    header_label as _header_label,
+    write_run_summary_sheet as _write_run_summary_sheet,
+    write_table_sheet as _write_table_sheet,
+)
 from .models import (
     ClusterPermutationResult,
-    ClusterRecord,
-    CohortWorkbook,
-    ExportArtifact,
     ExportReceipt,
-    FreeHarmonicCancelledError,
     FreeHarmonicInputError,
     PreparedContrast,
     PreparedRepeatedSessionBatch,
@@ -41,7 +56,6 @@ from .models import (
     SENSOR_ADJACENCY_VERSION,
 )
 from .visualization import (
-    ClusterMapData,
     build_cluster_map_data,
     build_repeated_cluster_map_data,
 )
@@ -52,13 +66,7 @@ if TYPE_CHECKING:
     from .reporting import RepeatedSessionReport
 
 
-TOOL_TITLE = "Free Harmonic Clustering Analysis"
 EXPORT_SCHEMA_VERSION = 2
-DEFAULT_RESULTS_SUBFOLDER = Path(
-    "3 - Statistical Analysis Results",
-    TOOL_TITLE,
-)
-MANIFEST_FILENAME = "manifest.json"
 HUMAN_WORKBOOK_FILENAME = "Free_Harmonic_Clustering_Results.xlsx"
 REPEATED_SESSION_WORKBOOK_FILENAME = "Free_Harmonic_Clustering_Repeated_Session_Batch.xlsx"
 REPEATED_SESSION_EXPORT_SCHEMA_VERSION = 1
@@ -79,7 +87,6 @@ HUMAN_WORKBOOK_SHEETS: tuple[str, ...] = (
     "Node Statistics",
     "Null Distribution",
 )
-_RUN_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
 
 
 _CLUSTER_MEMBERSHIP_FIELDS = (
@@ -138,150 +145,6 @@ _PARTICIPANT_FIELDS = (
 )
 
 
-def _validate_run_id(value: object) -> str:
-    run_id = str(value or "").strip()
-    if run_id in {".", ".."} or _RUN_ID.fullmatch(run_id) is None:
-        raise ValueError(
-            "run_id must start with an ASCII letter or digit and contain only letters, digits, '.', '_', or '-'."
-        )
-    return run_id
-
-
-def _default_run_id() -> str:
-    timestamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
-    return f"{timestamp}-{uuid4().hex[:8]}"
-
-
-def _relative_to(path: Path, root: Path, *, label: str) -> Path:
-    try:
-        return path.relative_to(root)
-    except ValueError as exc:
-        raise FreeHarmonicInputError(f"{label} must remain beneath the managed project root: {root}") from exc
-
-
-def _resolve_project_root(prepared: PreparedContrast) -> Path:
-    root = Path(prepared.project_root).expanduser().resolve(strict=True)
-    if not root.is_dir():
-        raise FreeHarmonicInputError(f"Managed project root is not a directory: {root}")
-    request_root = Path(prepared.request.project_root).expanduser().resolve(strict=True)
-    if request_root != root:
-        raise FreeHarmonicInputError("Prepared contrast and request refer to different managed project roots.")
-    return root
-
-
-def resolve_run_destination(
-    prepared: PreparedContrast,
-    *,
-    run_id: str | None = None,
-    destination: str | Path | None = None,
-) -> tuple[str, Path]:
-    """Resolve one never-overwritten run directory beneath the managed project."""
-
-    root = _resolve_project_root(prepared)
-    if destination is None:
-        resolved_run_id = _validate_run_id(run_id or _default_run_id())
-        target = root / DEFAULT_RESULTS_SUBFOLDER / resolved_run_id
-    else:
-        raw_target = Path(destination).expanduser()
-        if not raw_target.is_absolute():
-            raw_target = root / raw_target
-        target = raw_target.resolve(strict=False)
-        resolved_run_id = _validate_run_id(run_id or target.name)
-        if target.name != resolved_run_id:
-            raise ValueError("destination directory name must equal run_id.")
-
-    target = target.resolve(strict=False)
-    relative = _relative_to(target, root, label="Run destination")
-    if not relative.parts:
-        raise FreeHarmonicInputError("Run destination cannot be the project root itself.")
-    return resolved_run_id, target
-
-
-def _validate_source_workbook(record: CohortWorkbook, project_root: Path) -> str:
-    source = Path(record.source_path).expanduser().resolve(strict=False)
-    actual = _relative_to(source, project_root, label="Source workbook").as_posix()
-    provided_text = str(record.project_relative_path).strip().replace("\\", "/")
-    provided_posix = PurePosixPath(provided_text)
-    provided_windows = PureWindowsPath(provided_text)
-    if (
-        not provided_text
-        or provided_posix.is_absolute()
-        or provided_windows.is_absolute()
-        or bool(provided_windows.drive)
-        or ".." in provided_posix.parts
-    ):
-        raise FreeHarmonicInputError("Source workbook provenance must use a project-relative path.")
-    normalized = provided_posix.as_posix()
-    if normalized.casefold() != actual.casefold():
-        raise FreeHarmonicInputError(
-            "Source workbook path and project-relative provenance do not match: "
-            f"{record.participant_id} / {record.condition}."
-        )
-    return actual
-
-
-def _validate_result(prepared: PreparedContrast, result: ClusterPermutationResult) -> None:
-    if result.design is not prepared.request.design:
-        raise ValueError("Prepared contrast and cluster result designs do not match.")
-    if result.sensor_adjacency_version != prepared.method.sensor_adjacency_version:
-        raise ValueError("Prepared method and cluster result spatial adjacency versions do not match.")
-    expected_shape = (len(prepared.sensor_names), len(prepared.harmonics_hz))
-    if result.observed_t.shape != expected_shape:
-        raise ValueError(f"Cluster result shape must be {expected_shape}; got {result.observed_t.shape}.")
-    labels = np.asarray(result.cluster_labels, dtype=np.int64)
-    records = {cluster.cluster_id: cluster for cluster in result.clusters}
-    if len(records) != len(result.clusters):
-        raise ValueError("Cluster IDs must be unique.")
-    observed_ids = {int(value) for value in np.unique(labels) if int(value) != 0}
-    if observed_ids != set(records):
-        raise ValueError("Cluster labels and cluster records contain different IDs.")
-    flat_labels = labels.reshape(-1)
-    occupied: set[int] = set()
-    sensor_count, harmonic_count = expected_shape
-    for cluster in result.clusters:
-        _validate_cluster_record(
-            cluster,
-            flat_labels=flat_labels,
-            sensor_count=sensor_count,
-            harmonic_count=harmonic_count,
-            occupied=occupied,
-        )
-
-
-def _validate_cluster_record(
-    cluster: ClusterRecord,
-    *,
-    flat_labels: np.ndarray,
-    sensor_count: int,
-    harmonic_count: int,
-    occupied: set[int],
-) -> None:
-    nodes = tuple(cluster.node_indices)
-    sensors = tuple(cluster.sensor_indices)
-    harmonics = tuple(cluster.harmonic_indices)
-    if not (len(nodes) == len(sensors) == len(harmonics)):
-        raise ValueError("Cluster node, sensor, and harmonic indices must align.")
-    if len(set(nodes)) != len(nodes) or occupied.intersection(nodes):
-        raise ValueError("Cluster node membership must be unique across clusters.")
-    node_count = sensor_count * harmonic_count
-    for node, sensor, harmonic in zip(nodes, sensors, harmonics, strict=True):
-        if node >= node_count or sensor >= sensor_count or harmonic >= harmonic_count:
-            raise ValueError("Cluster membership index exceeds the result tensor.")
-        expected_node = sensor * harmonic_count + harmonic
-        if node != expected_node or int(flat_labels[node]) != cluster.cluster_id:
-            raise ValueError("Cluster membership does not match sensor-major labels.")
-    occupied.update(nodes)
-
-
-def _write_csv(path: Path, fieldnames: Sequence[str], rows: Iterable[Mapping[str, object]]) -> None:
-    with path.open("w", encoding="utf-8", newline="") as stream:
-        writer = csv.DictWriter(stream, fieldnames=fieldnames, extrasaction="raise")
-        writer.writeheader()
-        writer.writerows(rows)
-        stream.flush()
-        os.fsync(stream.fileno())
-
-
 def _write_npz(path: Path, prepared: PreparedContrast, result: ClusterPermutationResult) -> None:
     plan = prepared.frequency_plan
     target_bin_frequencies = plan.selected_frequencies_hz[plan.target_selected_indices]
@@ -337,180 +200,6 @@ def _write_npz(path: Path, prepared: PreparedContrast, result: ClusterPermutatio
         )
         stream.flush()
         os.fsync(stream.fileno())
-
-
-def _write_manifest(path: Path, payload: Mapping[str, object]) -> None:
-    encoded = json.dumps(
-        payload,
-        indent=2,
-        sort_keys=True,
-        ensure_ascii=False,
-        allow_nan=False,
-    ).encode("utf-8")
-    with path.open("wb") as stream:
-        stream.write(encoded)
-        stream.write(b"\n")
-        stream.flush()
-        os.fsync(stream.fileno())
-
-
-def _sha256_file(path: Path) -> tuple[str, int]:
-    digest = hashlib.sha256()
-    size = 0
-    with path.open("rb") as stream:
-        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
-            digest.update(chunk)
-            size += len(chunk)
-    return digest.hexdigest(), size
-
-
-def _cluster_summary_rows(
-    prepared: PreparedContrast,
-    result: ClusterPermutationResult,
-) -> list[dict[str, object]]:
-    rows: list[dict[str, object]] = []
-    for cluster in sorted(result.clusters, key=lambda item: item.cluster_id):
-        effect_audit = _cluster_effect_audit(prepared, cluster)
-        sensors = tuple(dict.fromkeys(prepared.sensor_names[index] for index in cluster.sensor_indices))
-        orders = tuple(dict.fromkeys(int(prepared.harmonic_orders[index]) for index in cluster.harmonic_indices))
-        frequencies = tuple(dict.fromkeys(float(prepared.harmonics_hz[index]) for index in cluster.harmonic_indices))
-        rows.append(
-            {
-                "cluster_id": cluster.cluster_id,
-                "sign": cluster.sign,
-                "mass": cluster.mass,
-                "p_value": cluster.p_value,
-                "conservative_p_value": cluster.conservative_p_value,
-                "adjusted_two_sided_p_value": cluster.adjusted_two_sided_p_value,
-                "tie_count": cluster.tie_count,
-                "p_ci_low": cluster.p_ci_low,
-                "p_ci_high": cluster.p_ci_high,
-                "confidence_interval_straddles_alpha": (cluster.confidence_interval_straddles_alpha),
-                "significant_cluster_level": cluster.significant,
-                "node_count": len(cluster.node_indices),
-                "n_a": len(prepared.participant_ids_a),
-                "n_b": len(prepared.participant_ids_b),
-                "arm_a_normalized_cluster_node_mean": effect_audit["arm_a_mean"],
-                "arm_b_normalized_cluster_node_mean": effect_audit["arm_b_mean"],
-                "arm_a_minus_b_raw_difference": effect_audit["difference"],
-                "arm_a_minus_b_normalized_difference": effect_audit["difference"],
-                "effect_denominator_sd": effect_audit["denominator_sd"],
-                "effect_denominator_kind": effect_audit["denominator_kind"],
-                "effect_direction": effect_audit["direction"],
-                "effect_size_direction": effect_audit["direction"],
-                "descriptive_effect_label": ("post-selection/shape-dependent normalized cluster-node mean"),
-                "effect_value_scale": ("participant-arm L2-normalized sensor x retained-harmonic tensor"),
-                "sensor_count": len(sensors),
-                "harmonic_count": len(orders),
-                "sensors": "|".join(sensors),
-                "harmonic_orders": "|".join(str(value) for value in orders),
-                "harmonics_hz": "|".join(f"{value:g}" for value in frequencies),
-                "effect_size": "" if cluster.effect_size is None else cluster.effect_size,
-                "effect_size_kind": cluster.effect_size_kind or "",
-            }
-        )
-    return rows
-
-
-def _cluster_effect_audit(
-    prepared: PreparedContrast,
-    cluster: ClusterRecord,
-) -> dict[str, object]:
-    nodes = np.asarray(cluster.node_indices, dtype=np.int64)
-    arm_a = np.asarray(prepared.values_a).reshape(len(prepared.values_a), -1)[:, nodes]
-    arm_b = np.asarray(prepared.values_b).reshape(len(prepared.values_b), -1)[:, nodes]
-    participant_means_a = np.mean(arm_a, axis=1)
-    participant_means_b = np.mean(arm_b, axis=1)
-    mean_a = float(np.mean(participant_means_a))
-    mean_b = float(np.mean(participant_means_b))
-    difference = mean_a - mean_b
-    if prepared.request.design.value == "paired_conditions":
-        denominator_kind = "paired_difference_sd"
-        denominator = float(np.std(participant_means_a - participant_means_b, ddof=1))
-    else:
-        denominator_kind = "pooled_within_arm_sd"
-        n_a = participant_means_a.size
-        n_b = participant_means_b.size
-        variance_a = float(np.var(participant_means_a, ddof=1))
-        variance_b = float(np.var(participant_means_b, ddof=1))
-        denominator = float(np.sqrt(((n_a - 1) * variance_a + (n_b - 1) * variance_b) / (n_a + n_b - 2)))
-    if not np.isfinite(denominator):
-        raise ValueError("Cluster descriptive effect denominator must be finite.")
-    if difference > 0.0:
-        direction = "arm_a_greater"
-    elif difference < 0.0:
-        direction = "arm_b_greater"
-    else:
-        direction = "no_direction"
-    return {
-        "arm_a_mean": mean_a,
-        "arm_b_mean": mean_b,
-        "difference": difference,
-        "denominator_sd": denominator,
-        "denominator_kind": denominator_kind,
-        "direction": direction,
-    }
-
-
-def _cluster_membership_rows(
-    prepared: PreparedContrast,
-    result: ClusterPermutationResult,
-) -> list[dict[str, object]]:
-    rows: list[dict[str, object]] = []
-    for cluster in sorted(result.clusters, key=lambda item: item.cluster_id):
-        for node, sensor, harmonic in zip(
-            cluster.node_indices,
-            cluster.sensor_indices,
-            cluster.harmonic_indices,
-            strict=True,
-        ):
-            rows.append(
-                {
-                    "cluster_id": cluster.cluster_id,
-                    "sign": cluster.sign,
-                    "node_index": node,
-                    "sensor_index": sensor,
-                    "sensor": prepared.sensor_names[sensor],
-                    "harmonic_index": harmonic,
-                    "harmonic_order": int(prepared.harmonic_orders[harmonic]),
-                    "harmonic_hz": float(prepared.harmonics_hz[harmonic]),
-                    "observed_t": float(result.observed_t[sensor, harmonic]),
-                    "cluster_mass": cluster.mass,
-                    "cluster_p_value": cluster.p_value,
-                    "cluster_significant": cluster.significant,
-                }
-            )
-    return rows
-
-
-def _node_statistic_rows(
-    prepared: PreparedContrast,
-    result: ClusterPermutationResult,
-) -> list[dict[str, object]]:
-    cluster_by_id = {cluster.cluster_id: cluster for cluster in result.clusters}
-    rows: list[dict[str, object]] = []
-    harmonic_count = len(prepared.harmonics_hz)
-    for sensor_index, sensor in enumerate(prepared.sensor_names):
-        for harmonic_index, harmonic_hz in enumerate(prepared.harmonics_hz):
-            cluster_id = int(result.cluster_labels[sensor_index, harmonic_index])
-            cluster = cluster_by_id.get(cluster_id)
-            rows.append(
-                {
-                    "node_index": sensor_index * harmonic_count + harmonic_index,
-                    "sensor_index": sensor_index,
-                    "sensor": sensor,
-                    "harmonic_index": harmonic_index,
-                    "harmonic_order": int(prepared.harmonic_orders[harmonic_index]),
-                    "harmonic_hz": float(harmonic_hz),
-                    "observed_t": float(result.observed_t[sensor_index, harmonic_index]),
-                    "cluster_id": cluster_id,
-                    "cluster_sign": "" if cluster is None else cluster.sign,
-                    "cluster_p_value": "" if cluster is None else cluster.p_value,
-                    "cluster_significant": "" if cluster is None else cluster.significant,
-                    "pointwise_significance_claimed": False,
-                }
-            )
-    return rows
 
 
 def _harmonic_selection_rows(prepared: PreparedContrast) -> list[dict[str, object]]:
@@ -648,32 +337,6 @@ def _participant_and_exclusion_rows(
     return rows
 
 
-def _source_workbook_rows(
-    prepared: PreparedContrast,
-    project_root: Path,
-) -> list[dict[str, object]]:
-    rows: list[dict[str, object]] = []
-    for record in prepared.source_workbooks:
-        project_relative_path = _validate_source_workbook(record, project_root)
-        source_stat = Path(record.source_path).stat()
-        rows.append(
-            {
-                "arm": record.arm,
-                "arm_label": record.arm_label,
-                "participant_id": record.participant_id,
-                "condition": record.condition,
-                "group_id": record.group_id or "",
-                "group_label": record.group_label or "",
-                "project_relative_path": project_relative_path,
-                "source_size_bytes": int(source_stat.st_size),
-                "source_mtime_ns": int(source_stat.st_mtime_ns),
-                "header_read_seconds": record.header_read_seconds,
-                "amplitude_read_seconds": record.amplitude_read_seconds,
-            }
-        )
-    return rows
-
-
 def _null_extrema_rows(result: ClusterPermutationResult) -> list[dict[str, object]]:
     return [
         {
@@ -701,309 +364,6 @@ def _finite_array_summary(values: np.ndarray) -> dict[str, object]:
         "minimum": None if not finite.size else float(np.min(finite)),
         "maximum": None if not finite.size else float(np.max(finite)),
     }
-
-
-def _dependency_version(distribution: str) -> str | None:
-    try:
-        return package_version(distribution)
-    except PackageNotFoundError:
-        return None
-
-
-_TITLE_FILL = PatternFill("solid", fgColor="17365D")
-_SECTION_FILL = PatternFill("solid", fgColor="D9EAF7")
-_HEADER_FILL = PatternFill("solid", fgColor="2F75B5")
-_SIGNIFICANT_FILL = PatternFill("solid", fgColor="E2F0D9")
-_NOTE_FILL = PatternFill("solid", fgColor="F2F2F2")
-_WHITE_FONT = Font(name="Arial", color="FFFFFF", bold=True)
-_TITLE_FONT = Font(name="Arial", color="FFFFFF", bold=True, size=16)
-_BODY_FONT = Font(name="Arial", size=10)
-_HEADER_FONT = Font(name="Arial", color="FFFFFF", bold=True, size=10)
-_SECTION_FONT = Font(name="Arial", color="17365D", bold=True, size=11)
-_THIN_GRAY = Side(style="thin", color="D9E2F3")
-_BOTTOM_BORDER = Border(bottom=_THIN_GRAY)
-
-_HEADER_LABELS = {
-    "cluster_id": "Cluster ID",
-    "sign": "Sign",
-    "mass": "Cluster Mass",
-    "p_value": "Raw Tail p",
-    "conservative_p_value": "Conservative p",
-    "adjusted_two_sided_p_value": "Doubled Two-Sided p",
-    "p_ci_low": "Monte Carlo p CI Low",
-    "p_ci_high": "Monte Carlo p CI High",
-    "confidence_interval_straddles_alpha": "p CI Straddles Alpha",
-    "significant_cluster_level": "Significant",
-    "cluster_significant": "Cluster Significant",
-    "pointwise_significance_claimed": "Pointwise Claim",
-    "harmonic_hz": "Harmonic (Hz)",
-    "harmonics_hz": "Harmonics (Hz)",
-    "arm_a_z": "Arm A z",
-    "arm_b_z": "Arm B z",
-    "observed_t": "Observed t",
-    "n_a": "Arm A n",
-    "n_b": "Arm B n",
-    "arm_a_normalized_cluster_node_mean": "Arm A Normalized Mean",
-    "arm_b_normalized_cluster_node_mean": "Arm B Normalized Mean",
-    "arm_a_minus_b_raw_difference": "Arm A - B Difference",
-    "effect_denominator_sd": "Effect Denominator SD",
-    "effect_size": "Effect Size",
-    "effect_size_kind": "Effect Size Type",
-    "selection_mode": "Selection Mode",
-    "selection_ceiling_order": "Selection Ceiling Order",
-    "z_threshold_used_for_selection": "z Threshold Selected Domain",
-    "retained_fill_through": "Retained",
-    "eligible_nonbase": "Eligible Non-Base",
-    "exclusion_reason": "Exclusion Reason",
-    "participant_id": "Participant ID",
-    "participant_index": "Participant Index",
-    "arm_label": "Arm Label",
-    "permutation_index": "Permutation Index",
-    "positive_max_mass": "Positive Maximum Mass",
-    "negative_min_mass": "Negative Minimum Mass",
-}
-
-
-def _header_label(field_name: str) -> str:
-    return _HEADER_LABELS.get(
-        field_name,
-        field_name.replace("_", " ").title(),
-    )
-
-
-def _excel_scalar(value: object) -> object:
-    if isinstance(value, Enum):
-        return value.value
-    if isinstance(value, np.generic):
-        return value.item()
-    if isinstance(value, Path):
-        return value.as_posix()
-    if isinstance(value, bool):
-        return "Yes" if value else "No"
-    if value is None:
-        return ""
-    if isinstance(value, (tuple, list, set)):
-        return ", ".join(str(item) for item in value)
-    return value
-
-
-def _set_excel_value(cell: Cell, value: object) -> None:
-    """Write data without allowing untrusted text to become a formula."""
-
-    scalar = _excel_scalar(value)
-    if isinstance(scalar, str):
-        cell.value = scalar
-        cell.data_type = "s"
-        if scalar.startswith(("=", "+", "-", "@")):
-            cell.number_format = "@"
-    else:
-        cell.value = scalar
-
-
-def _number_format(field_name: str) -> str | None:
-    if field_name in {
-        "cluster_id",
-        "tie_count",
-        "node_count",
-        "n_a",
-        "n_b",
-        "sensor_count",
-        "harmonic_count",
-        "node_index",
-        "sensor_index",
-        "harmonic_index",
-        "harmonic_order",
-        "participant_index",
-        "permutation_index",
-        "selection_ceiling_order",
-        "participant_count",
-        "observed_cluster_count",
-        "raw_significant_cluster_count",
-        "degrees_of_freedom",
-        "derived_seed",
-        "visit_index",
-    }:
-        return "0"
-    if field_name in {
-        "p_value",
-        "conservative_p_value",
-        "adjusted_two_sided_p_value",
-        "p_ci_low",
-        "p_ci_high",
-        "cluster_p_value",
-        "global_two_sided_cluster_p_value",
-        "holm_within_family_p_value",
-        "holm_all_batch_p_value",
-        "run_global_two_sided_p_value",
-        "run_holm_within_family_p_value",
-        "run_holm_all_batch_p_value",
-    }:
-        return "0.0000"
-    if "hz" in field_name:
-        return "0.0000"
-    if field_name.endswith("seconds"):
-        return "0.000"
-    if field_name in {
-        "mass",
-        "cluster_mass",
-        "observed_t",
-        "effect_size",
-        "effect_denominator_sd",
-        "arm_a_z",
-        "arm_b_z",
-        "z_score",
-        "z_threshold",
-        "arm_a_normalized_cluster_node_mean",
-        "arm_b_normalized_cluster_node_mean",
-        "arm_a_minus_b_raw_difference",
-        "positive_max_mass",
-        "negative_min_mass",
-    }:
-        return "0.0000"
-    return None
-
-
-def _set_sheet_title(
-    sheet: Worksheet,
-    *,
-    title: str,
-    description: str,
-    column_count: int,
-) -> None:
-    last_column = get_column_letter(max(1, column_count))
-    sheet.merge_cells(f"A1:{last_column}1")
-    sheet.merge_cells(f"A2:{last_column}2")
-    _set_excel_value(sheet["A1"], title)
-    _set_excel_value(sheet["A2"], description)
-    sheet["A1"].fill = _TITLE_FILL
-    sheet["A1"].font = _TITLE_FONT
-    sheet["A1"].alignment = Alignment(vertical="center")
-    sheet["A2"].fill = _NOTE_FILL
-    sheet["A2"].font = Font(name="Arial", color="404040", italic=True, size=10)
-    sheet["A2"].alignment = Alignment(wrap_text=True, vertical="center")
-    sheet.row_dimensions[1].height = 26
-    sheet.row_dimensions[2].height = 32
-    sheet.sheet_view.showGridLines = False
-
-
-def _set_reasonable_widths(
-    sheet: Worksheet,
-    *,
-    fields: Sequence[str],
-    rows: Sequence[Mapping[str, object]],
-) -> None:
-    for column_index, field_name in enumerate(fields, start=1):
-        longest = len(_header_label(field_name))
-        for row in rows[:500]:
-            value = str(_excel_scalar(row.get(field_name, "")))
-            longest = max(longest, min(len(value), 80))
-        if field_name in {
-            "sensors",
-            "harmonic_orders",
-            "harmonics_hz",
-            "exclusion_reason",
-            "effect_direction",
-            "effect_size_kind",
-            "item",
-            "value",
-            "notes",
-        }:
-            maximum = 48
-        else:
-            maximum = 28
-        sheet.column_dimensions[get_column_letter(column_index)].width = min(
-            max(longest + 2, 11),
-            maximum,
-        )
-
-
-def _write_table_sheet(
-    sheet: Worksheet,
-    *,
-    title: str,
-    description: str,
-    fields: Sequence[str],
-    rows: Sequence[Mapping[str, object]],
-    empty_message: str = "No rows were produced.",
-    significant_field: str | None = None,
-) -> None:
-    _set_sheet_title(
-        sheet,
-        title=title,
-        description=description,
-        column_count=len(fields),
-    )
-    header_row = 4
-    for column_index, field_name in enumerate(fields, start=1):
-        cell = sheet.cell(row=header_row, column=column_index)
-        _set_excel_value(cell, _header_label(field_name))
-        cell.fill = _HEADER_FILL
-        cell.font = _HEADER_FONT
-        cell.alignment = Alignment(
-            horizontal="center",
-            vertical="center",
-            wrap_text=True,
-        )
-    sheet.row_dimensions[header_row].height = 32
-    if rows:
-        for row_index, row in enumerate(rows, start=header_row + 1):
-            significant = significant_field is not None and bool(row.get(significant_field, False))
-            for column_index, field_name in enumerate(fields, start=1):
-                cell = sheet.cell(row=row_index, column=column_index)
-                _set_excel_value(cell, row.get(field_name, ""))
-                cell.font = _BODY_FONT
-                cell.alignment = Alignment(
-                    vertical="top",
-                    wrap_text=field_name
-                    in {
-                        "sensors",
-                        "harmonic_orders",
-                        "harmonics_hz",
-                        "exclusion_reason",
-                        "effect_direction",
-                        "effect_size_kind",
-                        "item",
-                        "value",
-                        "notes",
-                    },
-                )
-                cell.border = _BOTTOM_BORDER
-                number_format = _number_format(field_name)
-                if number_format is not None and not isinstance(cell.value, str):
-                    cell.number_format = number_format
-                if significant:
-                    cell.fill = _SIGNIFICANT_FILL
-        last_row = header_row + len(rows)
-    else:
-        last_row = header_row
-        last_column = get_column_letter(max(1, len(fields)))
-        sheet.merge_cells(
-            start_row=header_row + 1,
-            start_column=1,
-            end_row=header_row + 1,
-            end_column=len(fields),
-        )
-        _set_excel_value(sheet.cell(row=header_row + 1, column=1), empty_message)
-        sheet.cell(row=header_row + 1, column=1).font = Font(
-            name="Arial",
-            italic=True,
-            color="666666",
-        )
-        sheet.cell(row=header_row + 1, column=1).fill = _NOTE_FILL
-        sheet.cell(row=header_row + 1, column=1).alignment = Alignment(wrap_text=True)
-        sheet.column_dimensions[last_column].width = max(
-            sheet.column_dimensions[last_column].width or 0,
-            12,
-        )
-    sheet.auto_filter.ref = f"A{header_row}:{get_column_letter(len(fields))}{last_row}"
-    sheet.freeze_panes = f"A{header_row + 1}"
-    _set_reasonable_widths(sheet, fields=fields, rows=rows)
-
-
-def _cluster_sort_key(row: Mapping[str, object]) -> tuple[bool, float, int]:
-    p_value = float(row.get("p_value", 1.0))
-    cluster_id = int(row.get("cluster_id", 0))
-    return (not bool(row.get("significant_cluster_level", False)), p_value, cluster_id)
 
 
 def _methods_and_provenance_rows(
@@ -1163,132 +523,6 @@ def _methods_and_provenance_rows(
     return rows
 
 
-def _write_run_summary_sheet(
-    sheet: Worksheet,
-    *,
-    run_id: str,
-    created_at_utc: str,
-    prepared: PreparedContrast,
-    result: ClusterPermutationResult,
-    cluster_rows: Sequence[Mapping[str, object]],
-) -> None:
-    _set_sheet_title(
-        sheet,
-        title=TOOL_TITLE,
-        description=(
-            "Human-readable run summary. Raw tail p-values are the primary Hermann-compatible cluster-level results."
-        ),
-        column_count=9,
-    )
-    sheet.freeze_panes = "A4"
-    sheet.merge_cells("A4:I4")
-    _set_excel_value(sheet["A4"], "Run Overview")
-    sheet["A4"].fill = _SECTION_FILL
-    sheet["A4"].font = _SECTION_FONT
-    sheet["A4"].alignment = Alignment(vertical="center")
-    contrast = f"{prepared.arm_a_label} - {prepared.arm_b_label}"
-    overview = (
-        ("Run ID", run_id),
-        ("Created (UTC)", created_at_utc),
-        ("Design", prepared.request.design.value),
-        ("Contrast", contrast),
-        ("Condition A", prepared.request.condition_a),
-        ("Condition B", prepared.request.condition_b or ""),
-        ("Arm A n", len(prepared.participant_ids_a)),
-        ("Arm B n", len(prepared.participant_ids_b)),
-        ("Selection Mode", prepared.selection.selection_mode.value),
-        (
-            "Retained Harmonics",
-            ", ".join(
-                f"H{int(order)} ({float(frequency):g} Hz)"
-                for order, frequency in zip(
-                    prepared.harmonic_orders,
-                    prepared.harmonics_hz,
-                    strict=True,
-                )
-            ),
-        ),
-        ("Permutations", result.permutations_evaluated),
-        ("Significant Clusters", sum(cluster.significant for cluster in result.clusters)),
-        ("Spatial Adjacency", result.sensor_adjacency_version),
-    )
-    for index, (label, value) in enumerate(overview, start=5):
-        _set_excel_value(sheet.cell(index, 1), label)
-        _set_excel_value(sheet.cell(index, 2), value)
-        sheet.cell(index, 1).font = Font(name="Arial", bold=True, color="404040")
-        sheet.cell(index, 2).font = _BODY_FONT
-        sheet.cell(index, 1).border = _BOTTOM_BORDER
-        sheet.cell(index, 2).border = _BOTTOM_BORDER
-    sheet.column_dimensions["A"].width = 24
-    sheet.column_dimensions["B"].width = 60
-
-    significant = sorted(
-        (row for row in cluster_rows if bool(row.get("significant_cluster_level", False))),
-        key=_cluster_sort_key,
-    )
-    section_row = 5 + len(overview) + 1
-    sheet.merge_cells(
-        start_row=section_row,
-        start_column=1,
-        end_row=section_row,
-        end_column=9,
-    )
-    _set_excel_value(sheet.cell(section_row, 1), "Significant Results")
-    sheet.cell(section_row, 1).fill = _SECTION_FILL
-    sheet.cell(section_row, 1).font = _SECTION_FONT
-    summary_fields = (
-        "cluster_id",
-        "sign",
-        "sensors",
-        "harmonics_hz",
-        "mass",
-        "p_value",
-        "adjusted_two_sided_p_value",
-        "effect_size",
-        "effect_size_kind",
-    )
-    header_row = section_row + 1
-    for column_index, field_name in enumerate(summary_fields, start=1):
-        cell = sheet.cell(header_row, column_index)
-        _set_excel_value(cell, _header_label(field_name))
-        cell.fill = _HEADER_FILL
-        cell.font = _HEADER_FONT
-        cell.alignment = Alignment(wrap_text=True, horizontal="center")
-    if significant:
-        for row_index, row in enumerate(significant, start=header_row + 1):
-            for column_index, field_name in enumerate(summary_fields, start=1):
-                cell = sheet.cell(row_index, column_index)
-                _set_excel_value(cell, row.get(field_name, ""))
-                cell.font = _BODY_FONT
-                cell.fill = _SIGNIFICANT_FILL
-                cell.border = _BOTTOM_BORDER
-                number_format = _number_format(field_name)
-                if number_format and not isinstance(cell.value, str):
-                    cell.number_format = number_format
-    else:
-        sheet.merge_cells(
-            start_row=header_row + 1,
-            start_column=1,
-            end_row=header_row + 1,
-            end_column=9,
-        )
-        _set_excel_value(
-            sheet.cell(header_row + 1, 1),
-            "No clusters met the Hermann-compatible per-direction threshold.",
-        )
-        sheet.cell(header_row + 1, 1).fill = _NOTE_FILL
-        sheet.cell(header_row + 1, 1).font = Font(
-            name="Arial",
-            italic=True,
-            color="666666",
-        )
-    for column_index, width in enumerate(
-        (12, 12, 36, 20, 15, 14, 20, 14, 24),
-        start=1,
-    ):
-        sheet.column_dimensions[get_column_letter(column_index)].width = width
-
-
 def _write_human_workbook(
     path: Path,
     *,
@@ -1431,32 +665,6 @@ def _write_human_workbook(
     workbook.save(path)
     with path.open("rb+") as stream:
         os.fsync(stream.fileno())
-
-
-def _frequency_plan_manifest(prepared: PreparedContrast) -> dict[str, object]:
-    plan = prepared.frequency_plan
-    target_frequencies = plan.selected_frequencies_hz[plan.target_selected_indices]
-    target_errors = target_frequencies - plan.candidate_harmonics_hz
-    return {
-        "electrode_column": plan.electrode_column,
-        "selected_index_basis": "zero-based selected_frequency_columns",
-        "noise_window_rule": ("physical +/- half-width inclusive; target and immediate adjacent FFT bins excluded"),
-        "frequency_resolution_hz": plan.frequency_resolution_hz,
-        "grid_fingerprint": plan.grid_fingerprint,
-        "selected_columns_fingerprint": plan.selected_columns_fingerprint,
-        "full_frequency_column_count": len(plan.full_frequency_columns),
-        "selected_frequency_column_count": len(plan.selected_frequency_columns),
-        "selected_frequency_columns": list(plan.selected_frequency_columns),
-        "selected_frequencies_hz": [float(value) for value in plan.selected_frequencies_hz],
-        "candidate_orders": [int(value) for value in plan.candidate_orders],
-        "candidate_harmonics_hz": [float(value) for value in plan.candidate_harmonics_hz],
-        "excluded_base_orders": [int(value) for value in plan.excluded_base_orders],
-        "excluded_base_harmonics_hz": [float(value) for value in plan.excluded_base_harmonics_hz],
-        "target_selected_indices": [int(value) for value in plan.target_selected_indices],
-        "noise_selected_indices": [[int(value) for value in row] for row in plan.noise_selected_indices],
-        "target_bin_frequencies_hz": [float(value) for value in target_frequencies],
-        "target_frequency_errors_hz": [float(value) for value in target_errors],
-    }
 
 
 def _manifest_payload(
@@ -1653,107 +861,6 @@ def _manifest_payload(
         "source_workbooks": [dict(row) for row in source_rows],
         "artifacts": [dict(artifact) for artifact in artifacts],
     }
-
-
-class _RunBundle:
-    """Stage one run, record its published paths in order, and return the verified receipt."""
-
-    def __init__(self, project_root: Path, destination: Path, run_id: str) -> None:
-        self.project_root = project_root
-        self.destination = destination
-        self.artifacts: list[dict[str, object]] = []
-        parent = destination.parent
-        _relative_to(parent.resolve(strict=False), project_root, label="Output parent")
-        parent.mkdir(parents=True, exist_ok=True)
-        self.staging = parent / f".{run_id}.staging-{uuid4().hex}"
-        _relative_to(self.staging.resolve(strict=False), project_root, label="Staging directory")
-        self.staging.mkdir(exist_ok=False)
-
-    def record(self, path: Path, role: str) -> None:
-        digest, size = _sha256_file(path)
-        published = self.destination / path.relative_to(self.staging)
-        self.artifacts.append({
-            "role": role,
-            "path": published.relative_to(self.project_root).as_posix(),
-            "sha256": digest,
-            "size_bytes": size,
-        })
-
-    @contextmanager
-    def publishing(self, cancel_check: Callable[[], bool] | None, *, kind: str = "run") -> Iterator[None]:
-        try:
-            yield
-            _check_export_cancelled(cancel_check)
-            if self.destination.exists():
-                raise FileExistsError(f"Free-harmonic {kind} appeared during export: {self.destination}")
-            os.replace(self.staging, self.destination)
-        except BaseException:
-            if self.staging.exists():
-                shutil.rmtree(self.staging)
-            raise
-
-    def receipt(self) -> ExportReceipt:
-        artifacts = [
-            ExportArtifact(
-                role=str(row["role"]), path=self.project_root / str(row["path"]),
-                sha256=str(row["sha256"]), size_bytes=int(row["size_bytes"]),
-            )
-            for row in self.artifacts
-        ]
-        manifest = self.destination / MANIFEST_FILENAME
-        digest, size = _sha256_file(manifest)
-        artifacts.append(ExportArtifact(role="manifest", path=manifest, sha256=digest, size_bytes=size))
-        return ExportReceipt(output_directory=self.destination, manifest_path=manifest, artifacts=tuple(artifacts))
-
-
-def _check_export_cancelled(cancel_check: Callable[[], bool] | None) -> None:
-    if cancel_check is not None and cancel_check():
-        raise FreeHarmonicCancelledError("Free Harmonic Clustering export was cancelled.")
-
-
-def _export_cluster_maps(
-    data: ClusterMapData,
-    output_directory: Path,
-    *,
-    cancel_check: Callable[[], bool] | None,
-) -> tuple[Path, ...]:
-    """Write descriptive maps inside the caller's unpublished staging tree."""
-
-    from .render_cluster_maps import cluster_map_caption, export_cluster_map_figures
-
-    _check_export_cancelled(cancel_check)
-    output_directory.mkdir(parents=True, exist_ok=False)
-    figure_paths = export_cluster_map_figures(data, output_directory, cancel_check=cancel_check)
-    _check_export_cancelled(cancel_check)
-    metadata_path = output_directory / "cluster_maps.json"
-    _write_manifest(
-        metadata_path,
-        {
-            "schema_version": 1,
-            "purpose": "descriptive harmonic slices of existing FHC clusters",
-            "run_label": data.run_label,
-            "arm_a_label": data.arm_a_label,
-            "arm_b_label": data.arm_b_label,
-            "value_label": data.value_label,
-            "background": (
-                "Analyzed arm-mean A-minus-B difference; paired subtraction "
-                "precedes averaging for paired runs."
-            ),
-            "sensor_names": list(data.sensor_names),
-            "harmonic_orders": list(data.harmonic_orders),
-            "harmonics_hz": list(data.harmonics_hz),
-            "mean_difference": data.mean_difference.tolist(),
-            "cluster_labels": data.cluster_labels.tolist(),
-            "clusters": [asdict(cluster) for cluster in data.clusters],
-            "symmetric_color_limit": data.color_limit,
-            "multiplicity_note": data.multiplicity_note,
-            "caption": cluster_map_caption(data),
-            "figures": [path.relative_to(output_directory).as_posix() for path in figure_paths],
-            "pointwise_significance_claimed": False,
-            "reselected_or_reclustered": False,
-        },
-    )
-    return (*figure_paths, metadata_path)
 
 
 def export_free_harmonic_run(

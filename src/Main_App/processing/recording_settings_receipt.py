@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Any, TYPE_CHECKING
 
 if TYPE_CHECKING:
-    from Main_App.processing.processing_controller import RawFileInfo
+    from Main_App.processing.recording_discovery import RawFileInfo
 
 
 _PARTICIPANT_SETTINGS = {

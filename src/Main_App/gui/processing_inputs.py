@@ -34,16 +34,18 @@ from Main_App.gui.participant_review import (
 )
 from Main_App.gui.event_map import validated_event_map
 from Main_App.gui.project_drafts import refresh_dirty_indicator
-from Main_App.processing.processing_controller import (
+from Main_App.processing.recording_discovery import (
     RawFileInfo,
-    participant_review_rows,
-    commit_raw_registration_review,
     prepare_batch_file_infos,
-    prepare_raw_registration_review,
     raw_file_info_for_path,
     raw_selection_start_folder,
-    register_participants,
     validate_repeated_recording_sources_for_processing,
+)
+from Main_App.processing.recording_registration import (
+    participant_review_rows,
+    commit_raw_registration_review,
+    prepare_raw_registration_review,
+    register_participants,
 )
 from Main_App.gui.processing_input_check import check_processing_inputs
 from Main_App.processing.fft_multinotch import (

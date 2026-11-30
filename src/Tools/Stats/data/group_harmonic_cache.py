@@ -30,6 +30,7 @@ from Main_App.processing.harmonic_settings import (
     HARMONIC_PROFILE_LEGACY_ID,
     LOCKED_ODDBALL_FREQUENCY_HZ,
 )
+from Tools.Stats.analysis.harmonic_selection_domain import REPEATED_SESSION_POOLING_METHOD_VERSION
 
 logger = logging.getLogger(__name__)
 
@@ -38,9 +39,6 @@ CACHE_MAX_ENTRIES = 8
 CACHE_MANIFEST_PATH = ("tools", "stats", "group_significant_harmonics_cache")
 GROUP_HARMONIC_METHOD_VERSION = (
     "group_significant_harmonics_roi_union_through_highest_gap_guard_common_grid_v4"
-)
-REPEATED_SESSION_POOLING_METHOD_VERSION = (
-    "participant_first_equal_group_session_condition_local_z_v1"
 )
 REPEATED_SESSION_RECORDING_IDENTITY_VERSION = (
     "recording_participant_session_source_identity_v1"

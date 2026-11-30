@@ -8,11 +8,11 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from .conditions import ConditionInfo, participant_sort_key
+
 if TYPE_CHECKING:
     from Main_App.processing.full_fft_provenance import FullFftProvenance
     from Main_App.projects import ProjectDatasetIndex
-
-    from .core import ConditionInfo
 
 
 @dataclass(frozen=True, slots=True)
@@ -48,7 +48,6 @@ class ManagedProjectCoverage:
 def discover_project_conditions(project_root: Path, input_root: Path) -> list[ConditionInfo]:
     """Build separate figure selections from indexed condition and group identities."""
     from Main_App.projects import DatasetIndexError, load_project_dataset_index
-    from .core import ConditionInfo, participant_sort_key
 
     index = load_project_dataset_index(project_root)
     selected_root = input_root.resolve()

@@ -12,12 +12,13 @@ import pytest
 WORKFLOW = Path(__file__).resolve().parents[2] / "src/Main_App/gui/preprocessing_qc_workflow.py"
 
 
-@pytest.mark.parametrize("stop", [None, "markers", "conditions", "electrodes", "kurtosis", "other", "exception"])
+@pytest.mark.parametrize("stop", [None, "markers", "conditions", "electrodes", "hard", "kurtosis", "other", "exception", "project_switch", "switch_during_cleanup"])
 def test_prefetch_starts_with_step_two_and_finishes_on_every_review_exit(tmp_path, stop):
     tree = ast.parse(WORKFLOW.read_text(encoding="utf-8"))
     workflow = next(node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name == "run_preprocessing_qc_workflow")
     refresh_helper = next(node for node in tree.body if getattr(node, "name", None) == "_refresh_qc_source_prefetch_exclusions")
     module = ast.Module(body=[ast.ImportFrom(module="__future__", names=[ast.alias(name="annotations")], level=0), refresh_helper, workflow], type_ignores=[])
+    host = SimpleNamespace(currentProject=object())
     trace = []
     refreshed_exclusions = []
     receipt = object()
@@ -46,6 +47,8 @@ def test_prefetch_starts_with_step_two_and_finishes_on_every_review_exit(tmp_pat
     def markers(*_args):
         trace.append("markers")
         params["manual_excluded_participants"] = ["markers"]
+        if stop == "project_switch":
+            host.currentProject = object()
         if stop == "exception":
             raise ValueError("review failed")
         return None if stop == "markers" else scan
@@ -60,6 +63,8 @@ def test_prefetch_starts_with_step_two_and_finishes_on_every_review_exit(tmp_pat
     def finish(_host, current):
         assert current is prefetch
         trace.append("finish")
+        if stop == "switch_during_cleanup":
+            host.currentProject = object()
 
     def accept(stage):
         def review(*_args, **kwargs):
@@ -77,12 +82,13 @@ def test_prefetch_starts_with_step_two_and_finishes_on_every_review_exit(tmp_pat
         assert refreshed_exclusions[-1] == ("electrodes",)
         params["manual_excluded_participants"] = ["hard"]
         trace.append("hard")
-        return set()
+        return None if stop == "hard" else set()
 
     namespace = {
         "Mapping": dict, "Sequence": (list, tuple), "Path": Path,
         "_DATA_QUALITY_SCAN_WAIT_MESSAGE": "Scanning", "PREPARED_RAW_QC_BY_FILE": handoff_key,
         "_project_group_labels": lambda *_a: {},
+        "_review_project_is_current": lambda host, project: host.currentProject is project,
         "_show_data_quality_notice": lambda *_a: None,
         "_begin_preflight_page": lambda *_a, **_k: None,
         "_set_label": lambda *_a: None,
@@ -106,15 +112,15 @@ def test_prefetch_starts_with_step_two_and_finishes_on_every_review_exit(tmp_pat
     exec(compile(ast.fix_missing_locations(module), str(WORKFLOW), "exec"), namespace)
     if stop == "exception":
         with pytest.raises(ValueError, match="review failed"):
-            namespace["run_preprocessing_qc_workflow"](object(), infos, params)
+            namespace["run_preprocessing_qc_workflow"](host, infos, params)
     else:
-        assert namespace["run_preprocessing_qc_workflow"](object(), infos, params) is (stop is None)
+        assert namespace["run_preprocessing_qc_workflow"](host, infos, params) is (stop is None)
     assert params.get(handoff_key) == (scan.prepared_raw_qc_by_file if stop is None else None)
     assert [entry for entry in trace if entry != "refresh"][:3] == ["scan", "prefetch", "markers"]
     assert trace[-1] == "finish"
     assert trace.count("prefetch") == trace.count("finish") == 1
     stages = ["markers", "conditions", "electrodes", "hard"]
-    expected = [] if stop == "exception" else stages[:stages.index(stop)] if stop in stages else stages
+    expected = [] if stop in ("exception", "project_switch") else stages[:stages.index(stop)] if stop in stages else stages
     assert all((stage,) in refreshed_exclusions for stage in expected)
 
 

@@ -410,6 +410,16 @@ Rules:
   receipt records screening as not performed. Nonfinite-DV integrity checks
   and QC-21 fixed-electrode coverage remain separate requirements for ROI
   aggregation and final release.
+- `Main_App.processing.frequency_qc_exclusions` decodes saved manual exclusions
+  and signed review decisions into participant, recording and condition scopes.
+  The processing ledger and dataset exclusion editor use this same decoder.
+  Frequency-domain QC owns applying decisions, updating the manifest and
+  checking whether the saved evidence is current.
+- `Tools.Stats.analysis.harmonic_selection_metadata` owns the saved adaptive
+  selection, its metadata and historical formats. Calculation and metadata use
+  the same frequency coordinates and legacy gap guard from
+  `harmonic_selection_domain`. The processing QC reader uses the metadata
+  owner to restore saved results.
 - Adaptive harmonic-selection profiles must fail fast from workbook headers
   when exact nominal oddball-harmonic columns are missing. Header
   preflight happens in the Stats worker before QC screening, grand-average

@@ -11,11 +11,11 @@ from PySide6.QtCore import QObject, QRunnable, QThreadPool, Qt, Signal, Slot
 from PySide6.QtWidgets import QLabel, QVBoxLayout, QWidget
 
 from Main_App.gui.components import SubsectionHeaderLabel
-from Main_App.processing.processing_controller import (
+from Main_App.processing.recording_discovery import (
     RawFileInfo,
     prepare_batch_file_infos,
-    prepare_raw_registration_review,
 )
+from Main_App.processing.recording_registration import prepare_raw_registration_review
 from Main_App.projects.grouping import project_group_context
 
 if TYPE_CHECKING:

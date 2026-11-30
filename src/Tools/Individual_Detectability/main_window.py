@@ -61,7 +61,7 @@ from Main_App.processing.canonical_harmonics import (
     CANONICAL_HARMONIC_SOURCE,
     CUSTOM_HARMONIC_SOURCE,
 )
-from .core import (
+from .conditions import (
     ConditionInfo,
     DetectabilitySettings,
     discover_conditions,

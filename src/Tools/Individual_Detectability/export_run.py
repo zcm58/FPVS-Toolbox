@@ -7,14 +7,9 @@ from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 from typing import Callable
 
-from .core import (
-    ConditionInfo,
-    DetectabilitySettings,
-    generate_condition_figure,
-    parse_participant_id,
-    prevalidate_managed_conditions,
-    sanitize_filename_stem,
-)
+from .conditions import ConditionInfo, DetectabilitySettings, parse_participant_id, sanitize_filename_stem
+from .core import generate_condition_figure
+from .participants import prevalidate_managed_conditions
 from .project_coverage import (
     ManagedWorkbookCoverage,
     load_managed_project_coverage,

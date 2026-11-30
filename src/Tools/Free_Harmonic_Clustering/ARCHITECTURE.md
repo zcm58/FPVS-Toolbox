@@ -79,9 +79,11 @@ dense maps. The active sets live only for one component extraction.
 - `reporting.py`: immutable repeated-batch display/report snapshots; one shared
   exploratory reporting criterion over existing run and cluster p-values,
   original outcome indices, and exact membership. No inference or array retention.
-- `exports.py`: project-local staging, artifact checksums, manifest-last
-  publication and receipts for single contrasts, repeated batches and frozen
-  analysis plans. Each exporter owns its bundle's tables and manifest schema.
+- `export_bundle.py` owns project-local staging, checksums, cancellation,
+  publication and receipts for all three export paths. `export_evidence.py`
+  owns shared result checks, cluster rows, map artifacts and provenance.
+  `workbook_tables.py` owns workbook table formatting. `exports.py` and
+  `planned_exports.py` assemble the tables and manifest for each format.
 - `visualization.py`: compact immutable map snapshots derived from completed
   analyzed arm tensors and exact cluster membership, with repeated-batch
   contrast and run-level multiplicity context.

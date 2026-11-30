@@ -9,7 +9,7 @@ import math
 import sys
 from collections import defaultdict
 from collections.abc import Callable, Iterable, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from fractions import Fraction
 from pathlib import Path
@@ -19,6 +19,35 @@ from typing import Any
 import numpy as np
 import pandas as pd
 
+from Main_App.processing.frequency_qc_exclusions import (
+    DECISION_EXCLUDE_CONDITION,
+    DECISION_EXCLUDE_CONDITION_ELECTRODE,
+    DECISION_EXCLUDE_PARTICIPANT,
+    DECISION_EXCLUDE_RECORDING,
+    DECISION_INTERPOLATE_CONDITION_ELECTRODE,
+    DECISION_RETAIN,
+    FREQUENCY_DOMAIN_QC_DECISION_VERSION,
+    FrequencyDomainExclusions,
+    MANUAL_EXCLUSION_REASONS,
+    REVIEW_DECISIONS,
+    WARNING_REASON_KNOWN_ACQUISITION as WARNING_REASON_KNOWN_ACQUISITION,
+    WARNING_REASON_NOISY_SPECTRUM as WARNING_REASON_NOISY_SPECTRUM,
+    WARNING_REASON_OTHER as WARNING_REASON_OTHER,
+    WARNING_REASON_UNUSUAL_VALUES as WARNING_REASON_UNUSUAL_VALUES,
+    frequency_domain_exclusions_from_rows as _frequency_domain_exclusions_from_rows,
+    hash_payload as _hash_payload,
+    iter_mapping_entries as _iter_mapping_entries,
+    json_safe as _json_safe,
+    manual_entries_from_state as _manual_entries_from_state,
+    manual_recording_entries_from_state as _manual_recording_entries_from_state,
+    normalize_manual_entries as _normalize_manual_entries,
+    normalize_manual_recording_entries as _normalize_manual_recording_entries,
+    normalize_participant_id as _normalize_participant_id,
+    normalize_recording_id as _normalize_recording_id,
+    review_decisions_from_state as _review_decisions_from_state,
+    frequency_domain_exclusions_from_state,
+    is_roi_frequency_qc_entry,
+)
 from Main_App.processing.frequency_qc_identity import (
     FrequencyQcReviewIdentityError,
     resolve_frequency_qc_recording_decisions,
@@ -47,7 +76,6 @@ REPEATED_FREQUENCY_DOMAIN_QC_METHOD_VERSION = (
     "experimental_summed_bca_recording_electrode_review_v5"
 )
 FREQUENCY_DOMAIN_QC_INTEGRITY_METHOD_VERSION = "selected_bca_finite_v1"
-FREQUENCY_DOMAIN_QC_DECISION_VERSION = "frequency_qc_review_decision_v2"
 FREQUENCY_DOMAIN_QC_LOOP_VERSION = "frequency_qc_bounded_recompute_v1"
 FREQUENCY_DOMAIN_QC_REVIEW_EVIDENCE_VERSION = "frequency_qc_review_evidence_v1"
 FREQUENCY_DOMAIN_QC_INDEPENDENT_EVIDENCE_VERSION = (
@@ -59,21 +87,6 @@ _HARMONIC_CACHE_ANNOTATIONS = frozenset({
     "selection_cache_source", "selection_cache_saved_at", "selection_cache_key",
 })
 
-DECISION_RETAIN = "retain"
-# Read old receipts for audit/reconfirmation, but never apply this retired action.
-DECISION_EXCLUDE_CONDITION_ELECTRODE = "exclude_condition_electrode"
-DECISION_INTERPOLATE_CONDITION_ELECTRODE = "interpolate_condition_electrode"
-DECISION_EXCLUDE_CONDITION = "exclude_condition"
-DECISION_EXCLUDE_RECORDING = "exclude_recording"
-DECISION_EXCLUDE_PARTICIPANT = "exclude_participant"
-
-REVIEW_DECISIONS = (
-    DECISION_RETAIN,
-    DECISION_INTERPOLATE_CONDITION_ELECTRODE,
-    DECISION_EXCLUDE_CONDITION,
-    DECISION_EXCLUDE_RECORDING,
-    DECISION_EXCLUDE_PARTICIPANT,
-)
 _BROAD_EXCLUSION_DECISIONS = frozenset({
     DECISION_EXCLUDE_CONDITION, DECISION_EXCLUDE_RECORDING, DECISION_EXCLUDE_PARTICIPANT,
 })
@@ -86,17 +99,6 @@ _BCA_AUDIT_REQUIRED_COLUMNS = (
 )
 _MAX_BCA_AUDIT_FREQUENCY_TOKENS = 256
 _MAX_BCA_AUDIT_FREQUENCY_TOKEN_LENGTH = 128
-
-WARNING_REASON_UNUSUAL_VALUES = "Unusual frequency-domain values"
-WARNING_REASON_NOISY_SPECTRUM = "Noisy spectrum"
-WARNING_REASON_KNOWN_ACQUISITION = "Known acquisition issue"
-WARNING_REASON_OTHER = "Other reviewed concern"
-MANUAL_EXCLUSION_REASONS = (
-    WARNING_REASON_UNUSUAL_VALUES,
-    WARNING_REASON_NOISY_SPECTRUM,
-    WARNING_REASON_KNOWN_ACQUISITION,
-    WARNING_REASON_OTHER,
-)
 
 
 @dataclass(frozen=True)
@@ -159,29 +161,6 @@ class FrequencyDomainQcThresholds:
 
 
 DEFAULT_FREQUENCY_DOMAIN_QC_THRESHOLDS = FrequencyDomainQcThresholds()
-
-
-@dataclass(frozen=True)
-class FrequencyDomainExclusions:
-    excluded_participants: frozenset[str]
-    auto_excluded_participants: frozenset[str]
-    manual_excluded_participants: frozenset[str]
-    auto_excluded_electrodes_by_participant: dict[str, frozenset[str]]
-    downstream_outputs_stale: bool
-    excluded_recordings: frozenset[str] = frozenset()
-    auto_excluded_recordings: frozenset[str] = frozenset()
-    manual_excluded_recordings: frozenset[str] = frozenset()
-    auto_excluded_electrodes_by_recording: dict[str, frozenset[str]] = field(
-        default_factory=dict
-    )
-    excluded_participant_conditions: frozenset[tuple[str, str]] = frozenset()
-    excluded_recording_conditions: frozenset[tuple[str, str]] = frozenset()
-    excluded_electrodes_by_participant_condition: dict[
-        tuple[str, str], frozenset[str]
-    ] = field(default_factory=dict)
-    excluded_electrodes_by_recording_condition: dict[
-        tuple[str, str], frozenset[str]
-    ] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -714,32 +693,6 @@ def require_frequency_domain_qc_complete(
         "method-computable BCA cells failed technical output-integrity "
         f"validation.{suffix} Reprocess the affected condition workbook(s) "
         "before continuing."
-    )
-
-
-def is_roi_frequency_qc_entry(row: Mapping[str, object]) -> bool:
-    """Identify retired ROI review evidence, including historical decision rows."""
-
-    if str(row.get("roi") or "").strip():
-        return True
-    if any(
-        str(row.get(key) or "").strip().casefold().replace("-", "_")
-        in {"roi", "condition_roi", "participant_condition_roi", "recording_condition_roi"}
-        for key in ("scope", "decision_scope", "target_type", "target_scope")
-    ):
-        return True
-    metric = str(row.get("metric") or "").strip().casefold()
-    finding_type = str(row.get("finding_type") or "").strip().casefold()
-    if "roi" in metric.split("_") or "roi" in finding_type.split("_"):
-        return True
-    if (
-        finding_type == "cohort_relative_summed_bca_context"
-        and not str(row.get("electrode") or "").strip()
-    ):
-        return True
-    evidence = row.get("evidence")
-    return isinstance(evidence, Mapping) and is_roi_frequency_qc_entry(
-        {"electrode": row.get("electrode"), **evidence}
     )
 
 
@@ -1452,79 +1405,6 @@ def active_frequency_domain_exclusions(
 ) -> FrequencyDomainExclusions:
     state = load_frequency_domain_qc_state(project_root)
     return frequency_domain_exclusions_from_state(state)
-
-
-def frequency_domain_exclusions_from_state(
-    state: Mapping[str, object],
-) -> FrequencyDomainExclusions:
-    """Resolve an already-read QC state using the same active-decision guards."""
-
-    return _frequency_domain_exclusions_from_rows(
-        state=state,
-        decisions=_review_decisions_from_state(state),
-        manual_entries=_manual_entries_from_state(state),
-        manual_recording_entries=_manual_recording_entries_from_state(state),
-    )
-
-
-def _frequency_domain_exclusions_from_rows(
-    *,
-    state: Mapping[str, object],
-    decisions: Sequence[Mapping[str, object]],
-    manual_entries: Sequence[Mapping[str, object]],
-    manual_recording_entries: Sequence[Mapping[str, object]],
-) -> FrequencyDomainExclusions:
-    manual_participants = {
-        _normalize_participant_id(entry.get("participant_id"))
-        for entry in manual_entries
-        if _normalize_participant_id(entry.get("participant_id"))
-    }
-    manual_recordings = {
-        _normalize_recording_id(entry.get("recording_id"))
-        for entry in manual_recording_entries
-        if _normalize_recording_id(entry.get("recording_id"))
-    }
-    participant_conditions: set[tuple[str, str]] = set()
-    recording_conditions: set[tuple[str, str]] = set()
-    participant_condition_electrodes: dict[tuple[str, str], set[str]] = defaultdict(set)
-    recording_condition_electrodes: dict[tuple[str, str], set[str]] = defaultdict(set)
-    for decision in decisions:
-        if is_roi_frequency_qc_entry(decision):
-            continue
-        action = str(decision.get("decision") or "")
-        participant_id = _normalize_participant_id(decision.get("participant_id"))
-        recording_id = _normalize_recording_id(decision.get("recording_id"))
-        condition = str(decision.get("condition") or "").strip()
-        if action == DECISION_EXCLUDE_PARTICIPANT and participant_id:
-            manual_participants.add(participant_id)
-        elif action == DECISION_EXCLUDE_RECORDING and recording_id:
-            manual_recordings.add(recording_id)
-        elif action == DECISION_EXCLUDE_CONDITION:
-            if recording_id and condition:
-                recording_conditions.add((recording_id, condition))
-            elif participant_id and condition:
-                participant_conditions.add((participant_id, condition))
-    return FrequencyDomainExclusions(
-        excluded_participants=frozenset(manual_participants),
-        auto_excluded_participants=frozenset(),
-        manual_excluded_participants=frozenset(manual_participants),
-        auto_excluded_electrodes_by_participant={},
-        downstream_outputs_stale=bool(state.get("downstream_outputs_stale", False)),
-        excluded_recordings=frozenset(manual_recordings),
-        auto_excluded_recordings=frozenset(),
-        manual_excluded_recordings=frozenset(manual_recordings),
-        auto_excluded_electrodes_by_recording={},
-        excluded_participant_conditions=frozenset(participant_conditions),
-        excluded_recording_conditions=frozenset(recording_conditions),
-        excluded_electrodes_by_participant_condition={
-            key: frozenset(sorted(electrodes))
-            for key, electrodes in participant_condition_electrodes.items()
-        },
-        excluded_electrodes_by_recording_condition={
-            key: frozenset(sorted(electrodes))
-            for key, electrodes in recording_condition_electrodes.items()
-        },
-    )
 
 
 def _raw_state_rows(
@@ -4017,33 +3897,6 @@ def _frequency_qc_finding_fingerprint(
     )
 
 
-def _review_decisions_from_state(
-    state: Mapping[str, object],
-    *, include_retired_roi: bool = False,
-) -> list[dict[str, object]]:
-    if not bool(state.get("review_complete")):
-        return []
-    normalized: list[dict[str, object]] = []
-    for raw in _iter_mapping_entries(state.get("review_decisions")):
-        if not include_retired_roi and is_roi_frequency_qc_entry(raw):
-            continue
-        row = dict(raw)
-        if row.get("version") != FREQUENCY_DOMAIN_QC_DECISION_VERSION:
-            continue
-        recorded = str(row.pop("decision_fingerprint", "") or "")
-        reviewed_at = row.pop("reviewed_at", None)
-        if not recorded or _hash_payload(row) != recorded:
-            continue
-        row["decision_fingerprint"] = recorded
-        if reviewed_at not in (None, ""):
-            row["reviewed_at"] = reviewed_at
-        normalized.append(row)
-    return sorted(
-        normalized,
-        key=lambda item: str(item.get("finding_fingerprint") or ""),
-    )
-
-
 def _current_review_decisions(
     *,
     report_flags: Sequence[Mapping[str, object]],
@@ -4425,10 +4278,6 @@ def _auto_participant_entries_from_state(state: Mapping[str, object]) -> list[di
     return _normalize_auto_participant_entries(state.get("auto_participant_exclusions"))
 
 
-def _manual_entries_from_state(state: Mapping[str, object]) -> list[dict[str, object]]:
-    return _normalize_manual_entries(state.get("manual_participant_exclusions"))
-
-
 def _auto_recording_electrode_entries_from_state(
     state: Mapping[str, object],
 ) -> list[dict[str, object]]:
@@ -4441,12 +4290,6 @@ def _auto_recording_entries_from_state(
     state: Mapping[str, object],
 ) -> list[dict[str, object]]:
     return _normalize_auto_recording_entries(state.get("auto_recording_exclusions"))
-
-
-def _manual_recording_entries_from_state(
-    state: Mapping[str, object],
-) -> list[dict[str, object]]:
-    return _normalize_manual_recording_entries(state.get("manual_recording_exclusions"))
 
 
 def _normalize_auto_electrode_entries(value: object) -> list[dict[str, object]]:
@@ -4485,28 +4328,6 @@ def _normalize_auto_participant_entries(value: object) -> list[dict[str, object]
                 "source": str(item.get("source") or "automatic_frequency_domain_qc"),
             }
         )
-    return sorted(entries, key=lambda entry: entry["participant_id"])
-
-
-def _normalize_manual_entries(value: object) -> list[dict[str, object]]:
-    entries: list[dict[str, object]] = []
-    for item in _iter_mapping_entries(value):
-        pid = _normalize_participant_id(item.get("participant_id"))
-        if not pid:
-            continue
-        reason = str(item.get("reason") or WARNING_REASON_UNUSUAL_VALUES)
-        if reason not in MANUAL_EXCLUSION_REASONS and reason != "No reason provided":
-            reason = WARNING_REASON_UNUSUAL_VALUES
-        entry = {
-            "participant_id": pid,
-            "reason": reason,
-            "source": str(item.get("source") or "manual_qc_review"),
-        }
-        if item.get("added_at"):
-            entry["added_at"] = str(item.get("added_at"))
-        if item.get("updated_at"):
-            entry["updated_at"] = str(item.get("updated_at"))
-        entries.append(entry)
     return sorted(entries, key=lambda entry: entry["participant_id"])
 
 
@@ -4589,45 +4410,6 @@ def _normalize_auto_recording_entries(value: object) -> list[dict[str, object]]:
     return sorted(entries, key=lambda entry: str(entry["recording_id"]))
 
 
-def _normalize_manual_recording_entries(value: object) -> list[dict[str, object]]:
-    entries: list[dict[str, object]] = []
-    for item in _iter_mapping_entries(value):
-        recording_id = str(item.get("recording_id") or "").strip()
-        if not recording_id:
-            continue
-        reason = str(item.get("reason") or WARNING_REASON_UNUSUAL_VALUES)
-        if reason not in MANUAL_EXCLUSION_REASONS and reason != "No reason provided":
-            reason = WARNING_REASON_UNUSUAL_VALUES
-        entry: dict[str, object] = {
-            "recording_id": recording_id,
-            "participant_id": str(item.get("participant_id") or "").strip(),
-            "session_id": str(item.get("session_id") or ""),
-            "reason": reason,
-            "source": str(item.get("source") or "manual_qc_review"),
-        }
-        if item.get("added_at"):
-            entry["added_at"] = str(item.get("added_at"))
-        if item.get("updated_at"):
-            entry["updated_at"] = str(item.get("updated_at"))
-        entries.append(entry)
-    return sorted(entries, key=lambda entry: str(entry["recording_id"]).casefold())
-
-
-def _iter_mapping_entries(value: object) -> list[Mapping[str, object]]:
-    if not isinstance(value, Sequence) or isinstance(value, (str, bytes, bytearray)):
-        return []
-    return [item for item in value if isinstance(item, Mapping)]
-
-
-def _normalize_participant_id(value: object) -> str:
-    text = str(value or "").strip().upper()
-    return text
-
-
-def _normalize_recording_id(value: object) -> str:
-    return str(value or "").strip().upper()
-
-
 def _optional_int(value: object) -> int | None:
     try:
         return int(value) if value is not None else None
@@ -4637,27 +4419,6 @@ def _optional_int(value: object) -> int | None:
 
 def _normalize_electrode(value: object) -> str:
     return str(value or "").strip().upper()
-
-
-def _hash_payload(payload: Mapping[str, object]) -> str:
-    normalized = json.dumps(_json_safe(dict(payload)), sort_keys=True, separators=(",", ":"))
-    return hashlib.sha256(normalized.encode("utf-8")).hexdigest()
-
-
-def _json_safe(value: Any) -> Any:
-    if isinstance(value, Mapping):
-        return {str(key): _json_safe(item) for key, item in value.items()}
-    if isinstance(value, (list, tuple, set, frozenset)):
-        return [_json_safe(item) for item in value]
-    if isinstance(value, Path):
-        return str(value)
-    if isinstance(value, np.generic):
-        return value.item()
-    if isinstance(value, float):
-        if not np.isfinite(value):
-            return None
-        return float(value)
-    return value
 
 
 def _now_utc_iso() -> str:

@@ -7,49 +7,9 @@ from typing import Mapping, Sequence
 
 import pandas as pd
 
+from Tools.Stats.analysis.harmonic_selection_domain import HarmonicPoolingCell
+
 SYNTHETIC_SINGLE_GROUP_ID = "all_participants"
-
-
-@dataclass(frozen=True)
-class HarmonicPoolingCell:
-    """Coverage and explicit weights for one canonical group x condition cell."""
-
-    group_id: str
-    condition: str
-    participant_ids: tuple[str, ...]
-    participant_count: int
-    participant_weight_within_cell: float
-    group_weight_within_condition: float
-    condition_weight: float
-    effective_participant_weight: float
-    session_id: str | None = None
-    recording_ids: tuple[str, ...] = ()
-    session_weight: float | None = None
-    task_condition_weight: float | None = None
-    cell_weight: float | None = None
-
-    def to_metadata(self) -> dict[str, object]:
-        metadata: dict[str, object] = {
-            "group_id": self.group_id,
-            "condition": self.condition,
-            "participant_ids": list(self.participant_ids),
-            "participant_count": self.participant_count,
-            "participant_weight_within_cell": self.participant_weight_within_cell,
-            "group_weight_within_condition": self.group_weight_within_condition,
-            "condition_weight": self.condition_weight,
-            "effective_participant_weight": self.effective_participant_weight,
-        }
-        if self.session_id is not None:
-            metadata.update(
-                {
-                    "session_id": self.session_id,
-                    "recording_ids": list(self.recording_ids),
-                    "session_weight": self.session_weight,
-                    "task_condition_weight": self.task_condition_weight,
-                    "cell_weight": self.cell_weight,
-                }
-            )
-        return metadata
 
 
 @dataclass(frozen=True)

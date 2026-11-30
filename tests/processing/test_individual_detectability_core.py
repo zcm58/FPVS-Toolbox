@@ -4,7 +4,7 @@ import json
 from pathlib import Path
 from types import SimpleNamespace
 
-from Tools.Individual_Detectability import export_run
+from Tools.Individual_Detectability import export_run, participants
 from Tools.Individual_Detectability.core import (
     ConditionInfo,
     DetectabilitySettings,
@@ -68,7 +68,7 @@ def test_pool_interruption_retries_only_uncollected_participants(tmp_path, monke
         Workbook().save(path)
     monkeypatch.setattr(concurrent.futures, "ProcessPoolExecutor", InterruptedPool)
     monkeypatch.setattr(concurrent.futures, "as_completed", iter)
-    monkeypatch.setattr(core, "_process_one_participant", process_one)
+    monkeypatch.setattr(participants, "_process_one_participant", process_one)
     monkeypatch.setattr(core, "_get_montage_info", lambda: (None, []))
     monkeypatch.setattr(core, "_plot_topomap_compat", lambda *args, **kwargs: None)
     monkeypatch.setattr(Figure, "savefig", lambda *args, **kwargs: None)

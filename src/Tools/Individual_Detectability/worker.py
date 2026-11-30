@@ -10,7 +10,7 @@ from PySide6.QtCore import QObject, QRunnable, Signal
 
 from Main_App.processing.canonical_harmonics import CanonicalHarmonicSelectionError
 
-from .core import ManagedDetectabilityInputError
+from .participants import ManagedDetectabilityInputError
 from .export_run import RunRequest, run_detectability_export
 from .project_coverage import discover_project_conditions
 

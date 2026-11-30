@@ -658,6 +658,53 @@ def test_gui_receipt_builder_rejects_tampered_or_clear_evidence(tmp_path) -> Non
         )
 
 
+def test_failed_kurtosis_review_is_not_committed_by_a_later_project_save(tmp_path, monkeypatch):
+    from Main_App.projects import manifest_store
+    from Main_App.projects.preprocessing_review import save_kurtosis_review
+    from Main_App.projects.preprocessing_settings import KURTOSIS_REVIEW_DECISIONS_BY_RECORDING_KEY
+    from Main_App.projects.project import Project
+
+    source = tmp_path / "recording.bdf"
+    source.touch()
+    evidence = _evidence()
+    channel = evidence.candidate_channels[0]
+    receipt = build_kurtosis_review_decision(
+        evidence.to_payload(), channel=channel, decision=KURTOSIS_DECISION_APPROVE,
+        review_scope=_scope(source), reason="Reviewed.",
+    ).to_payload()
+    receipts = {receipt["recording_id"]: {channel: receipt}}
+    project = Project.load(tmp_path)
+    project.save()
+    initial = project.manifest_path.read_bytes()
+    original_state = deepcopy(vars(project))
+    key = KURTOSIS_REVIEW_DECISIONS_BY_RECORDING_KEY
+
+    def write_error(*_args):
+        raise OSError("synthetic write failure")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(manifest_store, "_replace_manifest", write_error)
+        with pytest.raises(OSError, match="synthetic write failure"):
+            save_kurtosis_review(project, receipts, auto_interpolate_all=True)
+    assert project.manifest_path.read_bytes() == initial
+    assert vars(project) == original_state
+    assert project.preprocessing[key] == project.manifest["preprocessing"][key] == {}
+    assert project.preprocessing["kurtosis_auto_interpolate_all"] is False
+
+    project.name = "Unrelated edit"
+    project.save()
+    reloaded = Project.load(tmp_path)
+    assert reloaded.name == project.name
+    assert reloaded.preprocessing[key] == {}
+    assert reloaded.preprocessing["kurtosis_auto_interpolate_all"] is False
+
+    settings, changed = save_kurtosis_review(project, receipts, auto_interpolate_all=True)
+    assert changed
+    assert settings == {key: receipts, "kurtosis_auto_interpolate_all": True}
+    assert Project.load(tmp_path).preprocessing[key] == receipts
+    assert save_kurtosis_review(project, receipts) == (settings, False)
+
+
 def test_persisted_receipts_normalize_by_recording_and_channel(tmp_path) -> None:
     evidence = _evidence()
     candidate = evidence.candidate_channels[0]

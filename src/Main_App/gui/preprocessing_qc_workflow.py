@@ -86,6 +86,11 @@ from Main_App.processing.removed_electrode_detection import (
     normalize_manual_removed_electrodes_map,
     parse_electrode_list,
 )
+from Main_App.projects.preprocessing_review import (
+    merge_kurtosis_review_receipts as _merge_kurtosis_review_receipts,
+    save_kurtosis_review,
+    save_reviewed_preprocessing,
+)
 from Main_App.projects.grouping import project_group_context
 from Main_App.workers.qc_source_prefetch_worker import QcSourcePrefetchWorker
 from Main_App.workers.mp_env import compute_dynamic_worker_ceiling, project_worker_override
@@ -1387,6 +1392,8 @@ def _run_scan_embedded(
     host._preflight_qc_worker = None
     host._preflight_qc_bridge = None
     host._preflight_qc_group_by_file = {}
+    if not _review_project_is_current(host, project):
+        return None
 
     error = result_holder.get("error")
     if error:
@@ -1573,11 +1580,12 @@ def _run_kurtosis_review_scan_embedded(
     )
     _set_progress(host, 0, len(raw_file_infos))
 
+    project = host.currentProject
     thread = QThread(host)
     worker = _KurtosisReviewWorker(
         raw_file_infos,
         # Keep runtime cache location out of scientific/ledger settings.
-        settings={**params, "project_root": str(host.currentProject.project_root)},
+        settings={**params, "project_root": str(project.project_root)},
         event_map=event_map,
         reviewed_event_plans_by_file=reviewed_event_plans_by_file,
         raw_channel_qc_by_recording=raw_channel_qc_by_recording,
@@ -1623,6 +1631,8 @@ def _run_kurtosis_review_scan_embedded(
     host._kurtosis_review_thread = None
     host._kurtosis_review_worker = None
     host._kurtosis_review_bridge = None
+    if not _review_project_is_current(host, project):
+        return None
     error = result_holder.get("error")
     if error:
         _set_label(
@@ -1642,47 +1652,6 @@ def _run_kurtosis_review_scan_embedded(
     return scan if isinstance(scan, KurtosisReviewScan) else None
 
 
-def _merge_kurtosis_review_receipts(
-    existing: object,
-    *,
-    scanned_recording_ids: Sequence[str],
-    current_scanned_receipts: Mapping[str, Mapping[str, Mapping[str, object]]],
-) -> dict[str, dict[str, dict[str, object]]]:
-    """Replace active receipts only for the recordings rescored in this run."""
-
-    scanned_keys = {
-        str(recording_id).strip().casefold()
-        for recording_id in scanned_recording_ids
-        if str(recording_id).strip()
-    }
-    merged: dict[str, dict[str, dict[str, object]]] = {}
-    if isinstance(existing, Mapping):
-        for raw_recording, raw_channels in existing.items():
-            recording_id = str(raw_recording).strip()
-            if not recording_id or recording_id.casefold() in scanned_keys:
-                continue
-            if not isinstance(raw_channels, Mapping):
-                continue
-            merged[recording_id] = {
-                str(channel): dict(receipt)
-                for channel, receipt in raw_channels.items()
-                if str(channel).strip() and isinstance(receipt, Mapping)
-            }
-    for recording_id, channels in current_scanned_receipts.items():
-        normalized_recording = str(recording_id).strip()
-        if normalized_recording.casefold() not in scanned_keys:
-            raise ValueError(
-                "QC-16 produced a decision for an unscanned recording: "
-                f"{normalized_recording!r}."
-            )
-        merged[normalized_recording] = {
-            str(channel): dict(receipt)
-            for channel, receipt in channels.items()
-            if str(channel).strip() and isinstance(receipt, Mapping)
-        }
-    return merged
-
-
 def _save_kurtosis_review_receipts(
     host: Any,
     params: dict[str, Any],
@@ -1698,27 +1667,10 @@ def _save_kurtosis_review_receipts(
             "Kurtosis review decisions require an active project.",
         )
         return False
-    previous = dict(
-        (getattr(project, "preprocessing", {}) or {}).get(
-            KURTOSIS_REVIEW_DECISIONS_BY_RECORDING_KEY,
-            {},
-        )
-        or {}
-    )
-    updated_preprocessing = dict(getattr(project, "preprocessing", {}) or {})
-    previous_auto_all = bool(updated_preprocessing.get("kurtosis_auto_interpolate_all", False))
-    if auto_interpolate_all is not None:
-        updated_preprocessing["kurtosis_auto_interpolate_all"] = bool(auto_interpolate_all)
-    updated_preprocessing[KURTOSIS_REVIEW_DECISIONS_BY_RECORDING_KEY] = {
-        str(recording_id): {
-            str(channel): dict(receipt)
-            for channel, receipt in channels.items()
-        }
-        for recording_id, channels in receipts.items()
-    }
     try:
-        normalized = project.update_preprocessing(updated_preprocessing)
-        project.save()
+        saved, changed = save_kurtosis_review(
+            project, receipts, auto_interpolate_all=auto_interpolate_all,
+        )
     except (OSError, TypeError, ValueError, RuntimeError) as exc:
         logger.exception("Failed to save kurtosis review decisions.")
         QMessageBox.critical(
@@ -1727,15 +1679,9 @@ def _save_kurtosis_review_receipts(
             f"Could not save kurtosis review decisions: {exc}",
         )
         return False
-    saved = dict(
-        normalized.get(KURTOSIS_REVIEW_DECISIONS_BY_RECORDING_KEY) or {}
-    )
-    params[KURTOSIS_REVIEW_DECISIONS_BY_RECORDING_KEY] = saved
-    params["kurtosis_auto_interpolate_all"] = bool(
-        normalized.get("kurtosis_auto_interpolate_all", False)
-    )
+    params.update(saved)
     host.validated_params = params
-    if saved != previous or params["kurtosis_auto_interpolate_all"] != previous_auto_all:
+    if changed:
         try:
             mark_frequency_domain_outputs_stale(
                 project.project_root,
@@ -1753,6 +1699,13 @@ def _save_kurtosis_review_receipts(
                 f"mark downstream frequency outputs stale: {exc}",
             )
     return True
+
+
+def _review_project_is_current(host, project) -> bool:
+    if getattr(host, "currentProject", None) is project:
+        return True
+    QMessageBox.warning(host, "Project Changed", "Restart the data quality check in the active project.")
+    return False
 
 
 def _review_kurtosis_findings(
@@ -1849,6 +1802,8 @@ def _review_kurtosis_findings(
             QMessageBox.critical(host, "Kurtosis Review Error", str(exc))
             return False
 
+    if not _review_project_is_current(host, project):
+        return False
     scanned_recordings = [result.recording_id for result in scan.results]
     try:
         merged = _merge_kurtosis_review_receipts(
@@ -2294,6 +2249,7 @@ def _review_removed_electrodes(
     scan: PreflightQcScan,
     group_labels: Mapping[str, str],
 ) -> bool:
+    project = getattr(host, "currentProject", None)
     if _recording_aware(raw_file_infos):
         return _review_removed_electrodes_by_recording(
             host,
@@ -2414,8 +2370,10 @@ def _review_removed_electrodes(
         updated_review_map,
         participant_ids,
     )
+    if not _review_project_is_current(host, project):
+        return False
     updated_preproc = _settings_with_reviewed_manual_removed_electrodes(
-        getattr(host.currentProject, "preprocessing", {}),
+        getattr(project, "preprocessing", {}),
         participant_map=updated_map,
     )
     if not save_reviewed_electrodes(
@@ -2440,6 +2398,7 @@ def _review_removed_electrodes_by_recording(
 ) -> bool:
     """Review v2.2 removed-electrode decisions without merging two visits."""
 
+    project = getattr(host, "currentProject", None)
     participant_map = normalize_manual_removed_electrodes_map(
         params.get("manual_removed_electrodes")
     )
@@ -2735,8 +2694,10 @@ def _review_removed_electrodes_by_recording(
         recording_replacements,
         recording_ids,
     )
+    if not _review_project_is_current(host, project):
+        return False
     updated_preproc = _settings_with_reviewed_manual_removed_electrodes(
-        getattr(host.currentProject, "preprocessing", {}),
+        getattr(project, "preprocessing", {}),
         participant_map=updated_participants,
         recording_map=updated_recordings,
     )
@@ -3299,6 +3260,7 @@ def _confirm_condition_crop_exclusions(
     scan: PreflightQcScan,
     group_labels: Mapping[str, str],
 ) -> bool:
+    project = getattr(host, "currentProject", None)
     existing = normalize_manual_excluded_participant_conditions(
         params.get("manual_excluded_participant_conditions")
     )
@@ -3524,12 +3486,13 @@ def _confirm_condition_crop_exclusions(
             "rows for exclusion, or continue without saving this QC decision.",
         )
 
-    updated_preproc = dict(getattr(host.currentProject, "preprocessing", {}) or {})
+    if not _review_project_is_current(host, project):
+        return False
+    updated_preproc = dict(getattr(project, "preprocessing", {}) or {})
     updated_preproc["manual_excluded_participant_conditions"] = updated
     updated_preproc["manual_excluded_recording_conditions"] = updated_recordings
     try:
-        normalized = host.currentProject.update_preprocessing(updated_preproc)
-        host.currentProject.save()
+        normalized = save_reviewed_preprocessing(project, updated_preproc)
     except (OSError, ValueError, RuntimeError) as exc:
         logger.exception("Failed to save participant-condition exclusions.")
         QMessageBox.critical(
@@ -3542,7 +3505,7 @@ def _confirm_condition_crop_exclusions(
     if updated != existing or updated_recordings != existing_recordings:
         try:
             mark_frequency_domain_outputs_stale(
-                host.currentProject.project_root,
+                project.project_root,
                 reason="Participant-condition FFT crop exclusions changed.",
             )
         except (OSError, ValueError, RuntimeError) as exc:
@@ -3615,7 +3578,8 @@ def _confirm_hard_exclusions(
     params: dict[str, Any],
     scan: PreflightQcScan,
     group_labels: Mapping[str, str],
-) -> set[str]:
+) -> set[str] | None:
+    project = getattr(host, "currentProject", None)
     candidates = scan.hard_exclusion_candidates
     if not candidates:
         _show_clear_preflight_step(
@@ -3796,12 +3760,13 @@ def _confirm_hard_exclusions(
             result.participant_id.casefold()
             for result, _scope in selected_rows
         }
-    updated_preproc = dict(getattr(host.currentProject, "preprocessing", {}) or {})
+    if not _review_project_is_current(host, project):
+        return None
+    updated_preproc = dict(getattr(project, "preprocessing", {}) or {})
     updated_preproc["manual_excluded_participants"] = updated
     updated_preproc["manual_excluded_recordings"] = updated_recordings
     try:
-        normalized = host.currentProject.update_preprocessing(updated_preproc)
-        host.currentProject.save()
+        normalized = save_reviewed_preprocessing(project, updated_preproc)
     except (OSError, ValueError, RuntimeError) as exc:
         logger.exception("Failed to save participant exclusions.")
         QMessageBox.critical(
@@ -3809,7 +3774,7 @@ def _confirm_hard_exclusions(
             "Project Save Error",
             f"Could not save participant exclusions: {exc}",
         )
-        return set()
+        return None
     params["manual_excluded_participants"] = list(
         normalized.get("manual_excluded_participants") or []
     )
@@ -3849,7 +3814,7 @@ def _write_preflight_review_flags(
         write_review_sheet(target, VISIT_COLUMNS if rows and len(rows[0]) == 7 else FLAT_COLUMNS, rows)
         return target
 
-    from Main_App.processing.processing_controller import prepare_batch_file_infos
+    from Main_App.processing.recording_discovery import prepare_batch_file_infos
     from Main_App.processing.processing_ledger import raw_file_metadata
 
     project = host.currentProject
@@ -4618,6 +4583,7 @@ def run_preprocessing_qc_workflow(
     if not raw_file_infos:
         return True
 
+    project = getattr(host, "currentProject", None)
     if preserve_existing_plans:
         raw_existing_plans = params.get("_fpvs_preflight_event_plans_by_file")
         prior_paths = list(raw_existing_plans) if isinstance(raw_existing_plans, Mapping) else []
@@ -4671,6 +4637,8 @@ def run_preprocessing_qc_workflow(
         group_labels,
     ):
         return False
+    if not _review_project_is_current(host, project):
+        return False
     params["_fpvs_preflight_recording_not_started_files"] = sorted(_path_strings(header_only), key=str.casefold)
     header_only_keys = {_path_key(item.path) for item in header_only}
     header_only_paths = [item.path for item in header_only]
@@ -4700,7 +4668,7 @@ def run_preprocessing_qc_workflow(
             scan,
             group_labels,
         )
-        if scan is None or scan.cancelled:
+        if scan is None or scan.cancelled or not _review_project_is_current(host, project):
             return False
 
         _refresh_qc_source_prefetch_exclusions(prefetch, params)
@@ -4709,7 +4677,7 @@ def run_preprocessing_qc_workflow(
             params,
             scan,
             group_labels,
-        ):
+        ) or not _review_project_is_current(host, project):
             return False
 
         _refresh_qc_source_prefetch_exclusions(prefetch, params)
@@ -4742,6 +4710,8 @@ def run_preprocessing_qc_workflow(
         ):
             return False
 
+        if not _review_project_is_current(host, project):
+            return False
         _refresh_qc_source_prefetch_exclusions(prefetch, params)
         accepted_hard_exclusions = _confirm_hard_exclusions(
             host,
@@ -4749,6 +4719,8 @@ def run_preprocessing_qc_workflow(
             scan,
             group_labels,
         )
+        if accepted_hard_exclusions is None or not _review_project_is_current(host, project):
+            return False
         _refresh_qc_source_prefetch_exclusions(prefetch, params)
         try:
             current_event_plans = canonical_event_plans_by_file(scan)
@@ -4773,7 +4745,7 @@ def run_preprocessing_qc_workflow(
                 host,
                 params,
                 kurtosis_scan,
-            ):
+            ) or not _review_project_is_current(host, project):
                 return False
             # An auto-on scan omits valid automatic flags. If review disabled the
             # policy, collect those missing manual choices before processing.
@@ -4790,12 +4762,15 @@ def run_preprocessing_qc_workflow(
             reviewed_files=raw_file_infos,
         ):
             return False
-        prepared_raw_qc = kurtosis_scan.prepared_raw_qc_by_file
-        if prepared_raw_qc:
-            params[PREPARED_RAW_QC_BY_FILE] = prepared_raw_qc
-        return True
     finally:
         _finish_qc_source_prefetch(host, prefetch)
+
+    if not _review_project_is_current(host, project):
+        return False
+    prepared_raw_qc = kurtosis_scan.prepared_raw_qc_by_file
+    if prepared_raw_qc:
+        params[PREPARED_RAW_QC_BY_FILE] = prepared_raw_qc
+    return True
 
 
 __all__ = ["run_preprocessing_qc_workflow"]

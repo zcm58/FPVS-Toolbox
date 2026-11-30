@@ -7,7 +7,7 @@ import pytest
 
 from Main_App.processing.roi_coverage import RoiCoverageGateError
 from Main_App.processing.canonical_harmonics import CanonicalHarmonicSelectionError
-from Tools.Individual_Detectability import core, export_run
+from Tools.Individual_Detectability import core, export_run, participants
 from Tools.Individual_Detectability.core import ConditionInfo, DetectabilitySettings, ManagedDetectabilityInputError
 from Tools.Individual_Detectability.project_coverage import (
     load_managed_project_coverage,
@@ -236,7 +236,7 @@ def test_export_uses_filtered_sources_before_read_cache_metadata_and_render(
     cache_path.parent.mkdir()
     cache_path.write_bytes(b"old cache")
     reads = []
-    monkeypatch.setattr(core, "_require_managed_fullfft_noise_support", lambda path, *_: reads.append(path))
+    monkeypatch.setattr(participants, "require_managed_noise_support", lambda path, *_: reads.append(path))
     rendered = []
     rendered_coverage = {}
 
@@ -301,7 +301,7 @@ def test_stale_second_condition_blocks_entire_export_before_writes(tmp_path, mon
     def unexpected_render(**_kwargs):
         pytest.fail("Rendered before all conditions passed prevalidation")
 
-    monkeypatch.setattr(core, "_require_managed_fullfft_noise_support", validate)
+    monkeypatch.setattr(participants, "require_managed_noise_support", validate)
     monkeypatch.setattr(export_run, "generate_condition_figure", unexpected_render)
     events = []
     with pytest.raises(ManagedDetectabilityInputError, match="stale source"):

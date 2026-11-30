@@ -108,7 +108,7 @@ from Main_App.projects.preprocessing_settings import (
 from Main_App.processing.pipeline_plan import fingerprint_settings as pipeline_fingerprint_settings
 
 if TYPE_CHECKING:
-    from Main_App.processing.processing_controller import RawFileInfo
+    from Main_App.processing.recording_discovery import RawFileInfo
 
 logger = logging.getLogger(__name__)
 
@@ -1053,7 +1053,7 @@ def _preprocessing_qc_required_entries(
 ):
     """Limit settings checks to sources that can still contribute to release."""
     from Main_App.projects import project_recording_context_from_manifest
-    from Main_App.processing.frequency_domain_qc import frequency_domain_exclusions_from_state
+    from Main_App.processing.frequency_qc_exclusions import frequency_domain_exclusions_from_state
 
     context = project_recording_context_from_manifest(root, manifest)
     registered = (

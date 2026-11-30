@@ -21,6 +21,7 @@ from PySide6.QtWidgets import (
 )
 
 from Main_App.settings.settings_manager import SettingsManager
+from Main_App.gui.source_registration_work import run_source_registration_work as _run_source_registration_work
 from Main_App.gui.op_guard import OpGuard
 from Main_App.gui.hardware_selection import choose_new_project_hardware
 from Main_App.projects.fpvs_config_import import (
@@ -35,7 +36,7 @@ from Main_App.projects.grouping import (
     validate_group_folder_name,
 )
 from Main_App.projects.project import Project
-from Main_App.projects.manifest_store import project_manifest_transaction
+from Main_App.projects.project_publication import publish_new_project as _publish_new_project
 from Main_App.projects.recordings import ProjectRecordingContext
 from Main_App.projects.repeated_session_setup import (
     RepeatedSessionProjectSetupError,
@@ -119,66 +120,6 @@ def register_source_participants(host, *, selected_path=None, only_if_needed=Fal
         logger.exception("Source participant registration failed")
         QMessageBox.warning(host, "Source Registration", str(exc))
         return False
-
-
-class _SourceRegistrationSignals(QObject):
-    finished = Signal(object)
-
-
-class _SourceRegistrationJob(QRunnable):
-    """Run filesystem inspection/publication without accessing widgets."""
-
-    def __init__(self, operation):
-        super().__init__()
-        self.operation = operation
-        self.signals = _SourceRegistrationSignals()
-
-    def run(self):
-        try:
-            result = self.operation()
-        except Exception as exc:  # noqa: BLE001 - worker boundary must always release the progress dialog.
-            logger.exception("source_participant_registration_worker_failed")
-            self.signals.finished.emit((False, str(exc)))
-        else:
-            self.signals.finished.emit((True, result))
-
-
-class _SourceRegistrationProgress(QProgressDialog):
-    def reject(self):
-        # Publication cannot be abandoned once the atomic append has started.
-        return None
-
-    def closeEvent(self, event):  # noqa: N802 - Qt override
-        event.ignore()
-
-
-def _run_source_registration_work(host, operation, label):
-    """Keep the caller's review sequence while Qt continues handling events."""
-    progress = _SourceRegistrationProgress(label, "", 0, 0, host)
-    progress.setWindowTitle("Source participants")
-    progress.setWindowFlag(Qt.WindowCloseButtonHint, False)
-    progress.setCancelButton(None)
-    progress.setWindowModality(Qt.WindowModal)
-    progress.setMinimumDuration(0)
-    progress.setAutoClose(False)
-    progress.setAutoReset(False)
-    outcome = []
-    job = _SourceRegistrationJob(operation)
-
-    def finished(value):
-        outcome.append(value)
-        progress.accept()
-
-    job.signals.finished.connect(finished, Qt.QueuedConnection)
-    QTimer.singleShot(0, lambda: QThreadPool.globalInstance().start(job))
-    progress.exec()
-    progress.deleteLater()
-    if not outcome:
-        raise RuntimeError("Source registration did not finish. Reopen the project before trying again.")
-    success, result = outcome[0]
-    if not success:
-        raise RuntimeError(result)
-    return result
 
 
 class _ProjectScanSignals(QObject):
@@ -489,21 +430,6 @@ def _collect_repeated_session_manifest(
         return None
 
     return manifest
-
-
-def _publish_new_project(project_dir: Path, project_name: str, manifest: Mapping[str, object]) -> Project:
-    """Check the destination and publish together after setup completes."""
-    path = project_dir / "project.json"
-    with project_manifest_transaction(path):
-        if path.exists():
-            raise FileExistsError(f"A project already exists at {project_dir}. Choose a different project folder.")
-        project = Project.load(project_dir, manifest=dict(manifest))
-        project.name = project_name
-        project.options["mode"] = "batch"
-        project.groups_locked = False
-        project.groups_locked_at = None
-        project.save()
-    return project
 
 
 def _create_repeated_session_project(

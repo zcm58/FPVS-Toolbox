@@ -36,6 +36,23 @@ Settings retrying after a missing or damaged manifest is restored, preserving
 legacy trigger assignments during migration, recovering from unreadable repair
 snapshots, and MRI export and preview choosing the same automatic planes for
 the exact selected summary.
+
+The next ownership pass starts at `ffaba80f`. Exercise recording discovery
+through confirmed registration, opening the new project, saving a channel
+review and repeating it. Compare the saved assignments, receipts, run settings
+and downstream stale flag. For harmonic selection, compare the exact metadata
+and fingerprints across all four profiles and the prior saved schema. Exercise
+both reviewed and unreviewed frequency exclusions. For Individual Detectability,
+export the same two participants twice and compare PDF, PNG and cached array
+bytes, including an above-threshold and a below-threshold participant. The
+comparison fixes the PDF creation date. The FHC comparison covers single runs,
+repeated-session batches and analysis plans, including ordered file checksums.
+
+Failure-path regressions exercise manifest writes denied after review or raw
+registration, a project change during review, and a failed FHC report before
+publication. A later save must preserve only accepted decisions and membership.
+Canceled or failed exports must clean up their staging directories.
+
 The command exits with a failure if the
 outputs differ or a required stage fails. A matching result
 qualifies the exercised cases. When trimming another workflow, add an input
