@@ -9,14 +9,11 @@ from __future__ import annotations
 from collections.abc import Iterator, Mapping, Sequence
 from copy import deepcopy
 from dataclasses import dataclass
-import hashlib
 import json
 import math
-import os
 from pathlib import Path
-import tempfile
+import tempfile as tempfile  # Existing publication-failure injection point.
 from time import perf_counter
-from xml.etree.ElementTree import ParseError
 import zipfile
 
 import numpy as np
@@ -26,9 +23,10 @@ from Main_App.io import xlsx_selected_reader as _xlsx
 from Main_App.io.companion_schema import (
     SPECTRAL_COMPANION_VERSION, SPECTRAL_SHEET_NAMES, SpectralDataError, spectral_descriptor as _descriptor,
 )
+from Main_App.io.companion_store import SPECTRAL_STORE
 from Main_App.io.numpy_companion import open_verified_schema
 
-SPECTRAL_MANIFEST_SHEET = "Spectral Data"
+SPECTRAL_MANIFEST_SHEET = SPECTRAL_STORE.sheet
 _MAX_CACHED_COMPANIONS = 4
 # Keep the metadata for a full multi-condition study across ordered passes.
 _MAX_CACHED_VERIFICATIONS = 1536
@@ -137,34 +135,15 @@ def write_spectral_companion(
 
 
 def _publish_spectral_archive(workbook: Path, sheets: list[str], arrays: Iterator[tuple[str, np.ndarray]]) -> dict:
-    temporary: Path | None = None
-    try:
-        with tempfile.NamedTemporaryFile(mode="w+b", prefix=f".{workbook.stem}.spectra.", suffix=".tmp", dir=workbook.parent, delete=False) as stream:
-            temporary = Path(stream.name)
-            # Match np.savez's member order, NPY encoding and ZIP64 local headers.
-            with zipfile.ZipFile(stream, "w", compression=zipfile.ZIP_STORED) as archive:
-                for key, array in arrays:
-                    with archive.open(f"{key}.npy", "w", force_zip64=True) as member:
-                        np.lib.format.write_array(member, array, allow_pickle=False)
-                    del array
-            stream.flush()
-            os.fsync(stream.fileno())
-            stream.seek(0)
-            digest = hashlib.file_digest(stream, "sha256").hexdigest()
-        target = workbook.with_name(f"{workbook.stem}.spectra.{digest[:20]}.npz")
-        descriptor = _descriptor({"version": SPECTRAL_COMPANION_VERSION, "path": target.name,
-                                  "size_bytes": temporary.stat().st_size, "sha256": digest, "sheets": sheets})
-        if target.exists():
-            with target.open("rb") as existing:
-                if hashlib.file_digest(existing, "sha256").hexdigest() != digest:
-                    raise SpectralDataError("An existing immutable spectral companion has changed.")
-        else:
-            os.replace(temporary, target)
-            temporary = None
-        return descriptor
-    finally:
-        if temporary is not None:
-            temporary.unlink(missing_ok=True)
+    def write_arrays(stream):
+        # Match np.savez's member order, NPY encoding and ZIP64 local headers.
+        with zipfile.ZipFile(stream, "w", compression=zipfile.ZIP_STORED) as archive:
+            for key, array in arrays:
+                with archive.open(f"{key}.npy", "w", force_zip64=True) as member:
+                    np.lib.format.write_array(member, array, allow_pickle=False)
+                del array
+
+    return SPECTRAL_STORE.publish(workbook, sheets, write_arrays)
 
 
 def spectral_manifest_frame(descriptor: Mapping) -> pd.DataFrame:
@@ -174,42 +153,7 @@ def spectral_manifest_frame(descriptor: Mapping) -> pd.DataFrame:
     return pd.DataFrame({"Field": list(validated), "Value": [_json_text(value) for value in validated.values()]})
 
 
-def _read_manifest(workbook: Path) -> dict | None:
-    from Main_App.io.result_manifest import is_result_manifest, read_result_manifest
-
-    if is_result_manifest(workbook):
-        return read_result_manifest(workbook)["spectral_companion"]
-    signature = _xlsx._workbook_signature_or_none(workbook)
-    cache = _xlsx._ACTIVE_XLSX_READ_CACHE.get()
-    if cache is not None and signature is not None and signature in cache.spectral_manifests:
-        return deepcopy(cache.spectral_manifests[signature])
-    try:
-        frame = _xlsx._read_xlsx_sheet_selected_columns_raw(
-            workbook, sheet_name=SPECTRAL_MANIFEST_SHEET, required_columns=["Field", "Value"]
-        )
-    except ValueError as exc:
-        if str(exc) == f"Worksheet named '{SPECTRAL_MANIFEST_SHEET}' not found":
-            descriptor = None
-        else:
-            raise SpectralDataError(f"Invalid spectral declaration in {workbook.name}: {exc}") from exc
-    except (OSError, zipfile.BadZipFile, ParseError) as exc:
-        raise SpectralDataError(f"Cannot read spectral declaration in {workbook.name}: {exc}") from exc
-    else:
-        try:
-            if frame["Field"].duplicated().any():
-                raise ValueError("Repeated manifest fields.")
-            decoded = {str(row["Field"]): json.loads(str(row["Value"])) for _, row in frame.iterrows()}
-            # The XML reader parses numeric-looking cells as floats, even when
-            # the manifest writer supplied their JSON integer representation.
-            size = decoded.get("size_bytes")
-            if isinstance(size, float) and size.is_integer():
-                decoded["size_bytes"] = int(size)
-            descriptor = _descriptor(decoded)
-        except (TypeError, ValueError, KeyError) as exc:
-            raise SpectralDataError(f"Invalid spectral declaration in {workbook.name}: {exc}") from exc
-    if cache is not None and signature is not None and _xlsx._workbook_signature_or_none(workbook) == signature:
-        cache.spectral_manifests[signature] = deepcopy(descriptor)
-    return descriptor
+_read_manifest = SPECTRAL_STORE.read_manifest
 
 
 def _companion_location(workbook: Path, descriptor: Mapping) -> tuple:

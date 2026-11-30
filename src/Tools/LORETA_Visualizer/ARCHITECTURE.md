@@ -349,6 +349,10 @@ The GUI-neutral `project_source_psd_inputs.py` owns their shared ledger/cohort
 planning, sample-count reconciliation, saved-harmonic resolution, and cohort
 provenance. Both producers consume that owner directly; historical public
 planning imports from the L2 exporter remain compatibility reexports.
+`source_psd_summary.py` groups each producer's completed participant maps in
+ledger order and builds the input records for the validation report.
+`source_cluster_metadata.py` serializes completed mask results for both
+producers, retaining the distinct surface vertex and volume source fields.
 Main App processing publishes one signed,
 repetition-averaged EEG Raw FIF per participant/condition plus provenance and a
 participant commit manifest. Project orchestration derives one explicit

@@ -33,6 +33,8 @@ from Main_App.processing.post_processing_context import (
     validation_scope_active,
 )
 from Main_App.processing.frequency_domain_qc import (
+    _filter_subject_data,
+    _ordered_conditions,
     filter_frequency_domain_recordings,
     filter_frequency_domain_subjects,
 )
@@ -51,12 +53,10 @@ from Tools.Stats.analysis.dv_policy_fixed_predefined import (
     _prepare_fixed_predefined_bca_data,
 )
 from Main_App.processing.harmonic_settings import (
-    GROUP_SIGNIFICANT_ELECTRODE_SCOPE_ROI_UNION,
     GROUP_SIGNIFICANT_POLICY_NAME,
-    GROUP_SIGNIFICANT_SUMMATION_THROUGH_HIGHEST,
     DVPolicySettings,
     HARMONIC_PROFILE_FIXED_ID,
-    normalize_dv_policy,
+    harmonic_policy_from_preprocessing,
 )
 from Main_App.processing.canonical_harmonics import (
     compute_selection_fingerprint,
@@ -1185,69 +1185,9 @@ def _dv_policy_payload(settings: DVPolicySettings) -> dict[str, object]:
 
 
 def _harmonic_selection_settings(project: Any) -> DVPolicySettings:
-    from Main_App.projects.preprocessing_settings import (
-        normalize_preprocessing_settings,
+    return harmonic_policy_from_preprocessing(
+        _persisted_preprocessing_settings(project), use_threshold_overrides=True
     )
-
-    raw_preprocessing = _persisted_preprocessing_settings(project)
-    try:
-        preprocessing = normalize_preprocessing_settings(raw_preprocessing)
-    except ValueError:
-        preprocessing = normalize_preprocessing_settings({})
-    policy: dict[str, object] = {
-        "name": preprocessing.get(
-            "harmonic_selection_policy",
-            GROUP_SIGNIFICANT_POLICY_NAME,
-        ),
-        "harmonic_selection_profile": raw_preprocessing.get(
-            "harmonic_selection_profile"
-        ),
-        "harmonic_selection_profile_version": raw_preprocessing.get(
-            "harmonic_selection_profile_version"
-        ),
-        "fixed_harmonic_frequencies_hz": preprocessing.get(
-            "fixed_harmonic_frequencies_hz",
-            "",
-        ),
-        "fixed_harmonic_input_mode": raw_preprocessing.get(
-            "fixed_harmonic_input_mode"
-        ),
-        "fixed_harmonic_upper_harmonic_index": raw_preprocessing.get(
-            "fixed_harmonic_upper_harmonic_index"
-        ),
-        "fixed_harmonic_upper_frequency_hz": raw_preprocessing.get(
-            "fixed_harmonic_upper_frequency_hz"
-        ),
-        "fixed_harmonic_auto_exclude_base": preprocessing.get(
-            "fixed_harmonic_auto_exclude_base",
-            True,
-        ),
-        "group_significant_selection_electrodes": raw_preprocessing.get(
-            "group_significant_selection_electrodes"
-        ),
-        "group_significant_summation_method": preprocessing.get(
-            "group_significant_summation_method",
-            GROUP_SIGNIFICANT_SUMMATION_THROUGH_HIGHEST,
-        ),
-    }
-    for optional_key in (
-        "fixed_harmonic_base_tolerance_hz",
-        "fixed_harmonic_matching_tolerance_hz",
-        "group_significant_z_threshold",
-    ):
-        if raw_preprocessing.get(optional_key) not in (None, ""):
-            policy[optional_key] = raw_preprocessing[optional_key]
-    if "group_significant_electrode_scope" in raw_preprocessing:
-        policy["group_significant_electrode_scope"] = raw_preprocessing[
-            "group_significant_electrode_scope"
-        ]
-    elif raw_preprocessing.get("harmonic_selection_profile") in (None, ""):
-        # Absence means exact Legacy, including its ROI-union selection scope.
-        policy["group_significant_electrode_scope"] = preprocessing.get(
-            "group_significant_electrode_scope",
-            GROUP_SIGNIFICANT_ELECTRODE_SCOPE_ROI_UNION,
-        )
-    return normalize_dv_policy(policy)
 
 
 def _persisted_preprocessing_settings(project: Any) -> dict[str, object]:
@@ -1347,38 +1287,6 @@ def _filter_to_completed_subjects(
     filtered_subjects = [subject for subject in subjects if subject.upper() in completed]
     return filtered_subjects, {
         subject: dict(subject_data.get(subject, {})) for subject in filtered_subjects
-    }
-
-
-def _ordered_conditions(project: Any, scanned_conditions: list[str]) -> list[str]:
-    scanned = [str(condition) for condition in scanned_conditions]
-    seen: set[str] = set()
-    ordered: list[str] = []
-    from Main_App.projects.condition_trigger_maps import project_conditions
-    for condition in project_conditions(project):
-        text = condition.label
-        if text in scanned and text not in seen:
-            ordered.append(text)
-            seen.add(text)
-    for condition in scanned:
-        if condition not in seen:
-            ordered.append(condition)
-            seen.add(condition)
-    return ordered
-
-
-def _filter_subject_data(
-    subject_data: dict[str, dict[str, str]],
-    conditions: list[str],
-) -> dict[str, dict[str, str]]:
-    condition_set = set(conditions)
-    return {
-        subject: {
-            condition: path
-            for condition, path in (condition_map or {}).items()
-            if condition in condition_set and Path(path).exists()
-        }
-        for subject, condition_map in subject_data.items()
     }
 
 

@@ -3,25 +3,15 @@
 from __future__ import annotations
 
 from collections.abc import Callable
-from contextlib import nullcontext
 from dataclasses import dataclass
 import math
 from pathlib import Path
-import time
 from typing import List, Mapping, Sequence
-from xml.etree import ElementTree
 
 import numpy as np
 import pandas as pd
 
-from Main_App.io.spectral_workbook import (
-    _ROW_TAG,
-    XlsxWorkbookReadSession,
-    _add_timing_detail,
-    _read_companion_selection,
-    _row_values_by_column,
-    _selected_row_values,
-)
+from Main_App.io.spectral_workbook import XlsxWorkbookReadSession, read_spectral_window
 
 FULLFFT_SHEET_NAME = "FullFFT Amplitude (uV)"
 SPECTRAL_QC_METHOD_VERSION = "snr_unexpected_peak_qc_v1"
@@ -116,36 +106,6 @@ def summarize_spectral_qc_records(
     )
 
 
-def _frequency_columns(
-    header: Sequence[object | None],
-    *,
-    x_min: float,
-    x_max: float,
-) -> tuple[int, list[tuple[float, str, int]]]:
-    electrode_index = -1
-    freq_pairs: list[tuple[float, str, int]] = []
-    for index, column in enumerate(header):
-        if column == "Electrode":
-            electrode_index = index
-        if not isinstance(column, str) or not column.endswith("_Hz"):
-            continue
-        try:
-            freq = float(column.split("_")[0])
-        except ValueError:
-            continue
-        freq_pairs.append((freq, column, index))
-    if electrode_index < 0:
-        raise KeyError("Electrode")
-
-    tolerance = 1e-3
-    selected = [
-        item
-        for item in sorted(freq_pairs, key=lambda value: value[0])
-        if (x_min - tolerance) <= item[0] <= (x_max + tolerance)
-    ]
-    return electrode_index, selected
-
-
 def read_full_fft_sheet_read_only(
     excel_path: Path,
     *,
@@ -157,97 +117,11 @@ def read_full_fft_sheet_read_only(
 ) -> tuple[pd.DataFrame, List[float], List[str]]:
     """Read selected FullFFT columns without using Pandas' Excel engine."""
 
-    started = time.perf_counter()
-    session = workbook_session or XlsxWorkbookReadSession(excel_path)
-    context = session if workbook_session is None else nullcontext(session)
-    with context:
-        companion = _read_companion_selection(
-            session, FULLFFT_SHEET_NAME, x_min=x_min, x_max=x_max,
-            included_electrodes_upper=included_electrodes_upper,
-        )
-        if companion is not None:
-            _add_timing_detail(timing_details, "fullfft_companion_read", started)
-            return companion
-        archive = session.archive
-        sheet_member = session.worksheet_member(FULLFFT_SHEET_NAME)
-        _add_timing_detail(timing_details, "fullfft_workbook_open", started)
-
-        started = time.perf_counter()
-        shared_strings = session.shared_strings
-        _add_timing_detail(timing_details, "fullfft_shared_strings", started)
-
-        started = time.perf_counter()
-        with archive.open(sheet_member) as worksheet_stream:
-            rows: list[list[object | None]] = []
-            columns = ["Electrode"]
-            ordered_freqs: list[float] = []
-            ordered_cols: list[str] = []
-            required_positions: dict[int, int] = {}
-            electrode_index = -1
-            max_required_index = -1
-            header_seen = False
-
-            for _, row in ElementTree.iterparse(worksheet_stream, events=("end",)):
-                if row.tag != _ROW_TAG:
-                    continue
-                if not header_seen:
-                    header_seen = True
-                    header = _row_values_by_column(row, shared_strings)
-                    if not header:
-                        _add_timing_detail(timing_details, "fullfft_header_scan", started)
-                        return pd.DataFrame(), [], []
-
-                    electrode_index, selected = _frequency_columns(
-                        header,
-                        x_min=x_min,
-                        x_max=x_max,
-                    )
-                    ordered_freqs = [freq for freq, _, _ in selected]
-                    ordered_cols = [column for _, column, _ in selected]
-                    if not selected:
-                        _add_timing_detail(timing_details, "fullfft_header_scan", started)
-                        return pd.DataFrame(columns=["Electrode"]), [], []
-
-                    columns = ["Electrode"] + ordered_cols
-                    required_indexes = [electrode_index] + [
-                        index for _, _, index in selected
-                    ]
-                    required_positions = {
-                        column_index: position
-                        for position, column_index in enumerate(required_indexes)
-                    }
-                    max_required_index = max(required_indexes)
-                    _add_timing_detail(timing_details, "fullfft_header_scan", started)
-                    started = time.perf_counter()
-                    row.clear()
-                    continue
-
-                values = _selected_row_values(
-                    row,
-                    shared_strings,
-                    required_positions=required_positions,
-                    electrode_index=electrode_index,
-                    max_required_index=max_required_index,
-                )
-                electrode = values[0] if values else None
-                if (
-                    included_electrodes_upper is not None
-                    and str(electrode).strip().upper() not in included_electrodes_upper
-                ):
-                    row.clear()
-                    continue
-                rows.append(values)
-                row.clear()
-
-            if not header_seen:
-                _add_timing_detail(timing_details, "fullfft_header_scan", started)
-                return pd.DataFrame(), [], []
-
-            _add_timing_detail(timing_details, "fullfft_row_stream", started)
-            started = time.perf_counter()
-            df = pd.DataFrame(rows, columns=columns)
-            _add_timing_detail(timing_details, "fullfft_dataframe_build", started)
-            return df, ordered_freqs, ordered_cols
+    return read_spectral_window(
+        excel_path, sheet_name=FULLFFT_SHEET_NAME, x_min=x_min, x_max=x_max,
+        timing_details=timing_details, included_electrodes_upper=included_electrodes_upper,
+        workbook_session=workbook_session,
+    )
 
 
 def electrode_snr_data(

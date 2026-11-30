@@ -10,8 +10,7 @@ independent fsaverage volume eLORETA inverse and publishes prepared
 
 from __future__ import annotations
 
-import hashlib
-import json
+from functools import partial
 import logging
 import math
 from collections.abc import Callable, Mapping, Sequence
@@ -48,8 +47,8 @@ from Tools.LORETA_Visualizer.source_producers.hauk_source_psd import (
     ApplyInverseCallable,
     DEFAULT_HAUK_SOURCE_PSD_LAMBDA2,
     DEFAULT_HAUK_SOURCE_PSD_NOISE_OFFSETS,
-    DEFAULT_HAUK_SOURCE_PSD_REQUIRED_NOISE_BIN_COUNT,
-    DEFAULT_HAUK_SOURCE_PSD_RETAINED_NOISE_BIN_COUNT,
+    DEFAULT_HAUK_SOURCE_PSD_REQUIRED_NOISE_BIN_COUNT as DEFAULT_HAUK_SOURCE_PSD_REQUIRED_NOISE_BIN_COUNT,
+    DEFAULT_HAUK_SOURCE_PSD_RETAINED_NOISE_BIN_COUNT as DEFAULT_HAUK_SOURCE_PSD_RETAINED_NOISE_BIN_COUNT,
     HAUK_SOURCE_PSD_METHOD_VERSION,
     HaukSourcePsdConfig,
     HaukSourcePsdResult,
@@ -67,8 +66,8 @@ from Tools.LORETA_Visualizer.source_producers.project_l2_mne_export import (
 from Tools.LORETA_Visualizer.source_producers.project_source_psd_inputs import (
     SOURCE_PARTICIPANT_ELIGIBILITY_POLICY,
     SOURCE_SAMPLE_COUNT_SELECTION_POLICY,
-    ProjectHaukSourcePsdConditionSpec,
-    ProjectHaukSourcePsdGroupSpec,
+    ProjectHaukSourcePsdConditionSpec as ProjectHaukSourcePsdConditionSpec,
+    ProjectHaukSourcePsdGroupSpec as ProjectHaukSourcePsdGroupSpec,
     ProjectHaukSourcePsdInputPlan,
     ProjectSourceConditionOmission,
     ProjectSourceIneligibleParticipant,
@@ -90,6 +89,14 @@ from Tools.LORETA_Visualizer.source_producers.source_psd_cache import (
     SourcePsdParticipantResult,
     source_psd_cache_scope,
     store_source_psd_cache_entry,
+)
+from Tools.LORETA_Visualizer.source_producers.source_psd_summary import (
+    _ValidationBinPlan as _ValidationBinPlan,
+    _ValidationConditionSummary as _ValidationConditionSummary,
+    _ValidationReportInputs as _ValidationReportInputs,
+    array_sha256 as _array_sha256,
+    precomputed_conditions,
+    validation_report_inputs,
 )
 from Tools.LORETA_Visualizer.source_producers.source_validation_report import (
     write_project_source_validation_report,
@@ -142,43 +149,6 @@ class ProjectELORETAVolumeHaukSourcePsdExportResult:
     @property
     def manifest_path(self) -> Path:
         return self.producer_result.manifest_path
-
-
-@dataclass(frozen=True)
-class _ValidationBinPlan:
-    frequency_resolution_hz: float
-    noise_window_bins: int = 10
-    excluded_offsets: tuple[int, ...] = (-1, 0, 1)
-    candidate_noise_offsets: tuple[int, ...] = DEFAULT_HAUK_SOURCE_PSD_NOISE_OFFSETS
-    min_noise_bins: int = DEFAULT_HAUK_SOURCE_PSD_REQUIRED_NOISE_BIN_COUNT
-    required_candidate_noise_bin_count: int = DEFAULT_HAUK_SOURCE_PSD_REQUIRED_NOISE_BIN_COUNT
-    retained_noise_bin_count_after_extreme_drop: int = DEFAULT_HAUK_SOURCE_PSD_RETAINED_NOISE_BIN_COUNT
-
-
-@dataclass(frozen=True)
-class _ValidationConditionSummary:
-    condition: str
-    input_file_count: int
-    workbook_count: int
-    included_subject_count: int
-    included_subjects: tuple[str, ...]
-    flagged_subjects: tuple[str, ...]
-
-
-@dataclass(frozen=True)
-class _ValidationReportInputs:
-    project_root: Path
-    selected_harmonics_hz: tuple[float, ...]
-    conditions: tuple[ELORETAVolumePrecomputedParticipantGroupCondition, ...]
-    excluded_subjects: tuple[str, ...]
-    flagged_subjects: tuple[str, ...]
-    source_ineligible_participants: tuple[Mapping[str, Any], ...]
-    source_condition_omissions: tuple[Mapping[str, Any], ...]
-    diagnostics: tuple[str, ...]
-    bin_plan: _ValidationBinPlan
-    participant_eligibility_policy: str = SOURCE_PARTICIPANT_ELIGIBILITY_POLICY
-    sheet_name: str = "source-ready signed time-domain FIF"
-    summaries: tuple[_ValidationConditionSummary, ...] = ()
 
 
 def default_project_eloreta_volume_hauk_source_psd_output_dir(
@@ -503,46 +473,13 @@ def write_project_eloreta_volume_hauk_source_psd_payloads(
             frequency_metadata=frequency_metadata,
         )
         _emit_progress(progress_callback, "Writing eLORETA source-validation report...")
-        validation_inputs = _ValidationReportInputs(
-            project_root=root,
-            selected_harmonics_hz=source_psd_config.selected_harmonics_hz,
-            conditions=prepared_conditions,
-            excluded_subjects=input_plan.participant_selection.excluded_subjects,
-            flagged_subjects=input_plan.participant_selection.flagged_subjects,
-            source_ineligible_participants=tuple(item.to_metadata() for item in input_plan.source_ineligible_participants),
-            source_condition_omissions=tuple(item.to_metadata() for item in input_plan.source_condition_omissions),
-            diagnostics=(
-                f"validated_time_domain_derivatives={len(project_inputs.records)}",
-                f"included_participants={len(input_plan.participants)}",
-                f"source_ineligible_participants={len(input_plan.source_ineligible_participants)}",
-                f"source_condition_omissions={len(input_plan.source_condition_omissions)}",
-                "source_sample_count_selection_policy="
-                + SOURCE_SAMPLE_COUNT_SELECTION_POLICY,
-                f"source_sample_count_n_times={project_inputs.n_times}",
-                f"source_sample_count_omissions={sampling_omission_count}",
-                f"prepared_group_conditions={len(prepared_conditions)}",
+        validation_inputs = validation_report_inputs(
+            root, source_psd_config.selected_harmonics_hz, prepared_conditions, input_plan,
+            project_inputs, sampling_omission_count, extra_diagnostics=(
                 f"cache_hits={cache_hit_count}",
                 f"cache_misses={cache_miss_count}",
                 "inverse_method=eLORETA",
                 "legacy_fullfft_fallback=forbidden",
-            ),
-            bin_plan=_ValidationBinPlan(
-                frequency_resolution_hz=project_inputs.frequency_resolution_hz,
-            ),
-            summaries=tuple(
-                _ValidationConditionSummary(
-                    condition=condition.label,
-                    input_file_count=len(condition.participant_values),
-                    workbook_count=0,
-                    included_subject_count=len(condition.participant_values),
-                    included_subjects=tuple(row.participant_id for row in condition.participant_values),
-                    flagged_subjects=tuple(
-                        row.participant_id
-                        for row in condition.participant_values
-                        if row.participant_id in input_plan.participant_selection.flagged_subjects
-                    ),
-                )
-                for condition in prepared_conditions
             ),
         )
         validation_report = write_project_source_validation_report(
@@ -744,18 +681,6 @@ def _numerical_model_cache_metadata(
     }
 
 
-def _array_sha256(values: Any) -> str:
-    array = np.ascontiguousarray(np.asarray(values))
-    descriptor = json.dumps(
-        {"dtype": array.dtype.str, "shape": list(array.shape)},
-        sort_keys=True,
-        separators=(",", ":"),
-    ).encode("utf-8")
-    digest = hashlib.sha256(descriptor)
-    digest.update(array.tobytes(order="C"))
-    return digest.hexdigest()
-
-
 def _participant_values_from_source_psd(
     result: HaukSourcePsdResult,
     *,
@@ -842,104 +767,16 @@ def _precomputed_conditions(
         Sequence[ELORETAVolumeParticipantZScoreValues],
     ],
 ) -> tuple[ELORETAVolumePrecomputedParticipantGroupCondition, ...]:
-    conditions: list[ELORETAVolumePrecomputedParticipantGroupCondition] = []
-    for condition in plan.conditions:
-        rows = tuple(rows_by_condition.get(condition.condition_id, ()))
-        expected_participants = tuple(plan.participants_by_condition.get(condition.condition_id, ()))
-        if len(rows) != len(expected_participants):
-            raise ProjectELORETAVolumeHaukSourcePsdExportError(
-                f"eLORETA source-PSD participant set for {condition.label} is incomplete: "
-                f"{len(rows)} of {len(expected_participants)} planned maps."
-            )
-        if tuple(row.participant_id for row in rows) != expected_participants:
-            raise ProjectELORETAVolumeHaukSourcePsdExportError(
-                f"eLORETA source-PSD participant order for {condition.label} "
-                "does not match the condition-specific ledger plan."
-            )
-        if not rows:
-            continue
-        if plan.split_group_summaries:
-            rows_by_participant = {row.participant_id: row for row in rows}
-            for group in plan.groups:
-                group_rows = tuple(
-                    rows_by_participant[participant]
-                    for participant in group.participants
-                    if participant in rows_by_participant
-                )
-                if not group_rows:
-                    continue
-                conditions.append(
-                    _precomputed_group_condition(
-                        plan,
-                        condition=condition,
-                        participant_values=group_rows,
-                        group=group,
-                        split_group_summaries=True,
-                    )
-                )
-        else:
-            group = plan.groups[0] if len(plan.groups) == 1 else None
-            conditions.append(
-                _precomputed_group_condition(
-                    plan,
-                    condition=condition,
-                    participant_values=rows,
-                    group=group,
-                    split_group_summaries=False,
-                )
-            )
+    conditions = precomputed_conditions(
+        plan, rows_by_condition, make_condition=partial(ELORETAVolumePrecomputedParticipantGroupCondition, sensor_value_unit="eLORETA source-PSD amplitude"),
+        source_name="eLORETA source-PSD", error=ProjectELORETAVolumeHaukSourcePsdExportError,
+    )
     if not conditions:
         raise ProjectELORETAVolumeHaukSourcePsdExportError(
             "No eLORETA source-PSD group-condition maps remain after applying "
             "condition-specific participant availability."
         )
-    return tuple(conditions)
-
-
-def _precomputed_group_condition(
-    plan: ProjectHaukSourcePsdInputPlan,
-    *,
-    condition: ProjectHaukSourcePsdConditionSpec,
-    participant_values: tuple[ELORETAVolumeParticipantZScoreValues, ...],
-    group: ProjectHaukSourcePsdGroupSpec | None,
-    split_group_summaries: bool,
-) -> ELORETAVolumePrecomputedParticipantGroupCondition:
-    participant_ids = tuple(row.participant_id for row in participant_values)
-    if not participant_ids:
-        raise ProjectELORETAVolumeHaukSourcePsdExportError(
-            f"eLORETA source-PSD group summary for {condition.label} has no participants."
-        )
-    prepared_condition_id = (
-        f"{group.group_id}_{condition.condition_id}"
-        if split_group_summaries and group is not None
-        else condition.condition_id
-    )
-    prepared_label = (
-        f"{group.label} - {condition.label}" if split_group_summaries and group is not None else condition.label
-    )
-    return ELORETAVolumePrecomputedParticipantGroupCondition(
-        condition_id=prepared_condition_id,
-        label=prepared_label,
-        participant_values=participant_values,
-        sensor_value_unit="eLORETA source-PSD amplitude",
-        metadata={
-            "source_input": "signed_time_domain_derivative",
-            "processing_fingerprint": plan.processing_fingerprint,
-            "canonical_condition_id": condition.condition_id,
-            "canonical_condition_label": condition.label,
-            "group_split_applied": split_group_summaries,
-            "group_id": None if group is None else group.group_id,
-            "group_label": None if group is None else group.label,
-            "group_folder": None if group is None else group.folder,
-            "participant_ids": list(participant_ids),
-            "participant_group_ids": {
-                participant: plan.group_id_by_participant.get(participant) for participant in participant_ids
-            },
-            "participant_group_folders": {
-                participant: plan.group_folder_by_participant.get(participant) for participant in participant_ids
-            },
-        },
-    )
+    return conditions
 
 
 def _emit_progress(

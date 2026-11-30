@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 from io import BytesIO, TextIOWrapper
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -28,6 +29,23 @@ def is_result_manifest(path: str | Path) -> bool:
 
 def result_manifest_path(path: str | Path) -> Path:
     return Path(path).with_suffix(RESULT_MANIFEST_SUFFIX)
+
+
+def result_artifact_identity(path: Path) -> dict[str, object] | None:
+    """Capture the content and filesystem identity used by released workbook receipts."""
+    if not path.is_file():
+        return None
+    digest = hashlib.sha256()
+    with path.open("rb") as stream:
+        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+            digest.update(chunk)
+    stat = path.stat()
+    return {
+        "path": str(path.resolve()),
+        "size": int(stat.st_size),
+        "mtime_ns": int(stat.st_mtime_ns),
+        "sha256": digest.hexdigest(),
+    }
 
 
 def resolve_result_path(path: str | Path) -> Path:

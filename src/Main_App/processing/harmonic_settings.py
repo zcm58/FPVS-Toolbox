@@ -152,6 +152,49 @@ class DVPolicySettings:
         }
 
 
+def harmonic_policy_from_preprocessing(
+    raw: Mapping[str, object], *, use_threshold_overrides: bool
+) -> DVPolicySettings:
+    """Build the processing QC policy while preserving absent legacy profile fields."""
+    from Main_App.projects.preprocessing_settings import normalize_preprocessing_settings
+
+    try:
+        preprocessing = normalize_preprocessing_settings(raw)
+    except ValueError:
+        preprocessing = normalize_preprocessing_settings({})
+    policy = {
+        "name": preprocessing.get("harmonic_selection_policy", GROUP_SIGNIFICANT_POLICY_NAME),
+        "harmonic_selection_profile": raw.get("harmonic_selection_profile"),
+        "harmonic_selection_profile_version": raw.get("harmonic_selection_profile_version"),
+        "fixed_harmonic_frequencies_hz": preprocessing.get("fixed_harmonic_frequencies_hz", ""),
+        "fixed_harmonic_input_mode": raw.get("fixed_harmonic_input_mode"),
+        "fixed_harmonic_upper_harmonic_index": raw.get("fixed_harmonic_upper_harmonic_index"),
+        "fixed_harmonic_upper_frequency_hz": raw.get("fixed_harmonic_upper_frequency_hz"),
+        "fixed_harmonic_auto_exclude_base": preprocessing.get("fixed_harmonic_auto_exclude_base", True),
+        "group_significant_selection_electrodes": raw.get("group_significant_selection_electrodes"),
+        "group_significant_summation_method": preprocessing.get(
+            "group_significant_summation_method", GROUP_SIGNIFICANT_SUMMATION_THROUGH_HIGHEST
+        ),
+    }
+    if use_threshold_overrides:
+        # The selection calculation reads these optional thresholds. The
+        # frequency-domain QC screen historically uses the profile defaults.
+        for key in (
+            "fixed_harmonic_base_tolerance_hz",
+            "fixed_harmonic_matching_tolerance_hz",
+            "group_significant_z_threshold",
+        ):
+            if raw.get(key) not in (None, ""):
+                policy[key] = raw[key]
+    if "group_significant_electrode_scope" in raw:
+        policy["group_significant_electrode_scope"] = raw["group_significant_electrode_scope"]
+    elif raw.get("harmonic_selection_profile") in (None, ""):
+        policy["group_significant_electrode_scope"] = preprocessing.get(
+            "group_significant_electrode_scope", GROUP_SIGNIFICANT_ELECTRODE_SCOPE_ROI_UNION
+        )
+    return normalize_dv_policy(policy)
+
+
 def normalize_dv_policy(settings: dict[str, object] | None) -> DVPolicySettings:
     """Handle the normalize dv policy step for the Stats workflow."""
     if not settings:

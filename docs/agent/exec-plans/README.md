@@ -23,6 +23,7 @@ Do not switch or merge branches because a dated plan names an old checkout.
 
 | Area | Current status / plan |
 | --- | --- |
+| Experimental code reduction | [Compare the experimental checkout with main](active/experimental-code-reduction.md) for repeatable parity checks and isolated Windows builds. |
 | LORETA amplitude/comparisons | [Amplitude and descriptive A−B](active/loreta-amplitude-comparison.md): implemented; source/docs gates and Windows synthetic/figure review passed. Qt CI/cross-platform acceptance retained; no new inferential test. |
 | Home processing history | [Persistent summary](active/home-processing-history.md): implemented; source/docs gates and Windows synthetic review passed; Qt CI and real-project acceptance retained. |
 | Shell action sharing | [Shared shell actions](active/shared-shell-actions.md) covers menu and sidebar wiring and visible acceptance. |

@@ -496,95 +496,23 @@ class SettingsDialog(QDialog):
         preprocessing: Dict[str, Any] | None,
     ) -> dict[str, object]:
         preprocessing = preprocessing or {}
+        defaults = {
+            "harmonic_selection_policy": GROUP_SIGNIFICANT_POLICY_NAME,
+            "harmonic_selection_profile": HARMONIC_PROFILE_LEGACY_ID,
+            "harmonic_selection_profile_version": HARMONIC_PROFILE_VERSION_1,
+            "group_significant_electrode_scope": GROUP_SIGNIFICANT_ELECTRODE_SCOPE_ROI_UNION,
+            "group_significant_summation_method": "through_highest_significant",
+            "group_significant_selection_electrodes": "",
+            "fixed_harmonic_frequencies_hz": FIXED_PREDEFINED_DEFAULT_FREQUENCIES,
+            "fixed_harmonic_input_mode": FIXED_HARMONIC_INPUT_FREQUENCY_LIST,
+            "fixed_harmonic_upper_harmonic_index": "0",
+            "fixed_harmonic_upper_frequency_hz": "0.0",
+            "fixed_harmonic_auto_exclude_base": "True",
+        }
         return {
-            "name": preprocessing.get(
-                "harmonic_selection_policy",
-                self.manager.get(
-                    "preprocessing",
-                    "harmonic_selection_policy",
-                    GROUP_SIGNIFICANT_POLICY_NAME,
-                ),
-            ),
-            "harmonic_selection_profile": preprocessing.get(
-                "harmonic_selection_profile",
-                self.manager.get(
-                    "preprocessing",
-                    "harmonic_selection_profile",
-                    HARMONIC_PROFILE_LEGACY_ID,
-                ),
-            ),
-            "harmonic_selection_profile_version": preprocessing.get(
-                "harmonic_selection_profile_version",
-                self.manager.get(
-                    "preprocessing",
-                    "harmonic_selection_profile_version",
-                    HARMONIC_PROFILE_VERSION_1,
-                ),
-            ),
-            "group_significant_electrode_scope": preprocessing.get(
-                "group_significant_electrode_scope",
-                self.manager.get(
-                    "preprocessing",
-                    "group_significant_electrode_scope",
-                    GROUP_SIGNIFICANT_ELECTRODE_SCOPE_ROI_UNION,
-                ),
-            ),
-            "group_significant_summation_method": preprocessing.get(
-                "group_significant_summation_method",
-                self.manager.get(
-                    "preprocessing",
-                    "group_significant_summation_method",
-                    "through_highest_significant",
-                ),
-            ),
-            "group_significant_selection_electrodes": preprocessing.get(
-                "group_significant_selection_electrodes",
-                self.manager.get(
-                    "preprocessing",
-                    "group_significant_selection_electrodes",
-                    "",
-                ),
-            ),
-            "fixed_harmonic_frequencies_hz": preprocessing.get(
-                "fixed_harmonic_frequencies_hz",
-                self.manager.get(
-                    "preprocessing",
-                    "fixed_harmonic_frequencies_hz",
-                    FIXED_PREDEFINED_DEFAULT_FREQUENCIES,
-                ),
-            ),
-            "fixed_harmonic_input_mode": preprocessing.get(
-                "fixed_harmonic_input_mode",
-                self.manager.get(
-                    "preprocessing",
-                    "fixed_harmonic_input_mode",
-                    FIXED_HARMONIC_INPUT_FREQUENCY_LIST,
-                ),
-            ),
-            "fixed_harmonic_upper_harmonic_index": preprocessing.get(
-                "fixed_harmonic_upper_harmonic_index",
-                self.manager.get(
-                    "preprocessing",
-                    "fixed_harmonic_upper_harmonic_index",
-                    "0",
-                ),
-            ),
-            "fixed_harmonic_upper_frequency_hz": preprocessing.get(
-                "fixed_harmonic_upper_frequency_hz",
-                self.manager.get(
-                    "preprocessing",
-                    "fixed_harmonic_upper_frequency_hz",
-                    "0.0",
-                ),
-            ),
-            "fixed_harmonic_auto_exclude_base": preprocessing.get(
-                "fixed_harmonic_auto_exclude_base",
-                self.manager.get(
-                    "preprocessing",
-                    "fixed_harmonic_auto_exclude_base",
-                    "True",
-                ),
-            ),
+            ("name" if key == "harmonic_selection_policy" else key):
+            preprocessing.get(key, self.manager.get("preprocessing", key, default))
+            for key, default in defaults.items()
         }
 
     def _add_harmonic_selection_section(
@@ -2699,9 +2627,9 @@ class SettingsDialog(QDialog):
         """Retain the save hook; validated ceilings need no RAM-tier override."""
         return True
 
-    def _full_fft_grid_review_is_running(self) -> bool:
+    def _settings_job_is_running(self, thread_attribute: str) -> bool:
         owner = getattr(self, "host", None) or self
-        thread = getattr(owner, "_settings_full_fft_grid_qc_thread", None)
+        thread = getattr(owner, thread_attribute, None)
         if thread is None:
             return False
         is_running = getattr(thread, "isRunning", None)
@@ -2712,18 +2640,11 @@ class SettingsDialog(QDialog):
         except RuntimeError:
             return False
 
+    def _full_fft_grid_review_is_running(self) -> bool:
+        return self._settings_job_is_running("_settings_full_fft_grid_qc_thread")
+
     def _harmonic_recalculation_is_running(self) -> bool:
-        owner = getattr(self, "host", None) or self
-        thread = getattr(owner, "_settings_harmonic_recalc_thread", None)
-        if thread is None:
-            return False
-        is_running = getattr(thread, "isRunning", None)
-        if not callable(is_running):
-            return True
-        try:
-            return bool(is_running())
-        except RuntimeError:
-            return False
+        return self._settings_job_is_running("_settings_harmonic_recalc_thread")
 
     def _can_leave_settings(self) -> bool:
         if self._full_fft_grid_review_is_running():

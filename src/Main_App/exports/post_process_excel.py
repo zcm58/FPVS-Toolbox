@@ -1,5 +1,4 @@
 from contextlib import contextmanager
-import hashlib
 import os
 from pathlib import Path
 import shutil
@@ -11,6 +10,7 @@ import numpy as np
 from openpyxl import load_workbook
 import pandas as pd
 
+from Main_App.io.result_manifest import result_artifact_identity as _artifact_identity
 from Main_App.io.result_manifest import is_result_manifest, write_result_manifest
 
 from Main_App.io.spectral_data import (
@@ -160,22 +160,6 @@ def _should_stage_workbook_locally(destination: Path) -> bool:
         and temporary_volume
         and destination_volume != temporary_volume
     )
-
-
-def _artifact_identity(path: Path) -> dict[str, object] | None:
-    if not path.is_file():
-        return None
-    digest = hashlib.sha256()
-    with path.open("rb") as stream:
-        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
-            digest.update(chunk)
-    stat = path.stat()
-    return {
-        "path": str(path.resolve()),
-        "size": int(stat.st_size),
-        "mtime_ns": int(stat.st_mtime_ns),
-        "sha256": digest.hexdigest(),
-    }
 
 
 def workbook_artifact_identity(

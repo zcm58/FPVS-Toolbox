@@ -138,136 +138,53 @@ def _result_by_path(results: Sequence[Mapping[str, Any]]) -> dict[Path, Mapping[
     return by_path
 
 
-def _raw_qc_channels_from_result(result: Mapping[str, Any] | None) -> list[str]:
-    if not result:
-        return []
-    audit = result.get("audit") if isinstance(result.get("audit"), Mapping) else {}
-    raw_qc = result.get("raw_channel_qc") if isinstance(result.get("raw_channel_qc"), Mapping) else {}
-    return (
-        _string_list(audit.get("raw_qc_bad_channels"))
-        or _string_list(raw_qc.get("bad_channels"))
-    )
+class _RecordingQcEvidence:
+    """Read one recording's QC fields in current-run, ledger, then cache order."""
 
+    def __init__(self, result: Mapping[str, Any] | None, entry: Mapping, cache: Mapping):
+        result = result or {}
+        audit = result.get("audit")
+        raw = result.get("raw_channel_qc")
+        self.audit = audit if isinstance(audit, Mapping) else {}
+        self.raw = raw if isinstance(raw, Mapping) else {}
+        self.entry = entry
+        self.cache = cache
 
-def _raw_qc_low_variance_channels_from_result(
-    result: Mapping[str, Any] | None,
-) -> list[str]:
-    if not result:
-        return []
-    audit = result.get("audit") if isinstance(result.get("audit"), Mapping) else {}
-    raw_qc = result.get("raw_channel_qc") if isinstance(result.get("raw_channel_qc"), Mapping) else {}
-    return (
-        _string_list(audit.get("raw_qc_low_variance_channels"))
-        or _string_list(raw_qc.get("low_variance_channels"))
-    )
+    def channels(self, key: str) -> list[str]:
+        return (
+            _string_list(self.audit.get(key))
+            or _string_list(self.raw.get(key.removeprefix("raw_qc_")))
+            or _string_list(self.entry.get(key))
+            or _string_list(self.cache.get(key))
+        )
 
+    def current_value(self, key: str, raw_key: str) -> Any:
+        value = self.audit.get(key)
+        return self.raw.get(raw_key) if value in (None, "") else value
 
-def _raw_qc_manual_removed_channels_from_result(
-    result: Mapping[str, Any] | None,
-) -> list[str]:
-    if not result:
-        return []
-    audit = result.get("audit") if isinstance(result.get("audit"), Mapping) else {}
-    raw_qc = result.get("raw_channel_qc") if isinstance(result.get("raw_channel_qc"), Mapping) else {}
-    return (
-        _string_list(audit.get("raw_qc_manual_removed_channels"))
-        or _string_list(raw_qc.get("manual_removed_channels"))
-    )
+    def baseline_number(self, metric: str) -> float | None:
+        key = f"raw_qc_baseline_{metric}"
+        value = _float_or_none(self.current_value(key, f"raw_baseline_{metric}"))
+        if value is None:
+            value = _float_or_none(self.entry.get(key))
+        return _float_or_none(self.cache.get(key)) if value is None else value
 
+    def baseline_flag(self, flag: str) -> bool:
+        key = f"raw_qc_baseline_{flag}"
+        return bool(
+            self.current_value(key, f"raw_baseline_{flag}")
+            or self.entry.get(key)
+            or self.cache.get(key)
+        )
 
-def _raw_qc_spatial_outlier_channels_from_result(
-    result: Mapping[str, Any] | None,
-) -> list[str]:
-    if not result:
-        return []
-    audit = result.get("audit") if isinstance(result.get("audit"), Mapping) else {}
-    raw_qc = result.get("raw_channel_qc") if isinstance(result.get("raw_channel_qc"), Mapping) else {}
-    return (
-        _string_list(audit.get("raw_qc_spatial_outlier_channels"))
-        or _string_list(raw_qc.get("spatial_outlier_channels"))
-    )
-
-
-def _raw_qc_high_amplitude_channels_from_result(
-    result: Mapping[str, Any] | None,
-) -> list[str]:
-    if not result:
-        return []
-    audit = result.get("audit") if isinstance(result.get("audit"), Mapping) else {}
-    raw_qc = result.get("raw_channel_qc") if isinstance(result.get("raw_channel_qc"), Mapping) else {}
-    return (
-        _string_list(audit.get("raw_qc_high_amplitude_channels"))
-        or _string_list(raw_qc.get("high_amplitude_channels"))
-    )
-
-
-def _raw_qc_rare_burst_channels_from_result(
-    result: Mapping[str, Any] | None,
-) -> list[str]:
-    if not result:
-        return []
-    audit = result.get("audit") if isinstance(result.get("audit"), Mapping) else {}
-    raw_qc = result.get("raw_channel_qc") if isinstance(result.get("raw_channel_qc"), Mapping) else {}
-    return (
-        _string_list(audit.get("raw_qc_rare_burst_channels"))
-        or _string_list(raw_qc.get("rare_burst_channels"))
-    )
-
-
-def _raw_qc_warning_rules_from_result(result: Mapping[str, Any] | None) -> list[str]:
-    if not result:
-        return []
-    audit = result.get("audit") if isinstance(result.get("audit"), Mapping) else {}
-    raw_qc = result.get("raw_channel_qc") if isinstance(result.get("raw_channel_qc"), Mapping) else {}
-    return (
-        _string_list(audit.get("raw_qc_warning_rules"))
-        or _string_list(raw_qc.get("warning_rules"))
-    )
-
-
-def _raw_qc_scalar_from_result(
-    result: Mapping[str, Any] | None,
-    audit_key: str,
-    raw_qc_key: str,
-) -> Any:
-    if not result:
-        return None
-    audit = result.get("audit") if isinstance(result.get("audit"), Mapping) else {}
-    raw_qc = result.get("raw_channel_qc") if isinstance(result.get("raw_channel_qc"), Mapping) else {}
-    value = audit.get(audit_key)
-    if value not in (None, ""):
-        return value
-    return raw_qc.get(raw_qc_key)
-
-
-def _review_list_from_result(
-    result: Mapping[str, Any] | None,
-    key: str,
-) -> list[str]:
-    if not result:
-        return []
-    audit = result.get("audit") if isinstance(result.get("audit"), Mapping) else {}
-    raw_qc = result.get("raw_channel_qc") if isinstance(result.get("raw_channel_qc"), Mapping) else {}
-    return _string_list(audit.get(key)) or _string_list(raw_qc.get(key))
-
-
-def _review_scalar_from_result(
-    result: Mapping[str, Any] | None,
-    key: str,
-) -> str:
-    if not result:
-        return ""
-    audit = result.get("audit") if isinstance(result.get("audit"), Mapping) else {}
-    raw_qc = result.get("raw_channel_qc") if isinstance(result.get("raw_channel_qc"), Mapping) else {}
-    value = audit.get(key) or raw_qc.get(key)
-    return str(value or "").strip()
-
-
-def _kurtosis_channels_from_result(result: Mapping[str, Any] | None) -> list[str]:
-    if not result:
-        return []
-    audit = result.get("audit") if isinstance(result.get("audit"), Mapping) else {}
-    return _string_list(audit.get("kurtosis_bad_channels"))
+    def agreement(self) -> str:
+        key = "removed_electrode_agreement_status"
+        current = self.audit.get(key) or self.raw.get(key)
+        return (
+            str(current or "").strip()
+            or str(self.entry.get(key) or "").strip()
+            or str(self.cache.get(key) or "").strip()
+        )
 
 
 def _kurtosis_report_fields(
@@ -718,169 +635,32 @@ def build_processing_qc_rows(
         else:
             cache_entry = {}
         result = results_by_path.get(state.info.path.resolve())
-        raw_qc_low_variance_channels = _raw_qc_low_variance_channels_from_result(
-            result
-        ) or _string_list(
-            entry.get("raw_qc_low_variance_channels")
-        ) or _string_list(
-            cache_entry.get("raw_qc_low_variance_channels")
-        )
-        raw_qc_manual_removed_channels = _raw_qc_manual_removed_channels_from_result(
-            result
-        ) or _string_list(
-            entry.get("raw_qc_manual_removed_channels")
-        ) or _string_list(
-            cache_entry.get("raw_qc_manual_removed_channels")
-        )
-        removed_auto_flagged = _review_list_from_result(
-            result,
-            "removed_electrode_original_auto_flagged",
-        ) or _string_list(
-            entry.get("removed_electrode_original_auto_flagged")
-        ) or _string_list(
-            cache_entry.get("removed_electrode_original_auto_flagged")
-        )
-        removed_accepted_auto = _review_list_from_result(
-            result,
-            "removed_electrode_accepted_auto_flagged",
-        ) or _string_list(
-            entry.get("removed_electrode_accepted_auto_flagged")
-        ) or _string_list(
-            cache_entry.get("removed_electrode_accepted_auto_flagged")
-        )
-        removed_rejected_auto = _review_list_from_result(
-            result,
-            "removed_electrode_rejected_auto_flagged",
-        ) or _string_list(
-            entry.get("removed_electrode_rejected_auto_flagged")
-        ) or _string_list(
-            cache_entry.get("removed_electrode_rejected_auto_flagged")
-        )
-        removed_manual_additions = _review_list_from_result(
-            result,
-            "removed_electrode_manual_additions",
-        ) or _string_list(
-            entry.get("removed_electrode_manual_additions")
-        ) or _string_list(
-            cache_entry.get("removed_electrode_manual_additions")
-        )
-        removed_final_confirmed = _review_list_from_result(
-            result,
-            "removed_electrode_final_confirmed_removed",
-        ) or _string_list(
-            entry.get("removed_electrode_final_confirmed_removed")
-        ) or _string_list(
-            cache_entry.get("removed_electrode_final_confirmed_removed")
-        )
-        removed_manual_only = _review_list_from_result(
-            result,
-            "removed_electrode_manual_only_missed_by_auto",
-        ) or _string_list(
-            entry.get("removed_electrode_manual_only_missed_by_auto")
-        ) or _string_list(
-            cache_entry.get("removed_electrode_manual_only_missed_by_auto")
-        )
-        removed_overlap = _review_list_from_result(
-            result,
-            "removed_electrode_auto_manual_overlap",
-        ) or _string_list(
-            entry.get("removed_electrode_auto_manual_overlap")
-        ) or _string_list(
-            cache_entry.get("removed_electrode_auto_manual_overlap")
-        )
-        removed_agreement = _review_scalar_from_result(
-            result,
-            "removed_electrode_agreement_status",
-        ) or str(
-            entry.get("removed_electrode_agreement_status") or ""
-        ).strip() or str(
-            cache_entry.get("removed_electrode_agreement_status") or ""
-        ).strip()
-        raw_qc_high_amplitude_channels = _raw_qc_high_amplitude_channels_from_result(
-            result
-        ) or _string_list(
-            entry.get("raw_qc_high_amplitude_channels")
-        ) or _string_list(
-            cache_entry.get("raw_qc_high_amplitude_channels")
-        ) or _string_list(
+        evidence = _RecordingQcEvidence(result, entry, cache_entry)
+        raw_qc_low_variance_channels = evidence.channels("raw_qc_low_variance_channels")
+        raw_qc_manual_removed_channels = evidence.channels("raw_qc_manual_removed_channels")
+        removed_auto_flagged = evidence.channels("removed_electrode_original_auto_flagged")
+        removed_accepted_auto = evidence.channels("removed_electrode_accepted_auto_flagged")
+        removed_rejected_auto = evidence.channels("removed_electrode_rejected_auto_flagged")
+        removed_manual_additions = evidence.channels("removed_electrode_manual_additions")
+        removed_final_confirmed = evidence.channels("removed_electrode_final_confirmed_removed")
+        removed_manual_only = evidence.channels("removed_electrode_manual_only_missed_by_auto")
+        removed_overlap = evidence.channels("removed_electrode_auto_manual_overlap")
+        removed_agreement = evidence.agreement()
+        raw_qc_high_amplitude_channels = evidence.channels("raw_qc_high_amplitude_channels") or _string_list(
             review.get("high_amplitude")
         )
-        raw_qc_rare_burst_channels = _raw_qc_rare_burst_channels_from_result(
-            result
-        ) or _string_list(
-            entry.get("raw_qc_rare_burst_channels")
-        ) or _string_list(
-            cache_entry.get("raw_qc_rare_burst_channels")
-        ) or _string_list(
+        raw_qc_rare_burst_channels = evidence.channels("raw_qc_rare_burst_channels") or _string_list(
             review.get("rare_burst")
         )
-        raw_qc_spatial_outlier_channels = _raw_qc_spatial_outlier_channels_from_result(
-            result
-        ) or _string_list(
-            entry.get("raw_qc_spatial_outlier_channels")
-        ) or _string_list(
-            cache_entry.get("raw_qc_spatial_outlier_channels")
-        ) or _string_list(
+        raw_qc_spatial_outlier_channels = evidence.channels("raw_qc_spatial_outlier_channels") or _string_list(
             review.get("spatial_outlier")
         )
-        raw_qc_warning_rules = _raw_qc_warning_rules_from_result(result) or _string_list(
-            entry.get("raw_qc_warning_rules")
-        ) or _string_list(
-            cache_entry.get("raw_qc_warning_rules")
-        ) or _string_list(
-            review.get("warning_rules")
-        )
-        baseline_median_std = _float_or_none(
-            _raw_qc_scalar_from_result(
-                result,
-                "raw_qc_baseline_median_std_uv",
-                "raw_baseline_median_std_uv",
-            )
-        )
-        if baseline_median_std is None:
-            baseline_median_std = _float_or_none(
-                entry.get("raw_qc_baseline_median_std_uv")
-            )
-        if baseline_median_std is None:
-            baseline_median_std = _float_or_none(
-                cache_entry.get("raw_qc_baseline_median_std_uv")
-            )
-        baseline_median_p2p = _float_or_none(
-            _raw_qc_scalar_from_result(
-                result,
-                "raw_qc_baseline_median_p2p_99_uv",
-                "raw_baseline_median_p2p_99_uv",
-            )
-        )
-        if baseline_median_p2p is None:
-            baseline_median_p2p = _float_or_none(
-                entry.get("raw_qc_baseline_median_p2p_99_uv")
-            )
-        if baseline_median_p2p is None:
-            baseline_median_p2p = _float_or_none(
-                cache_entry.get("raw_qc_baseline_median_p2p_99_uv")
-            )
-        baseline_excluded = bool(
-            _raw_qc_scalar_from_result(
-                result,
-                "raw_qc_baseline_excluded",
-                "raw_baseline_excluded",
-            )
-            or entry.get("raw_qc_baseline_excluded")
-            or cache_entry.get("raw_qc_baseline_excluded")
-        )
-        baseline_warning = bool(
-            _raw_qc_scalar_from_result(
-                result,
-                "raw_qc_baseline_warning",
-                "raw_baseline_warning",
-            )
-            or entry.get("raw_qc_baseline_warning")
-            or cache_entry.get("raw_qc_baseline_warning")
-        )
-        raw_signal_enabled = _raw_qc_scalar_from_result(
-            result, "raw_signal_screening_enabled", "raw_signal_screening_enabled",
-        )
+        raw_qc_warning_rules = evidence.channels("raw_qc_warning_rules") or _string_list(review.get("warning_rules"))
+        baseline_median_std = evidence.baseline_number("median_std_uv")
+        baseline_median_p2p = evidence.baseline_number("median_p2p_99_uv")
+        baseline_excluded = evidence.baseline_flag("excluded")
+        baseline_warning = evidence.baseline_flag("warning")
+        raw_signal_enabled = evidence.current_value("raw_signal_screening_enabled", "raw_signal_screening_enabled")
         if raw_signal_enabled is None:
             raw_signal_enabled = entry.get(
                 "raw_signal_screening_enabled", cache_entry.get("raw_signal_screening_enabled", True),
@@ -897,11 +677,7 @@ def build_processing_qc_rows(
             baseline_status = "OK"
         else:
             baseline_status = "None"
-        raw_qc_channels = _raw_qc_channels_from_result(result) or _string_list(
-            entry.get("raw_qc_bad_channels")
-        ) or _string_list(
-            cache_entry.get("raw_qc_bad_channels")
-        )
+        raw_qc_channels = evidence.channels("raw_qc_bad_channels")
         if not raw_qc_channels:
             raw_qc_channels = _unique_ordered(
                 raw_qc_manual_removed_channels,
@@ -925,7 +701,7 @@ def build_processing_qc_rows(
                 for channel in raw_qc_channels
                 if channel.casefold() not in manual_lookup
             ]
-        kurtosis_channels = _kurtosis_channels_from_result(result) or _string_list(
+        kurtosis_channels = _string_list(evidence.audit.get("kurtosis_bad_channels")) or _string_list(
             entry.get("kurtosis_bad_channels")
         ) or _string_list(
             cache_entry.get("kurtosis_bad_channels")

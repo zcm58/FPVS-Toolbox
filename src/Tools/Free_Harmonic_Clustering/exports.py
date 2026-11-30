@@ -81,6 +81,62 @@ HUMAN_WORKBOOK_SHEETS: tuple[str, ...] = (
 _RUN_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
 
 
+_CLUSTER_MEMBERSHIP_FIELDS = (
+    "cluster_id",
+    "sign",
+    "node_index",
+    "sensor_index",
+    "sensor",
+    "harmonic_index",
+    "harmonic_order",
+    "harmonic_hz",
+    "observed_t",
+    "cluster_mass",
+    "cluster_p_value",
+    "cluster_significant",
+)
+
+_NODE_STATISTIC_FIELDS = (
+    "node_index",
+    "sensor_index",
+    "sensor",
+    "harmonic_index",
+    "harmonic_order",
+    "harmonic_hz",
+    "observed_t",
+    "cluster_id",
+    "cluster_sign",
+    "cluster_p_value",
+    "cluster_significant",
+    "pointwise_significance_claimed",
+)
+
+_HARMONIC_SELECTION_FIELDS = (
+    "selection_mode",
+    "selection_ceiling_order",
+    "z_threshold_used_for_selection",
+    "harmonic_order",
+    "harmonic_hz",
+    "eligible_nonbase",
+    "arm_a_z",
+    "arm_b_z",
+    "detected_arm_a",
+    "detected_arm_b",
+    "retained_fill_through",
+    "exclusion_reason",
+)
+
+_PARTICIPANT_FIELDS = (
+    "status",
+    "exclusion_reason",
+    "arm",
+    "arm_label",
+    "condition",
+    "participant_index",
+    "participant_id",
+)
+
+
 def _validate_run_id(value: object) -> str:
     run_id = str(value or "").strip()
     if run_id in {".", ".."} or _RUN_ID.fullmatch(run_id) is None:
@@ -1308,20 +1364,6 @@ def _write_human_workbook(
         rows=sorted_clusters,
         significant_field="significant_cluster_level",
     )
-    membership_fields = (
-        "cluster_id",
-        "sign",
-        "node_index",
-        "sensor_index",
-        "sensor",
-        "harmonic_index",
-        "harmonic_order",
-        "harmonic_hz",
-        "observed_t",
-        "cluster_mass",
-        "cluster_p_value",
-        "cluster_significant",
-    )
     _write_table_sheet(
         workbook["Cluster Membership"],
         title="Cluster Membership",
@@ -1329,23 +1371,9 @@ def _write_human_workbook(
             "Sensor-harmonic nodes belonging to each cluster. Inference is at "
             "the cluster level, not the individual-node level."
         ),
-        fields=membership_fields,
+        fields=_CLUSTER_MEMBERSHIP_FIELDS,
         rows=membership_rows,
         significant_field="cluster_significant",
-    )
-    harmonic_fields = (
-        "selection_mode",
-        "selection_ceiling_order",
-        "z_threshold_used_for_selection",
-        "harmonic_order",
-        "harmonic_hz",
-        "eligible_nonbase",
-        "arm_a_z",
-        "arm_b_z",
-        "detected_arm_a",
-        "detected_arm_b",
-        "retained_fill_through",
-        "exclusion_reason",
     )
     _write_table_sheet(
         workbook["Harmonic Selection"],
@@ -1354,23 +1382,14 @@ def _write_human_workbook(
             "Eligible oddball harmonics, base-rate overlaps, grand-spectrum z "
             "audit, and the retained complete fill-through domain."
         ),
-        fields=harmonic_fields,
+        fields=_HARMONIC_SELECTION_FIELDS,
         rows=harmonic_rows,
-    )
-    participant_fields = (
-        "status",
-        "exclusion_reason",
-        "arm",
-        "arm_label",
-        "condition",
-        "participant_index",
-        "participant_id",
     )
     _write_table_sheet(
         workbook["Participants and Exclusions"],
         title="Participants and Exclusions",
         description=("Included analysis-arm membership plus project/QC exclusions recorded during preparation."),
-        fields=participant_fields,
+        fields=_PARTICIPANT_FIELDS,
         rows=participant_rows,
     )
     _write_table_sheet(
@@ -1383,20 +1402,6 @@ def _write_human_workbook(
         fields=("category", "item", "value", "notes"),
         rows=_methods_and_provenance_rows(prepared, result),
     )
-    node_fields = (
-        "node_index",
-        "sensor_index",
-        "sensor",
-        "harmonic_index",
-        "harmonic_order",
-        "harmonic_hz",
-        "observed_t",
-        "cluster_id",
-        "cluster_sign",
-        "cluster_p_value",
-        "cluster_significant",
-        "pointwise_significance_claimed",
-    )
     _write_table_sheet(
         workbook["Node Statistics"],
         title="Node Statistics",
@@ -1404,7 +1409,7 @@ def _write_human_workbook(
             "Observed sensor-harmonic t statistics and cluster assignments. "
             "These rows do not make pointwise significance claims."
         ),
-        fields=node_fields,
+        fields=_NODE_STATISTIC_FIELDS,
         rows=node_rows,
         significant_field="cluster_significant",
     )
@@ -1799,72 +1804,25 @@ def export_free_harmonic_run(
         (
             "cluster_membership",
             "cluster_membership.csv",
-            (
-                "cluster_id",
-                "sign",
-                "node_index",
-                "sensor_index",
-                "sensor",
-                "harmonic_index",
-                "harmonic_order",
-                "harmonic_hz",
-                "observed_t",
-                "cluster_mass",
-                "cluster_p_value",
-                "cluster_significant",
-            ),
+            _CLUSTER_MEMBERSHIP_FIELDS,
             membership_rows,
         ),
         (
             "node_statistics",
             "node_statistics.csv",
-            (
-                "node_index",
-                "sensor_index",
-                "sensor",
-                "harmonic_index",
-                "harmonic_order",
-                "harmonic_hz",
-                "observed_t",
-                "cluster_id",
-                "cluster_sign",
-                "cluster_p_value",
-                "cluster_significant",
-                "pointwise_significance_claimed",
-            ),
+            _NODE_STATISTIC_FIELDS,
             node_rows,
         ),
         (
             "harmonic_selection",
             "harmonic_selection.csv",
-            (
-                "selection_mode",
-                "selection_ceiling_order",
-                "z_threshold_used_for_selection",
-                "harmonic_order",
-                "harmonic_hz",
-                "eligible_nonbase",
-                "arm_a_z",
-                "arm_b_z",
-                "detected_arm_a",
-                "detected_arm_b",
-                "retained_fill_through",
-                "exclusion_reason",
-            ),
+            _HARMONIC_SELECTION_FIELDS,
             harmonic_rows,
         ),
         (
             "participants",
             "participants.csv",
-            (
-                "status",
-                "exclusion_reason",
-                "arm",
-                "arm_label",
-                "condition",
-                "participant_index",
-                "participant_id",
-            ),
+            _PARTICIPANT_FIELDS,
             machine_participant_rows,
         ),
         (
@@ -2738,23 +2696,7 @@ def _write_repeated_session_workbook(
         rows=membership_rows,
         significant_field="cluster_significant",
     )
-    node_fields = (
-        "family_id",
-        "condition",
-        "group_id",
-        "node_index",
-        "sensor_index",
-        "sensor",
-        "harmonic_index",
-        "harmonic_order",
-        "harmonic_hz",
-        "observed_t",
-        "cluster_id",
-        "cluster_sign",
-        "cluster_p_value",
-        "cluster_significant",
-        "pointwise_significance_claimed",
-    )
+    node_fields = ("family_id", "condition", "group_id", *_NODE_STATISTIC_FIELDS)
     _write_table_sheet(
         workbook["Node Statistics"],
         title="Node Statistics",

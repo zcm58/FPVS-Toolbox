@@ -10,14 +10,11 @@ from collections.abc import Mapping, Sequence
 from contextlib import ExitStack, contextmanager, nullcontext
 from copy import deepcopy
 from dataclasses import dataclass
-import hashlib
 import json
 import os
 from pathlib import Path
 import re
-import tempfile
 from time import perf_counter
-from xml.etree.ElementTree import ParseError
 import zipfile
 
 import numpy as np
@@ -28,9 +25,10 @@ from Main_App.io.companion_schema import (
     CONDITION_COMPANION_VERSION, CONDITION_DATA_SHEET_NAMES, ConditionDataError, condition_descriptor as _descriptor,
 )
 from Main_App.io.condition_data_codec import decode_column, encode_column, json_text, validate_column_encoding
+from Main_App.io.companion_store import CONDITION_STORE
 from Main_App.io.numpy_companion import open_replaceable_companion, open_verified_schema
 
-CONDITION_MANIFEST_SHEET = "Condition Data"
+CONDITION_MANIFEST_SHEET = CONDITION_STORE.sheet
 _MAX_CACHED_COMPANIONS = 4
 _MAX_CACHED_VERIFICATIONS = 256
 
@@ -85,29 +83,7 @@ def write_condition_companion(workbook_path: str | Path, frames: Mapping[str, pd
     arrays["metadata_json"] = np.asarray(json_text({
         "version": CONDITION_COMPANION_VERSION, "sheets": specifications,
     }), dtype=np.str_)
-    temporary: Path | None = None
-    try:
-        with tempfile.NamedTemporaryFile(mode="w+b", prefix=f".{workbook.stem}.metrics.", suffix=".tmp", dir=workbook.parent, delete=False) as stream:
-            temporary = Path(stream.name)
-            np.savez(stream, **arrays)
-            stream.flush()
-            os.fsync(stream.fileno())
-            stream.seek(0)
-            digest = hashlib.file_digest(stream, "sha256").hexdigest()
-        target = workbook.with_name(f"{workbook.stem}.metrics.{digest[:20]}.npz")
-        descriptor = _descriptor({"version": CONDITION_COMPANION_VERSION, "path": target.name,
-                                  "size_bytes": temporary.stat().st_size, "sha256": digest, "sheets": sheets})
-        if target.exists():
-            with target.open("rb") as existing:
-                if hashlib.file_digest(existing, "sha256").hexdigest() != digest:
-                    raise ConditionDataError("An existing immutable condition companion has changed.")
-        else:
-            os.replace(temporary, target)
-            temporary = None
-        return descriptor
-    finally:
-        if temporary is not None:
-            temporary.unlink(missing_ok=True)
+    return CONDITION_STORE.publish(workbook, sheets, lambda stream: np.savez(stream, **arrays))
 
 
 def condition_manifest_frame(descriptor: Mapping) -> pd.DataFrame:
@@ -115,40 +91,7 @@ def condition_manifest_frame(descriptor: Mapping) -> pd.DataFrame:
     return pd.DataFrame({"Field": list(validated), "Value": [json_text(value) for value in validated.values()]})
 
 
-def _read_manifest(workbook: Path) -> dict | None:
-    from Main_App.io.result_manifest import is_result_manifest, read_result_manifest
-
-    if is_result_manifest(workbook):
-        return read_result_manifest(workbook)["condition_companion"]
-    signature = _xlsx._workbook_signature_or_none(workbook)
-    cache = _xlsx._ACTIVE_XLSX_READ_CACHE.get()
-    if cache is not None and signature is not None and signature in cache.condition_manifests:
-        return deepcopy(cache.condition_manifests[signature])
-    try:
-        frame = _xlsx._read_xlsx_sheet_selected_columns_raw(
-            workbook, sheet_name=CONDITION_MANIFEST_SHEET, required_columns=["Field", "Value"]
-        )
-    except ValueError as exc:
-        if str(exc) == f"Worksheet named '{CONDITION_MANIFEST_SHEET}' not found":
-            descriptor = None
-        else:
-            raise ConditionDataError(f"Invalid condition declaration in {workbook.name}: {exc}") from exc
-    except (OSError, zipfile.BadZipFile, ParseError) as exc:
-        raise ConditionDataError(f"Cannot read condition declaration in {workbook.name}: {exc}") from exc
-    else:
-        try:
-            if frame["Field"].duplicated().any():
-                raise ValueError("Repeated manifest fields.")
-            decoded = {str(row["Field"]): json.loads(str(row["Value"])) for _, row in frame.iterrows()}
-            size = decoded.get("size_bytes")
-            if isinstance(size, float) and size.is_integer():
-                decoded["size_bytes"] = int(size)
-            descriptor = _descriptor(decoded)
-        except (TypeError, ValueError, KeyError) as exc:
-            raise ConditionDataError(f"Invalid condition declaration in {workbook.name}: {exc}") from exc
-    if cache is not None and signature is not None and _xlsx._workbook_signature_or_none(workbook) == signature:
-        cache.condition_manifests[signature] = deepcopy(descriptor)
-    return descriptor
+_read_manifest = CONDITION_STORE.read_manifest
 
 
 def _array_header(container, key: str) -> tuple[tuple, np.dtype]:

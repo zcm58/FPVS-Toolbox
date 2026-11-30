@@ -185,139 +185,120 @@ def read_full_snr_sheet(
     included_electrodes_upper: set[str] | None = None,
     workbook_session: XlsxWorkbookReadSession | None = None,
 ) -> tuple[pd.DataFrame, List[float], List[str]]:
+    return read_spectral_window(
+        excel_path, sheet_name=_FULLSNR_SHEET, x_min=x_min, x_max=x_max,
+        timing_details=timing_details, included_electrodes_upper=included_electrodes_upper,
+        workbook_session=workbook_session,
+    )
+
+
+def _frequency_columns(
+    header: Sequence[object | None],
+    *,
+    x_min: float,
+    x_max: float,
+) -> tuple[int, list[tuple[float, str, int]]]:
+    electrode_index = -1
+    freq_pairs: list[tuple[float, str, int]] = []
+    for index, column in enumerate(header):
+        if column == "Electrode":
+            electrode_index = index
+        if not isinstance(column, str) or not column.endswith("_Hz"):
+            continue
+        try:
+            freq = float(column.split("_")[0])
+        except ValueError:
+            continue
+        freq_pairs.append((freq, column, index))
+    if electrode_index < 0:
+        raise KeyError("Electrode")
+
+    tolerance = 1e-3
+    selected = [
+        item
+        for item in sorted(freq_pairs, key=lambda value: value[0])
+        if (x_min - tolerance) <= item[0] <= (x_max + tolerance)
+    ]
+    return electrode_index, selected
+
+
+def read_spectral_window(
+    excel_path: Path,
+    *,
+    sheet_name: str,
+    x_min: float,
+    x_max: float,
+    timing_details: dict[str, float] | None = None,
+    included_electrodes_upper: set[str] | None = None,
+    workbook_session: XlsxWorkbookReadSession | None = None,
+) -> tuple[pd.DataFrame, List[float], List[str]]:
+    """Read the selected SNR or FFT bins without loading other columns."""
+    snr = sheet_name == _FULLSNR_SHEET
+    phase = "fullsnr" if snr else "fullfft"
     started = time.perf_counter()
     session = workbook_session or XlsxWorkbookReadSession(excel_path)
     context = session if workbook_session is None else nullcontext(session)
     with context:
         companion = _read_companion_selection(
-            session, _FULLSNR_SHEET, x_min=x_min, x_max=x_max,
+            session, sheet_name, x_min=x_min, x_max=x_max,
             included_electrodes_upper=included_electrodes_upper,
         )
         if companion is not None:
-            _add_timing_detail(timing_details, "fullsnr_companion_read", started)
+            _add_timing_detail(timing_details, f"{phase}_companion_read", started)
             return companion
         archive = session.archive
-        sheet_member = session.worksheet_member(_FULLSNR_SHEET)
-        _add_timing_detail(timing_details, "fullsnr_workbook_open", started)
+        sheet_member = session.worksheet_member(sheet_name)
+        _add_timing_detail(timing_details, f"{phase}_workbook_open", started)
 
         started = time.perf_counter()
         shared_strings = session.shared_strings
-        _add_timing_detail(timing_details, "fullsnr_shared_strings", started)
+        _add_timing_detail(timing_details, f"{phase}_shared_strings", started)
 
         started = time.perf_counter()
-        with archive.open(sheet_member) as worksheet_stream:
-            rows = []
-            columns = ["Electrode"]
-            ordered_freqs: list[float] = []
-            ordered_cols: list[str] = []
-            selected_indexes: list[int] = []
-            electrode_index = -1
-            required_positions: dict[int, int] = {}
-            max_required_index = -1
-            header_seen = False
+        with archive.open(sheet_member) as stream:
+            rows = (row for _, row in ElementTree.iterparse(stream, events=("end",)) if row.tag == _ROW_TAG)
+            header_row = next(rows, None)
+            header = _row_values_by_column(header_row, shared_strings) if header_row is not None else []
+            selected = []
+            if header:
+                electrode_index, selected = _frequency_columns(header, x_min=x_min, x_max=x_max)
+            _add_timing_detail(timing_details, f"{phase}_header_scan", started)
+            if not selected:
+                started = time.perf_counter()
+                frame = pd.DataFrame(columns=["Electrode"]) if header else pd.DataFrame()
+                if snr:
+                    _add_timing_detail(timing_details, "fullsnr_dataframe_build", started)
+                return frame, [], []
 
-            for _, row in ElementTree.iterparse(worksheet_stream, events=("end",)):
-                if row.tag != _ROW_TAG:
-                    continue
-                if not header_seen:
-                    header_seen = True
-                    header = _row_values_by_column(row, shared_strings)
-                    if not header:
-                        _add_timing_detail(timing_details, "fullsnr_header_scan", started)
-                        started = time.perf_counter()
-                        df = pd.DataFrame()
-                        _add_timing_detail(
-                            timing_details,
-                            "fullsnr_dataframe_build",
-                            started,
-                        )
+            header_row.clear()
+            frequencies = [freq for freq, _, _ in selected]
+            columns = [label for _, label, _ in selected]
+            indexes = [electrode_index, *(index for _, _, index in selected)]
+            positions = {index: position for position, index in enumerate(indexes)}
+            last_index = max(indexes)
+            values = []
+            started = time.perf_counter()
+            for row in rows:
+                if snr and included_electrodes_upper is not None:
+                    # FullSNR workbooks can be very wide. Skip excluded rows
+                    # before decoding their numeric cells.
+                    electrode = _row_electrode_value(row, shared_strings, electrode_index)
+                    if str(electrode).strip().upper() not in included_electrodes_upper:
                         row.clear()
-                        return df, [], []
-
-                    freq_pairs: list[tuple[float, str, int]] = []
-                    for index, column in enumerate(header):
-                        if column == "Electrode":
-                            electrode_index = index
-                        if not isinstance(column, str) or not column.endswith("_Hz"):
-                            continue
-                        try:
-                            freq = float(column.split("_")[0])
-                        except ValueError:
-                            continue
-                        freq_pairs.append((freq, column, index))
-
-                    if electrode_index < 0:
-                        raise KeyError("Electrode")
-
-                    freq_pairs.sort(key=lambda item: item[0])
-                    tolerance = 1e-3
-                    selected = [
-                        (freq, column, index)
-                        for freq, column, index in freq_pairs
-                        if (x_min - tolerance) <= freq <= (x_max + tolerance)
-                    ]
-                    ordered_freqs = [freq for freq, _, _ in selected]
-                    ordered_cols = [column for _, column, _ in selected]
-                    selected_indexes = [index for _, _, index in selected]
-                    _add_timing_detail(timing_details, "fullsnr_header_scan", started)
-                    if not selected_indexes:
-                        started = time.perf_counter()
-                        df = pd.DataFrame(columns=["Electrode"])
-                        _add_timing_detail(
-                            timing_details,
-                            "fullsnr_dataframe_build",
-                            started,
-                        )
-                        row.clear()
-                        return df, ordered_freqs, ordered_cols
-
-                    columns = ["Electrode"] + ordered_cols
-                    required_indexes = [electrode_index] + selected_indexes
-                    required_positions = {
-                        column_index: position
-                        for position, column_index in enumerate(required_indexes)
-                    }
-                    max_required_index = max(required_indexes)
-                    started = time.perf_counter()
-                    row.clear()
-                    continue
-
-                electrode = _row_electrode_value(row, shared_strings, electrode_index)
-                if (
-                    included_electrodes_upper is not None
-                    and str(electrode).strip().upper() not in included_electrodes_upper
-                ):
-                    row.clear()
-                    continue
-                rows.append(
-                    _selected_row_values(
-                        row,
-                        shared_strings,
-                        required_positions=required_positions,
-                        electrode_index=electrode_index,
-                        max_required_index=max_required_index,
-                    )
+                        continue
+                record = _selected_row_values(
+                    row, shared_strings, required_positions=positions,
+                    electrode_index=electrode_index, max_required_index=last_index,
                 )
+                if snr or included_electrodes_upper is None or str(record[0]).strip().upper() in included_electrodes_upper:
+                    values.append(record)
                 row.clear()
 
-            if not header_seen:
-                _add_timing_detail(timing_details, "fullsnr_header_scan", started)
-                started = time.perf_counter()
-                df = pd.DataFrame()
-                _add_timing_detail(timing_details, "fullsnr_dataframe_build", started)
-                return df, [], []
-
-            if not selected_indexes:
-                started = time.perf_counter()
-                df = pd.DataFrame(columns=["Electrode"])
-                _add_timing_detail(timing_details, "fullsnr_dataframe_build", started)
-                return df, ordered_freqs, ordered_cols
-
-            _add_timing_detail(timing_details, "fullsnr_row_stream", started)
+            _add_timing_detail(timing_details, f"{phase}_row_stream", started)
             started = time.perf_counter()
-            df = pd.DataFrame(rows, columns=columns)
-            _add_timing_detail(timing_details, "fullsnr_dataframe_build", started)
-            return df, ordered_freqs, ordered_cols
+            frame = pd.DataFrame(values, columns=["Electrode", *columns])
+            _add_timing_detail(timing_details, f"{phase}_dataframe_build", started)
+            return frame, frequencies, columns
 
 
 def _read_companion_selection(
@@ -361,4 +342,4 @@ def _read_companion_selection(
 # Historical import seam retained for external and test callers.
 _read_full_snr_sheet_read_only = read_full_snr_sheet
 
-__all__ = ["XlsxWorkbookReadSession", "read_full_snr_sheet"]
+__all__ = ["XlsxWorkbookReadSession", "read_full_snr_sheet", "read_spectral_window"]

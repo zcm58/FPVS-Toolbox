@@ -23,6 +23,7 @@ from PySide6.QtWidgets import (
     QVBoxLayout,
 )
 
+from Main_App.gui.manual_electrode_review import save_reviewed_electrodes
 from Main_App.gui.components import ActionRow, SubsectionHeaderLabel, make_action_button, make_form_layout
 from Main_App.gui.open_paths import open_path_in_file_manager
 from Main_App.gui.signal_review_model import (
@@ -2417,29 +2418,11 @@ def _review_removed_electrodes(
         getattr(host.currentProject, "preprocessing", {}),
         participant_map=updated_map,
     )
-    try:
-        normalized = host.currentProject.update_preprocessing(updated_preproc)
-        host.currentProject.save()
-    except ValueError as exc:
-        QMessageBox.warning(host, "Invalid Manual Removed Electrodes", str(exc))
+    if not save_reviewed_electrodes(
+        host, params, updated_preproc, include_recordings=False,
+        log=logger, save_error="Failed to save manual removed-electrode settings.",
+    ):
         return False
-    except OSError as exc:
-        logger.exception("Failed to save manual removed-electrode settings.")
-        QMessageBox.critical(host, "Project Save Error", str(exc))
-        return False
-
-    params["manual_removed_electrodes"] = dict(
-        normalized.get("manual_removed_electrodes") or {}
-    )
-    params["removed_electrode_detection_mode"] = normalized.get(
-        "removed_electrode_detection_mode"
-    )
-    params["auto_detect_removed_electrodes"] = bool(
-        normalized.get("auto_detect_removed_electrodes")
-    )
-    params[MANUAL_REMOVED_ELECTRODES_ENABLED_KEY] = bool(
-        normalized.get(MANUAL_REMOVED_ELECTRODES_ENABLED_KEY)
-    )
     params["_fpvs_removed_electrode_review_by_pid"] = records
     host.validated_params = params
     try:
@@ -2757,32 +2740,11 @@ def _review_removed_electrodes_by_recording(
         participant_map=updated_participants,
         recording_map=updated_recordings,
     )
-    try:
-        normalized = host.currentProject.update_preprocessing(updated_preproc)
-        host.currentProject.save()
-    except ValueError as exc:
-        QMessageBox.warning(host, "Invalid Manual Removed Electrodes", str(exc))
+    if not save_reviewed_electrodes(
+        host, params, updated_preproc, include_recordings=True,
+        log=logger, save_error="Failed to save recording removed-electrode settings.",
+    ):
         return False
-    except OSError as exc:
-        logger.exception("Failed to save recording removed-electrode settings.")
-        QMessageBox.critical(host, "Project Save Error", str(exc))
-        return False
-
-    params["manual_removed_electrodes"] = dict(
-        normalized.get("manual_removed_electrodes") or {}
-    )
-    params["manual_removed_electrodes_by_recording"] = dict(
-        normalized.get("manual_removed_electrodes_by_recording") or {}
-    )
-    params["removed_electrode_detection_mode"] = normalized.get(
-        "removed_electrode_detection_mode"
-    )
-    params["auto_detect_removed_electrodes"] = bool(
-        normalized.get("auto_detect_removed_electrodes")
-    )
-    params[MANUAL_REMOVED_ELECTRODES_ENABLED_KEY] = bool(
-        normalized.get(MANUAL_REMOVED_ELECTRODES_ENABLED_KEY)
-    )
     params["_fpvs_removed_electrode_review_by_recording"] = records
     host.validated_params = params
     try:

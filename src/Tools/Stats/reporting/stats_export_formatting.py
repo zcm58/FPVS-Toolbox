@@ -101,6 +101,43 @@ def log_rm_anova_p_minima(anova_df: pd.DataFrame) -> None:
     )
 
 
+def _format_p_columns(
+    worksheet: openpyxl.worksheet.worksheet.Worksheet,
+    columns: tuple[str, ...],
+    default_format: str = DEFAULT_P_FMT,
+    *,
+    store_numeric: bool = True,
+    include_bools: bool = False,
+) -> None:
+    """Apply a report's p-value policy without changing its legacy cell types."""
+
+    headers = {
+        cell.value.strip(): index
+        for index, cell in enumerate(worksheet[1], start=1)
+        if isinstance(cell.value, str)
+    }
+    target_indices = [headers[name] for name in columns if name in headers]
+    if not target_indices:
+        return
+    for row in range(2, worksheet.max_row + 1):
+        for index in target_indices:
+            cell = worksheet.cell(row=row, column=index)
+            value = cell.value
+            if value is None or (isinstance(value, bool) and not include_bools):
+                continue
+            try:
+                numeric = float(value)
+            except Exception:  # noqa: BLE001 - formatting skips cells whose numeric conversion fails
+                continue
+            if not math.isfinite(numeric):
+                continue
+            if store_numeric:
+                cell.value = numeric
+            cell.number_format = (
+                SCIENTIFIC_FMT if 0 < abs(numeric) < SCIENTIFIC_P_THRESHOLD else default_format
+            )
+
+
 def apply_rm_anova_pvalue_number_formats(
     workbook_path: str | Path | BinaryIO,
     *,
@@ -118,31 +155,7 @@ def apply_rm_anova_pvalue_number_formats(
                 extra={"sheet_name": sheet_name, "path": str(path)},
             )
             return
-        worksheet = workbook[sheet_name]
-        headers = {
-            str(cell.value).strip(): idx
-            for idx, cell in enumerate(worksheet[1], start=1)
-            if isinstance(cell.value, str)
-        }
-        target_indices = [headers[col] for col in RM_ANOVA_P_COLUMNS if col in headers]
-        if not target_indices:
-            return
-        for row_idx in range(2, worksheet.max_row + 1):
-            for col_idx in target_indices:
-                cell = worksheet.cell(row=row_idx, column=col_idx)
-                value = cell.value
-                if isinstance(value, bool) or value is None:
-                    continue
-                try:
-                    numeric = float(value)
-                except Exception:
-                    continue
-                if not math.isfinite(numeric):
-                    continue
-                if numeric != 0.0 and abs(numeric) < SCIENTIFIC_P_THRESHOLD:
-                    cell.number_format = SCIENTIFIC_FMT
-                else:
-                    cell.number_format = DEFAULT_P_FMT
+        _format_p_columns(workbook[sheet_name], RM_ANOVA_P_COLUMNS, store_numeric=False)
     finally:
         apply_sheet_autosize_and_filters(workbook)
         workbook.save(path)
@@ -166,28 +179,7 @@ def apply_lmm_number_formats_and_metadata(
     workbook = openpyxl.load_workbook(workbook_path)
     try:
         if sheet_name in workbook.sheetnames:
-            worksheet = workbook[sheet_name]
-            headers = {
-                str(cell.value).strip(): idx
-                for idx, cell in enumerate(worksheet[1], start=1)
-                if isinstance(cell.value, str)
-            }
-            for row_idx in range(2, worksheet.max_row + 1):
-                for col_name in ("P>|z|", "P>|t|"):
-                    if col_name not in headers:
-                        continue
-                    cell = worksheet.cell(row=row_idx, column=headers[col_name])
-                    value = cell.value
-                    if isinstance(value, bool) or value is None:
-                        continue
-                    try:
-                        numeric = float(value)
-                    except Exception:
-                        continue
-                    if not math.isfinite(numeric):
-                        continue
-                    cell.value = numeric
-                    cell.number_format = SCIENTIFIC_FMT if (numeric != 0.0 and abs(numeric) < SCIENTIFIC_P_THRESHOLD) else DEFAULT_P_FMT
+            _format_p_columns(workbook[sheet_name], ("P>|z|", "P>|t|"))
 
         attrs = lmm_df.attrs if isinstance(lmm_df, pd.DataFrame) else {}
         lrt_table = attrs.get("lrt_table") if isinstance(attrs.get("lrt_table"), pd.DataFrame) else None
@@ -201,22 +193,7 @@ def apply_lmm_number_formats_and_metadata(
             for row in ws_lrt.iter_rows(min_row=2, max_row=ws_lrt.max_row):
                 for cell in row:
                     cell.alignment = openpyxl.styles.Alignment(horizontal="center", vertical="center")
-            headers = {str(cell.value).strip(): idx for idx, cell in enumerate(ws_lrt[1], start=1) if isinstance(cell.value, str)}
-            if "p (chi2)" in headers:
-                col_idx = headers["p (chi2)"]
-                for row_idx in range(2, ws_lrt.max_row + 1):
-                    cell = ws_lrt.cell(row=row_idx, column=col_idx)
-                    try:
-                        numeric = float(cell.value)
-                    except Exception:
-                        continue
-                    if not math.isfinite(numeric):
-                        continue
-                    cell.value = numeric
-                    if numeric != 0.0 and abs(numeric) < SCIENTIFIC_P_THRESHOLD:
-                        cell.number_format = SCIENTIFIC_FMT
-                    else:
-                        cell.number_format = DEFAULT_P_FMT
+            _format_p_columns(ws_lrt, ("p (chi2)",), include_bools=True)
             for col in ws_lrt.columns:
                 width = max(len(str(c.value)) if c.value is not None else 0 for c in col) + 2
                 ws_lrt.column_dimensions[col[0].column_letter].width = min(width, 80)
@@ -273,32 +250,7 @@ def apply_baseline_vs_zero_number_formats(
     try:
         if sheet_name not in workbook.sheetnames:
             return
-        worksheet = workbook[sheet_name]
-        headers = {
-            str(cell.value).strip(): idx
-            for idx, cell in enumerate(worksheet[1], start=1)
-            if isinstance(cell.value, str)
-        }
-        target_indices = [headers[col] for col in BASELINE_VS_ZERO_P_COLUMNS if col in headers]
-        if not target_indices:
-            return
-        for row_idx in range(2, worksheet.max_row + 1):
-            for col_idx in target_indices:
-                cell = worksheet.cell(row=row_idx, column=col_idx)
-                value = cell.value
-                if isinstance(value, bool) or value is None:
-                    continue
-                try:
-                    numeric = float(value)
-                except Exception:
-                    continue
-                if not math.isfinite(numeric):
-                    continue
-                cell.value = numeric
-                if numeric != 0.0 and abs(numeric) < SCIENTIFIC_P_THRESHOLD:
-                    cell.number_format = SCIENTIFIC_FMT
-                else:
-                    cell.number_format = "0.000000"
+        _format_p_columns(workbook[sheet_name], BASELINE_VS_ZERO_P_COLUMNS, "0.000000")
     finally:
         apply_sheet_autosize_and_filters(workbook)
         workbook.save(path)

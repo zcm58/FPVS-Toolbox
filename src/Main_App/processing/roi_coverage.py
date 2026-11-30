@@ -14,6 +14,7 @@ from typing import TYPE_CHECKING, Any
 if TYPE_CHECKING:
     from Main_App.processing.source_harmonic_validation import SourceHarmonicValidation
 
+from Main_App.io.result_manifest import result_artifact_identity as _current_workbook_artifact
 from Main_App.io import (
     BIOSEMI64_CHANNELS,
     BIOSEMI64_COORDINATE_FINGERPRINT,
@@ -2186,22 +2187,6 @@ def require_project_final_release(
             "decision evidence changed. Rerun reviewed post-processing."
         )
     return outcomes, coverage, receipt
-
-
-def _current_workbook_artifact(path: Path) -> dict[str, object] | None:
-    if not path.is_file():
-        return None
-    digest = hashlib.sha256()
-    with path.open("rb") as stream:
-        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
-            digest.update(chunk)
-    stat = path.stat()
-    return {
-        "path": str(path.resolve()),
-        "size": int(stat.st_size),
-        "mtime_ns": int(stat.st_mtime_ns),
-        "sha256": digest.hexdigest(),
-    }
 
 
 __all__ = [

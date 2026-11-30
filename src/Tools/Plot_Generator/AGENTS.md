@@ -43,7 +43,7 @@ Current ownership map:
 - `excel_inputs.py`: thin shared participant-identity adapter plus
   frequency-column helpers.
 - `Main_App.io.spectral_workbook`: canonical companion-aware workbook session
-  and FullSNR frequency-window reader. `full_snr_reader.py` is a same-object
+  and frequency-window reader for FullSNR and FullFFT evidence. `full_snr_reader.py` is a same-object
   compatibility alias. Shared XML cell decoding lives in `Main_App.io.xlsx_xml`;
   exact-column and frequency-window selection policies remain distinct.
   Plot spectral-QC assembly consumes these readers and preserves its own math.

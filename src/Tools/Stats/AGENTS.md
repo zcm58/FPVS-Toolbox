@@ -59,6 +59,9 @@ complete-core inference, or max-|t| resampling.
 
 ## Locked Harmonic And QC Contract
 
+`data/bca_release.py` owns the common frozen ROI and workbook checks and
+missing-cell provenance for the fixed and group-significant Summed BCA policies.
+
 Optional finite-DV extreme flags follow the project's experimental
 `stats_dv_screening_enabled` switch in Settings > Experimental > Post-processing
 QC. New projects start off; legacy defaults remain on. Single- and multi-group

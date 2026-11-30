@@ -19,6 +19,7 @@ from PySide6.QtWidgets import (
 
 import config
 from Main_App.io.file_filters import EEG_RECORDING_FILTER, is_eeg_recording_file
+from Main_App.gui.manual_electrode_review import save_reviewed_electrodes
 from Main_App.gui.hardware_selection import ensure_project_hardware_ready
 from Main_App.io.load_utils import inspect_bdf_header, read_bdf_sampling_rate_hz
 from Main_App.gui.manual_removed_electrodes_dialog import ManualRemovedElectrodesDialog
@@ -591,32 +592,11 @@ def _ensure_manual_removed_electrodes_reviewed(
     updated_preproc["manual_removed_electrodes_by_recording"] = (
         updated_recording_map
     )
-    try:
-        normalized = host.currentProject.update_preprocessing(updated_preproc)
-        host.currentProject.save()
-    except ValueError as exc:
-        QMessageBox.warning(host, "Invalid Manual Removed Electrodes", str(exc))
+    if not save_reviewed_electrodes(
+        host, params, updated_preproc, include_recordings=True,
+        log=logger, save_error="Failed to save manual removed-electrode settings.",
+    ):
         return False
-    except OSError as exc:
-        logger.exception("Failed to save manual removed-electrode settings.")
-        QMessageBox.critical(host, "Project Save Error", str(exc))
-        return False
-
-    params["manual_removed_electrodes"] = dict(
-        normalized.get("manual_removed_electrodes") or {}
-    )
-    params["manual_removed_electrodes_by_recording"] = dict(
-        normalized.get("manual_removed_electrodes_by_recording") or {}
-    )
-    params["removed_electrode_detection_mode"] = normalized.get(
-        "removed_electrode_detection_mode"
-    )
-    params["auto_detect_removed_electrodes"] = bool(
-        normalized.get("auto_detect_removed_electrodes")
-    )
-    params[MANUAL_REMOVED_ELECTRODES_ENABLED_KEY] = bool(
-        normalized.get(MANUAL_REMOVED_ELECTRODES_ENABLED_KEY)
-    )
     host.validated_params = params
     host.log(
         "Manual removed-electrode list reviewed for each current recording."

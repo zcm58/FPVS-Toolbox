@@ -9,7 +9,7 @@ statistic to control the family-wise error rate across the declared cells.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from itertools import combinations, product
 from math import comb
 from typing import Callable, Iterator, Sequence
@@ -285,86 +285,84 @@ def _selection_metadata(
     }
 
 
-def _metadata_frame(
-    *,
-    method: str,
-    overall_status: str,
-    status_code: str,
-    status_message: str,
-    seed: int,
-    requested_draws: int,
-    completed_draws: int,
-    resampling_mode: str,
-    total_unique_transformations: int | None,
-    null_statistic_definition: str,
-    family_id: str,
-    family_label: str,
-    family_size: int,
-    alpha: float,
-    p_value_count_convention: str,
-    selection: dict[str, object],
-) -> pd.DataFrame:
-    if method == "participant_sign_flip_max_abs_t":
-        randomization_assumption = (
-            "Under the tested global null, each participant's complete "
-            "Condition x ROI response vector is jointly sign-symmetric."
+@dataclass(frozen=True)
+class _ResamplingFamily:
+    method: str
+    null_statistic_definition: str
+    family_id: str
+    family_label: str
+    seed: int
+    requested_draws: int
+    alpha: float
+    selection: dict[str, object]
+
+    def metadata_frame(
+        self,
+        *,
+        overall_status: str,
+        status_code: str,
+        status_message: str,
+        completed_draws: int,
+        resampling_mode: str,
+        total_unique_transformations: int | None,
+        family_size: int,
+        p_value_count_convention: str,
+    ) -> pd.DataFrame:
+        if self.method == "participant_sign_flip_max_abs_t":
+            randomization_assumption = (
+                "Under the tested global null, each participant's complete "
+                "Condition x ROI response vector is jointly sign-symmetric."
+            )
+        else:
+            randomization_assumption = (
+                "Under the tested global null, complete participant response "
+                "vectors are exchangeable between the selected groups. For "
+                "observational groups this requires comparable distributions "
+                "apart from the group labels being tested."
+            )
+        return pd.DataFrame(
+            [
+                {
+                    "resampling_schema_version": RESAMPLING_SCHEMA_VERSION,
+                    "method": self.method,
+                    "overall_status": overall_status,
+                    "status_code": status_code,
+                    "status_message": status_message,
+                    "seed": self.seed,
+                    "draws_requested": self.requested_draws,
+                    "draws_completed": int(completed_draws),
+                    "resampling_mode": resampling_mode,
+                    "exact_enumeration": resampling_mode == "exact",
+                    "exactness_note": (
+                        "Exact means every allowed transformation was enumerated; "
+                        "it does not remove the randomization/exchangeability assumption."
+                    ),
+                    "total_unique_transformations": total_unique_transformations,
+                    "null_statistic_definition": self.null_statistic_definition,
+                    "randomization_assumption": randomization_assumption,
+                    "multiplicity_family_id": str(self.family_id).strip(),
+                    "multiplicity_family_label": str(self.family_label).strip(),
+                    "family_size": int(family_size),
+                    "multiplicity_adjustment": "single_step_max_abs_t_fwer",
+                    "p_value_count_convention": p_value_count_convention,
+                    "alpha": self.alpha,
+                    "automatic_test_switching": False,
+                    **self.selection,
+                }
+            ]
         )
-    else:
-        randomization_assumption = (
-            "Under the tested global null, complete participant response "
-            "vectors are exchangeable between the selected groups. For "
-            "observational groups this requires comparable distributions "
-            "apart from the group labels being tested."
-        )
-    return pd.DataFrame(
-        [
-            {
-                "resampling_schema_version": RESAMPLING_SCHEMA_VERSION,
-                "method": method,
-                "overall_status": overall_status,
-                "status_code": status_code,
-                "status_message": status_message,
-                "seed": int(seed),
-                "draws_requested": int(requested_draws),
-                "draws_completed": int(completed_draws),
-                "resampling_mode": resampling_mode,
-                "exact_enumeration": resampling_mode == "exact",
-                "exactness_note": (
-                    "Exact means every allowed transformation was enumerated; "
-                    "it does not remove the randomization/exchangeability assumption."
-                ),
-                "total_unique_transformations": total_unique_transformations,
-                "null_statistic_definition": null_statistic_definition,
-                "randomization_assumption": randomization_assumption,
-                "multiplicity_family_id": family_id,
-                "multiplicity_family_label": family_label,
-                "family_size": int(family_size),
-                "multiplicity_adjustment": "single_step_max_abs_t_fwer",
-                "p_value_count_convention": p_value_count_convention,
-                "alpha": float(alpha),
-                "automatic_test_switching": False,
-                **selection,
-            }
-        ]
-    )
 
 
 def _failure_result(
     data: pd.DataFrame,
     *,
     cell_cols: Sequence[str],
-    method: str,
+    family: _ResamplingFamily,
     code: str,
     message: str,
-    seed: int,
-    requested_draws: int,
-    null_statistic_definition: str,
-    family_id: str,
-    family_label: str,
-    alpha: float,
-    selection: dict[str, object],
     result_defaults: dict[str, object] | None = None,
 ) -> ResamplingResult:
+    family = replace(family, family_id=str(family.family_id).strip(), family_label=str(family.family_label).strip())
     cells = _observed_cells(data, cell_cols=cell_cols) or (
         tuple(None for _ in cell_cols),
     )
@@ -384,33 +382,25 @@ def _failure_result(
                 "max_t_exceedances": 0,
                 "inference_status": "not_estimable",
                 "status_code": code,
-                "family_id": family_id,
-                "family_label": family_label,
+                "family_id": family.family_id,
+                "family_label": family.family_label,
                 "family_size": 0,
                 "adjustment_method": "single_step_max_abs_t_fwer",
-                "alpha": float(alpha),
-                "interpretation_role": selection["interpretation_role"],
+                "alpha": family.alpha,
+                "interpretation_role": family.selection["interpretation_role"],
             }
         )
         rows.append(row)
     results = pd.DataFrame(rows)
-    metadata = _metadata_frame(
-        method=method,
+    metadata = family.metadata_frame(
         overall_status="not_estimable",
         status_code=code,
         status_message=message,
-        seed=seed,
-        requested_draws=requested_draws,
         completed_draws=0,
         resampling_mode="not_run",
         total_unique_transformations=None,
-        null_statistic_definition=null_statistic_definition,
-        family_id=family_id,
-        family_label=family_label,
         family_size=0,
-        alpha=alpha,
         p_value_count_convention="not_applicable",
-        selection=selection,
     )
     return ResamplingResult(results=results, metadata=metadata)
 
@@ -476,10 +466,10 @@ def _count_null_exceedances(
         except StopIteration:
             break
         absolute = np.abs(np.asarray(statistic, dtype=float))
-        finite_or_infinite = ~np.isnan(absolute)
-        comparable = np.where(finite_or_infinite, absolute, -np.inf)
-        raw_counts += comparable >= observed_abs
-        null_max = float(np.max(comparable))
+        # Ignore undefined null statistics while retaining infinite values.
+        np.fmax(absolute, -np.inf, out=absolute)
+        raw_counts += absolute >= observed_abs
+        null_max = float(np.max(absolute))
         max_counts += null_max >= observed_abs
         completed += 1
         if progress_callback is not None:
@@ -519,6 +509,89 @@ def _one_sample_null_statistics_mc(
     for _ in range(n_resamples):
         signs = rng.choice((-1.0, 1.0), size=matrix.shape[0])
         yield _studentized_one_sample(matrix * signs[:, np.newaxis])
+
+
+def _finish_max_t_family(
+    result_rows: list[dict[str, object]],
+    family: _ResamplingFamily,
+    *,
+    observed: np.ndarray,
+    estimable: np.ndarray,
+    null_iterator: Iterator[np.ndarray],
+    total_unique: int,
+    exact: bool,
+    no_estimable_message: str,
+    exact_count_convention: str,
+    cancel_check: Callable[[], bool] | None,
+    progress_callback: Callable[[int, int], None] | None,
+) -> ResamplingResult:
+    """Apply the same maximum-statistic correction to either null distribution."""
+
+    indices = np.flatnonzero(estimable)
+    family_size = len(indices)
+    if not family_size:
+        completed = 0
+        mode = "not_run"
+        status = "not_estimable"
+        code = "no_estimable_cells"
+        message = no_estimable_message
+        convention = "not_applicable"
+    else:
+        mode = "exact" if exact else "monte_carlo"
+        raw_counts, max_counts, completed, cancelled = _count_null_exceedances(
+            np.abs(observed[estimable]),
+            null_iterator,
+            planned_draws=total_unique if exact else family.requested_draws,
+            cancel_check=cancel_check,
+            progress_callback=progress_callback,
+        )
+        for index, raw, maximum in zip(indices, raw_counts, max_counts):
+            result_rows[index].update(raw_exceedances=int(raw), max_t_exceedances=int(maximum))
+
+        if cancelled:
+            for index in indices:
+                result_rows[index].update(inference_status="cancelled", status_code="cancelled")
+            status = code = "cancelled"
+            message = (
+                "Resampling was cancelled; partial exceedance counts are not "
+                "reported as inferential p-values."
+            )
+            convention = "not_computed_cancelled"
+        else:
+            raw_p = _resampling_p_values(raw_counts, completed=completed, exact=exact)
+            adjusted_p = _resampling_p_values(max_counts, completed=completed, exact=exact)
+            for index, raw, adjusted in zip(indices, raw_p, adjusted_p):
+                result_rows[index].update(
+                    p_raw_resampling=float(raw),
+                    p_adjusted_max_t=float(adjusted),
+                    reject_adjusted=bool(adjusted <= family.alpha),
+                )
+            partial = family_size != len(result_rows)
+            status = "estimated_with_nonestimable_cells" if partial else "estimated"
+            code = "partial_family" if partial else "ok"
+            message = (
+                "Maximum-statistic p-values were computed across estimable cells only."
+                if partial else "Maximum-statistic p-values were computed across all declared cells."
+            )
+            convention = exact_count_convention if exact else (
+                "Monte Carlo plus-one: (1 + exceedances) / (draws_completed + 1)"
+            )
+
+    results = pd.DataFrame(result_rows)
+    # Preserve the original labels on the unavailable-family result.
+    results["family_id"] = str(family.family_id).strip() if family_size else family.family_id
+    results["family_label"] = str(family.family_label).strip() if family_size else family.family_label
+    results["family_size"] = family_size
+    results["adjustment_method"] = "single_step_max_abs_t_fwer"
+    results["alpha"] = family.alpha
+    results["interpretation_role"] = family.selection["interpretation_role"]
+    metadata = family.metadata_frame(
+        overall_status=status, status_code=code, status_message=message,
+        completed_draws=completed, resampling_mode=mode,
+        total_unique_transformations=total_unique, family_size=family_size,
+        p_value_count_convention=convention,
+    )
+    return ResamplingResult(results=results, metadata=metadata)
 
 
 def run_one_sample_sign_flip_max_t(
@@ -566,6 +639,11 @@ def run_one_sample_sign_flip_max_t(
         "maximum absolute one-sample t across estimable declared cells; "
         "one shared sign per participant across the entire cell row"
     )
+    family = _ResamplingFamily(
+        method=method, null_statistic_definition=null_definition,
+        family_id=family_id, family_label=family_label, seed=int(seed),
+        requested_draws=int(n_resamples), alpha=float(alpha), selection=selection,
+    )
     try:
         prepared = _prepare_complete_matrix(
             data,
@@ -577,16 +655,9 @@ def run_one_sample_sign_flip_max_t(
         return _failure_result(
             data,
             cell_cols=cells,
-            method=method,
+            family=family,
             code=problem.code,
             message=problem.message,
-            seed=int(seed),
-            requested_draws=int(n_resamples),
-            null_statistic_definition=null_definition,
-            family_id=str(family_id).strip(),
-            family_label=str(family_label).strip(),
-            alpha=float(alpha),
-            selection=selection,
             result_defaults={"n_participants": data[subject_col].nunique(dropna=True)},
         )
 
@@ -637,40 +708,7 @@ def run_one_sample_sign_flip_max_t(
         )
         result_rows.append(row)
 
-    family_size = int(np.sum(estimable))
-    if family_size == 0:
-        results = pd.DataFrame(result_rows)
-        for column, value in (
-            ("family_id", family_id),
-            ("family_label", family_label),
-            ("family_size", 0),
-            ("adjustment_method", "single_step_max_abs_t_fwer"),
-            ("alpha", float(alpha)),
-            ("interpretation_role", selection["interpretation_role"]),
-        ):
-            results[column] = value
-        metadata = _metadata_frame(
-            method=method,
-            overall_status="not_estimable",
-            status_code="no_estimable_cells",
-            status_message="No declared cell had sufficient non-zero variance.",
-            seed=int(seed),
-            requested_draws=int(n_resamples),
-            completed_draws=0,
-            resampling_mode="not_run",
-            total_unique_transformations=2**n_participants,
-            null_statistic_definition=null_definition,
-            family_id=str(family_id).strip(),
-            family_label=str(family_label).strip(),
-            family_size=0,
-            alpha=float(alpha),
-            p_value_count_convention="not_applicable",
-            selection=selection,
-        )
-        return ResamplingResult(results=results, metadata=metadata)
-
     estimable_matrix = matrix[:, estimable]
-    estimable_observed_abs = np.abs(observed[estimable])
     total_unique = 2**n_participants
     exact = total_unique <= int(exact_enumeration_limit)
     if exact:
@@ -681,117 +719,14 @@ def run_one_sample_sign_flip_max_t(
             n_resamples=int(n_resamples),
             seed=int(seed),
         )
-    planned_draws = total_unique if exact else int(n_resamples)
-    raw_counts, max_counts, completed, cancelled = _count_null_exceedances(
-        estimable_observed_abs,
-        null_iterator,
-        planned_draws=planned_draws,
-        cancel_check=cancel_check,
-        progress_callback=progress_callback,
+    return _finish_max_t_family(
+        result_rows, family,
+        observed=observed, estimable=estimable, null_iterator=null_iterator,
+        total_unique=total_unique, exact=exact,
+        no_estimable_message="No declared cell had sufficient non-zero variance.",
+        exact_count_convention="exact exceedance count divided by all unique sign patterns",
+        cancel_check=cancel_check, progress_callback=progress_callback,
     )
-    if cancelled:
-        estimable_index = 0
-        for index, is_estimable in enumerate(estimable):
-            if not is_estimable:
-                continue
-            result_rows[index].update(
-                {
-                    "raw_exceedances": int(raw_counts[estimable_index]),
-                    "max_t_exceedances": int(max_counts[estimable_index]),
-                    "inference_status": "cancelled",
-                    "status_code": "cancelled",
-                }
-            )
-            estimable_index += 1
-        results = pd.DataFrame(result_rows)
-        for column, value in (
-            ("family_id", str(family_id).strip()),
-            ("family_label", str(family_label).strip()),
-            ("family_size", family_size),
-            ("adjustment_method", "single_step_max_abs_t_fwer"),
-            ("alpha", float(alpha)),
-            ("interpretation_role", selection["interpretation_role"]),
-        ):
-            results[column] = value
-        metadata = _metadata_frame(
-            method=method,
-            overall_status="cancelled",
-            status_code="cancelled",
-            status_message=(
-                "Resampling was cancelled; partial exceedance counts are not "
-                "reported as inferential p-values."
-            ),
-            seed=int(seed),
-            requested_draws=int(n_resamples),
-            completed_draws=completed,
-            resampling_mode="exact" if exact else "monte_carlo",
-            total_unique_transformations=total_unique,
-            null_statistic_definition=null_definition,
-            family_id=str(family_id).strip(),
-            family_label=str(family_label).strip(),
-            family_size=family_size,
-            alpha=float(alpha),
-            p_value_count_convention="not_computed_cancelled",
-            selection=selection,
-        )
-        return ResamplingResult(results=results, metadata=metadata)
-    p_raw = _resampling_p_values(raw_counts, completed=completed, exact=exact)
-    p_adjusted = _resampling_p_values(max_counts, completed=completed, exact=exact)
-
-    estimable_index = 0
-    for index, is_estimable in enumerate(estimable):
-        if not is_estimable:
-            continue
-        result_rows[index].update(
-            {
-                "p_raw_resampling": float(p_raw[estimable_index]),
-                "p_adjusted_max_t": float(p_adjusted[estimable_index]),
-                "reject_adjusted": bool(p_adjusted[estimable_index] <= alpha),
-                "raw_exceedances": int(raw_counts[estimable_index]),
-                "max_t_exceedances": int(max_counts[estimable_index]),
-            }
-        )
-        estimable_index += 1
-
-    results = pd.DataFrame(result_rows)
-    for column, value in (
-        ("family_id", str(family_id).strip()),
-        ("family_label", str(family_label).strip()),
-        ("family_size", family_size),
-        ("adjustment_method", "single_step_max_abs_t_fwer"),
-        ("alpha", float(alpha)),
-        ("interpretation_role", selection["interpretation_role"]),
-    ):
-        results[column] = value
-    p_convention = (
-        "exact exceedance count divided by all unique sign patterns"
-        if exact
-        else "Monte Carlo plus-one: (1 + exceedances) / (draws_completed + 1)"
-    )
-    partial = family_size != len(result_rows)
-    metadata = _metadata_frame(
-        method=method,
-        overall_status="estimated_with_nonestimable_cells" if partial else "estimated",
-        status_code="partial_family" if partial else "ok",
-        status_message=(
-            "Maximum-statistic p-values were computed across estimable cells only."
-            if partial
-            else "Maximum-statistic p-values were computed across all declared cells."
-        ),
-        seed=int(seed),
-        requested_draws=int(n_resamples),
-        completed_draws=completed,
-        resampling_mode="exact" if exact else "monte_carlo",
-        total_unique_transformations=total_unique,
-        null_statistic_definition=null_definition,
-        family_id=str(family_id).strip(),
-        family_label=str(family_label).strip(),
-        family_size=family_size,
-        alpha=float(alpha),
-        p_value_count_convention=p_convention,
-        selection=selection,
-    )
-    return ResamplingResult(results=results, metadata=metadata)
 
 
 def _normalize_group(value: object) -> str:
@@ -947,6 +882,11 @@ def run_group_label_permutation_max_t(
         "maximum absolute Welch t across estimable declared cells; one permuted "
         "group label per participant shared across the entire cell row"
     )
+    family = _ResamplingFamily(
+        method=method, null_statistic_definition=null_definition,
+        family_id=family_id, family_label=family_label, seed=int(seed),
+        requested_draws=int(n_resamples), alpha=float(alpha), selection=selection,
+    )
     try:
         assignments, groups = _participant_groups(
             data,
@@ -970,16 +910,9 @@ def run_group_label_permutation_max_t(
         return _failure_result(
             data,
             cell_cols=cells,
-            method=method,
+            family=family,
             code=problem.code,
             message=problem.message,
-            seed=int(seed),
-            requested_draws=int(n_resamples),
-            null_statistic_definition=null_definition,
-            family_id=str(family_id).strip(),
-            family_label=str(family_label).strip(),
-            alpha=float(alpha),
-            selection=selection,
             result_defaults={
                 "group_a": None,
                 "group_b": None,
@@ -1074,41 +1007,8 @@ def run_group_label_permutation_max_t(
         )
         result_rows.append(row)
 
-    family_size = int(np.sum(estimable))
     total_unique = comb(n_group_a + n_group_b, n_group_a)
-    if family_size == 0:
-        results = pd.DataFrame(result_rows)
-        for column, value in (
-            ("family_id", family_id),
-            ("family_label", family_label),
-            ("family_size", 0),
-            ("adjustment_method", "single_step_max_abs_t_fwer"),
-            ("alpha", float(alpha)),
-            ("interpretation_role", selection["interpretation_role"]),
-        ):
-            results[column] = value
-        metadata = _metadata_frame(
-            method=method,
-            overall_status="not_estimable",
-            status_code="no_estimable_cells",
-            status_message="No declared cell had two groups with a finite standard error.",
-            seed=int(seed),
-            requested_draws=int(n_resamples),
-            completed_draws=0,
-            resampling_mode="not_run",
-            total_unique_transformations=total_unique,
-            null_statistic_definition=null_definition,
-            family_id=str(family_id).strip(),
-            family_label=str(family_label).strip(),
-            family_size=0,
-            alpha=float(alpha),
-            p_value_count_convention="not_applicable",
-            selection=selection,
-        )
-        return ResamplingResult(results=results, metadata=metadata)
-
     estimable_matrix = prepared.values[:, estimable]
-    estimable_observed_abs = np.abs(observed[estimable])
     exact = total_unique <= int(exact_enumeration_limit)
     if exact:
         null_iterator = _group_null_statistics_exact(
@@ -1122,117 +1022,14 @@ def run_group_label_permutation_max_t(
             n_resamples=int(n_resamples),
             seed=int(seed),
         )
-    planned_draws = total_unique if exact else int(n_resamples)
-    raw_counts, max_counts, completed, cancelled = _count_null_exceedances(
-        estimable_observed_abs,
-        null_iterator,
-        planned_draws=planned_draws,
-        cancel_check=cancel_check,
-        progress_callback=progress_callback,
+    return _finish_max_t_family(
+        result_rows, family,
+        observed=observed, estimable=estimable, null_iterator=null_iterator,
+        total_unique=total_unique, exact=exact,
+        no_estimable_message="No declared cell had two groups with a finite standard error.",
+        exact_count_convention="exact exceedance count divided by all unique participant label assignments",
+        cancel_check=cancel_check, progress_callback=progress_callback,
     )
-    if cancelled:
-        estimable_index = 0
-        for index, is_estimable in enumerate(estimable):
-            if not is_estimable:
-                continue
-            result_rows[index].update(
-                {
-                    "raw_exceedances": int(raw_counts[estimable_index]),
-                    "max_t_exceedances": int(max_counts[estimable_index]),
-                    "inference_status": "cancelled",
-                    "status_code": "cancelled",
-                }
-            )
-            estimable_index += 1
-        results = pd.DataFrame(result_rows)
-        for column, value in (
-            ("family_id", str(family_id).strip()),
-            ("family_label", str(family_label).strip()),
-            ("family_size", family_size),
-            ("adjustment_method", "single_step_max_abs_t_fwer"),
-            ("alpha", float(alpha)),
-            ("interpretation_role", selection["interpretation_role"]),
-        ):
-            results[column] = value
-        metadata = _metadata_frame(
-            method=method,
-            overall_status="cancelled",
-            status_code="cancelled",
-            status_message=(
-                "Resampling was cancelled; partial exceedance counts are not "
-                "reported as inferential p-values."
-            ),
-            seed=int(seed),
-            requested_draws=int(n_resamples),
-            completed_draws=completed,
-            resampling_mode="exact" if exact else "monte_carlo",
-            total_unique_transformations=total_unique,
-            null_statistic_definition=null_definition,
-            family_id=str(family_id).strip(),
-            family_label=str(family_label).strip(),
-            family_size=family_size,
-            alpha=float(alpha),
-            p_value_count_convention="not_computed_cancelled",
-            selection=selection,
-        )
-        return ResamplingResult(results=results, metadata=metadata)
-    p_raw = _resampling_p_values(raw_counts, completed=completed, exact=exact)
-    p_adjusted = _resampling_p_values(max_counts, completed=completed, exact=exact)
-
-    estimable_index = 0
-    for index, is_estimable in enumerate(estimable):
-        if not is_estimable:
-            continue
-        result_rows[index].update(
-            {
-                "p_raw_resampling": float(p_raw[estimable_index]),
-                "p_adjusted_max_t": float(p_adjusted[estimable_index]),
-                "reject_adjusted": bool(p_adjusted[estimable_index] <= alpha),
-                "raw_exceedances": int(raw_counts[estimable_index]),
-                "max_t_exceedances": int(max_counts[estimable_index]),
-            }
-        )
-        estimable_index += 1
-
-    results = pd.DataFrame(result_rows)
-    for column, value in (
-        ("family_id", str(family_id).strip()),
-        ("family_label", str(family_label).strip()),
-        ("family_size", family_size),
-        ("adjustment_method", "single_step_max_abs_t_fwer"),
-        ("alpha", float(alpha)),
-        ("interpretation_role", selection["interpretation_role"]),
-    ):
-        results[column] = value
-    p_convention = (
-        "exact exceedance count divided by all unique participant label assignments"
-        if exact
-        else "Monte Carlo plus-one: (1 + exceedances) / (draws_completed + 1)"
-    )
-    partial = family_size != len(result_rows)
-    metadata = _metadata_frame(
-        method=method,
-        overall_status="estimated_with_nonestimable_cells" if partial else "estimated",
-        status_code="partial_family" if partial else "ok",
-        status_message=(
-            "Maximum-statistic p-values were computed across estimable cells only."
-            if partial
-            else "Maximum-statistic p-values were computed across all declared cells."
-        ),
-        seed=int(seed),
-        requested_draws=int(n_resamples),
-        completed_draws=completed,
-        resampling_mode="exact" if exact else "monte_carlo",
-        total_unique_transformations=total_unique,
-        null_statistic_definition=null_definition,
-        family_id=str(family_id).strip(),
-        family_label=str(family_label).strip(),
-        family_size=family_size,
-        alpha=float(alpha),
-        p_value_count_convention=p_convention,
-        selection=selection,
-    )
-    return ResamplingResult(results=results, metadata=metadata)
 
 
 __all__ = [

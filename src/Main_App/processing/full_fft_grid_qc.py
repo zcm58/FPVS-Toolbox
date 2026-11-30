@@ -8,7 +8,6 @@ locked harmonic-selection calculation.
 
 from __future__ import annotations
 
-from collections import Counter
 from dataclasses import dataclass
 from fractions import Fraction
 from functools import lru_cache
@@ -19,6 +18,11 @@ from typing import Mapping, Sequence
 from xml.etree import ElementTree
 import zipfile
 
+from Main_App.processing.grid_compatibility import (
+    compatible_with_exclusions,
+    strict_majority_cycles,
+    unresolved_grid_conflict,
+)
 from Main_App.processing.frequency_domain_qc import (
     active_frequency_domain_exclusions,
 )
@@ -131,19 +135,7 @@ class FullFftGridAudit:
     def has_unresolved_grid_conflict(self) -> bool:
         """Return whether active valid workbooks have multiple grids but no mode."""
 
-        return (
-            self.reference_oddball_cycles is None
-            and len(
-                {
-                    observation.oddball_cycles
-                    for observation in self.observations
-                    if not observation.already_excluded
-                    and observation.issue is None
-                    and observation.oddball_cycles is not None
-                }
-            )
-            > 1
-        )
+        return unresolved_grid_conflict(self.reference_oddball_cycles, self.observations)
 
     def is_compatible_with_exclusions(
         self,
@@ -153,38 +145,8 @@ class FullFftGridAudit:
     ) -> bool:
         """Return whether a proposed cohort has one valid FullFFT grid."""
 
-        excluded_pairs = {
-            (str(participant).strip().casefold(), str(condition).strip().casefold())
-            for participant, conditions in exclusions.items()
-            for condition in conditions
-            if str(participant).strip() and str(condition).strip()
-        }
-        excluded_recording_pairs = {
-            (str(recording).strip().casefold(), str(condition).strip().casefold())
-            for recording, conditions in (recording_exclusions or {}).items()
-            for condition in conditions
-            if str(recording).strip() and str(condition).strip()
-        }
-        active = tuple(
-            observation
-            for observation in self.observations
-            if observation.participant_pair_key not in excluded_pairs
-            and (
-                observation.recording_pair_key is None
-                or observation.recording_pair_key not in excluded_recording_pairs
-            )
-        )
-        if not active or any(observation.issue is not None for observation in active):
-            return False
-        return (
-            len(
-                {
-                    observation.oddball_cycles
-                    for observation in active
-                    if observation.oddball_cycles is not None
-                }
-            )
-            == 1
+        return compatible_with_exclusions(
+            self.observations, exclusions, recording_exclusions, skip_already_excluded=False
         )
 
 
@@ -336,21 +298,7 @@ def strict_majority_oddball_cycles(
 ) -> tuple[int | None, int, int]:
     """Return a unique strict-majority grid from active valid observations."""
 
-    cycles = [
-        int(observation.oddball_cycles)
-        for observation in observations
-        if not observation.already_excluded
-        and observation.issue is None
-        and observation.oddball_cycles is not None
-    ]
-    total = len(cycles)
-    if total < 2:
-        return None, 0, total
-    counts = Counter(cycles)
-    reference, support = counts.most_common(1)[0]
-    if support < 2 or support * 2 <= total:
-        return None, support, total
-    return int(reference), int(support), total
+    return strict_majority_cycles(observations)
 
 
 def _inspect_workbook_grid(

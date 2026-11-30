@@ -35,9 +35,6 @@ from Main_App.projects.experimental_qc_settings import (
     SUMMED_BCA_SCREENING_BRIEF_TEXT,
     SummedBcaScreeningSettings,
 )
-from Main_App.projects.preprocessing_settings import (
-    normalize_preprocessing_settings,
-)
 
 logger = logging.getLogger(__name__)
 
@@ -3098,12 +3095,7 @@ def _find_first_bca_columns(
 
 
 def _harmonic_selection_settings(project: Any) -> Any:
-    from Main_App.processing.harmonic_settings import (
-        GROUP_SIGNIFICANT_ELECTRODE_SCOPE_ROI_UNION,
-        GROUP_SIGNIFICANT_POLICY_NAME,
-        GROUP_SIGNIFICANT_SUMMATION_THROUGH_HIGHEST,
-        normalize_dv_policy,
-    )
+    from Main_App.processing.harmonic_settings import harmonic_policy_from_preprocessing
 
     raw_preprocessing: Mapping[str, object] = (
         getattr(project, "preprocessing", {}) or {}
@@ -3119,56 +3111,7 @@ def _harmonic_selection_settings(project: Any) -> Any:
             manifest.get("preprocessing"), Mapping
         ):
             raw_preprocessing = manifest["preprocessing"]
-    try:
-        preprocessing = normalize_preprocessing_settings(raw_preprocessing)
-    except ValueError:
-        preprocessing = normalize_preprocessing_settings({})
-    policy: dict[str, object] = {
-        "name": preprocessing.get(
-            "harmonic_selection_policy",
-            GROUP_SIGNIFICANT_POLICY_NAME,
-        ),
-        "harmonic_selection_profile": raw_preprocessing.get(
-            "harmonic_selection_profile"
-        ),
-        "harmonic_selection_profile_version": raw_preprocessing.get(
-            "harmonic_selection_profile_version"
-        ),
-        "fixed_harmonic_frequencies_hz": preprocessing.get(
-            "fixed_harmonic_frequencies_hz",
-            "",
-        ),
-        "fixed_harmonic_input_mode": raw_preprocessing.get(
-            "fixed_harmonic_input_mode"
-        ),
-        "fixed_harmonic_upper_harmonic_index": raw_preprocessing.get(
-            "fixed_harmonic_upper_harmonic_index"
-        ),
-        "fixed_harmonic_upper_frequency_hz": raw_preprocessing.get(
-            "fixed_harmonic_upper_frequency_hz"
-        ),
-        "fixed_harmonic_auto_exclude_base": preprocessing.get(
-            "fixed_harmonic_auto_exclude_base",
-            True,
-        ),
-        "group_significant_selection_electrodes": raw_preprocessing.get(
-            "group_significant_selection_electrodes"
-        ),
-        "group_significant_summation_method": preprocessing.get(
-            "group_significant_summation_method",
-            GROUP_SIGNIFICANT_SUMMATION_THROUGH_HIGHEST,
-        ),
-    }
-    if "group_significant_electrode_scope" in raw_preprocessing:
-        policy["group_significant_electrode_scope"] = raw_preprocessing[
-            "group_significant_electrode_scope"
-        ]
-    elif raw_preprocessing.get("harmonic_selection_profile") in (None, ""):
-        policy["group_significant_electrode_scope"] = preprocessing.get(
-            "group_significant_electrode_scope",
-            GROUP_SIGNIFICANT_ELECTRODE_SCOPE_ROI_UNION,
-        )
-    return normalize_dv_policy(policy)
+    return harmonic_policy_from_preprocessing(raw_preprocessing, use_threshold_overrides=False)
 
 
 def _recording_assignments_from_index(

@@ -3,16 +3,9 @@ from __future__ import annotations
 from typing import Mapping, Sequence
 
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import (
-    QAbstractItemView,
-    QDialog,
-    QDialogButtonBox,
-    QHeaderView,
-    QLabel,
-    QTableWidget,
-    QTableWidgetItem,
-    QVBoxLayout,
-)
+from PySide6.QtWidgets import QDialog, QTableWidgetItem
+
+from Main_App.gui.recording_qc_table import create_qc_table, finish_qc_table, set_read_only_values
 
 from Main_App.processing.removed_electrode_detection import (
     normalize_manual_removed_electrodes_map,
@@ -63,54 +56,16 @@ class ManualRemovedElectrodesDialog(QDialog):
             normalized,
         )
 
-        layout = QVBoxLayout(self)
-        layout.setContentsMargins(12, 12, 12, 12)
-        layout.setSpacing(10)
-
-        prompt = QLabel(
-            prompt_text
-            or (
+        self.table = create_qc_table(
+            self, name="manual_removed_electrodes_table", value_header="Removed electrodes",
+            participant_count=len(pids), recording_count=len(self._recording_rows),
+            width=620, recording_width=1120, prompt=prompt_text or (
                 "List electrodes physically removed before recording. A participant's list "
                 "applies to all visits unless you check an override for a recording."
                 if self._recording_mode
                 else "Enter electrodes that were physically removed before recording."
             ),
-            self,
         )
-        prompt.setWordWrap(True)
-        layout.addWidget(prompt)
-
-        if self._recording_mode:
-            self.resize(1120, 560)
-            headers = (
-                "Participant",
-                "Recording",
-                "Session / phase-at-visit",
-                "Visit",
-                "Group",
-                "Scope",
-                "Removed electrodes",
-            )
-            row_count = len(pids) + len(self._recording_rows)
-        else:
-            self.resize(620, 420)
-            headers = ("Participant", "Removed electrodes")
-            row_count = len(pids)
-        self.table = QTableWidget(row_count, len(headers), self)
-        self.table.setObjectName("manual_removed_electrodes_table")
-        self.table.setHorizontalHeaderLabels(list(headers))
-        self.table.setSelectionBehavior(QAbstractItemView.SelectRows)
-        self.table.setSelectionMode(QAbstractItemView.SingleSelection)
-        self.table.setAlternatingRowColors(True)
-        self.table.verticalHeader().setVisible(False)
-        header = self.table.horizontalHeader()
-        for column in range(len(headers)):
-            header.setSectionResizeMode(
-                column,
-                QHeaderView.Stretch
-                if column == len(headers) - 1
-                else QHeaderView.ResizeToContents,
-            )
 
         if self._recording_mode:
             group_by_participant = {
@@ -127,7 +82,7 @@ class ManualRemovedElectrodesDialog(QDialog):
                     group_by_participant.get(pid.casefold(), "Unknown"),
                     "Participant-wide fallback",
                 )
-                _set_read_only_values(self.table, table_row, values)
+                set_read_only_values(self.table, table_row, values)
                 electrodes = normalized.get(pid) or _casefold_lookup(normalized, pid)
                 self.table.setItem(
                     table_row,
@@ -146,15 +101,15 @@ class ManualRemovedElectrodesDialog(QDialog):
                     str(identity.visit_index or "—"),
                     identity.group_label,
                 )
-                _set_read_only_values(self.table, table_row, values)
+                set_read_only_values(self.table, table_row, values)
                 if not recording_id:
-                    _set_read_only_values(
+                    set_read_only_values(
                         self.table,
                         table_row,
                         ("Coverage only", ""),
                         start_column=5,
                     )
-                    for column in range(len(headers)):
+                    for column in range(self.table.columnCount()):
                         item = self.table.item(table_row, column)
                         if item is not None:
                             item.setToolTip(
@@ -198,21 +153,9 @@ class ManualRemovedElectrodesDialog(QDialog):
                 electrodes = normalized.get(pid) or _casefold_lookup(normalized, pid)
                 self.table.setItem(row, 1, QTableWidgetItem(", ".join(electrodes)))
 
-        self.table.resizeRowsToContents()
-        layout.addWidget(self.table, 1)
-
-        buttons = QDialogButtonBox(
-            QDialogButtonBox.Save | QDialogButtonBox.Cancel,
-            parent=self,
+        finish_qc_table(
+            self, self.table, actions_name="manual_removed_electrodes_actions", accept_label=accept_label,
         )
-        buttons.setObjectName("manual_removed_electrodes_actions")
-        buttons.accepted.connect(self.accept)
-        buttons.rejected.connect(self.reject)
-        if accept_label:
-            accept_button = buttons.button(QDialogButtonBox.Save)
-            if accept_button is not None:
-                accept_button.setText(accept_label)
-        layout.addWidget(buttons)
 
     def manual_removed_electrodes(self) -> dict[str, list[str]]:
         """Return all PID entries from the editable table."""
@@ -279,19 +222,6 @@ def _casefold_key(values: Mapping[str, object], key: str) -> str | None:
         if candidate.casefold() == folded:
             return candidate
     return None
-
-
-def _set_read_only_values(
-    table: QTableWidget,
-    row: int,
-    values: Sequence[object],
-    *,
-    start_column: int = 0,
-) -> None:
-    for offset, value in enumerate(values):
-        item = QTableWidgetItem(str(value))
-        item.setFlags(item.flags() & ~Qt.ItemIsEditable)
-        table.setItem(row, start_column + offset, item)
 
 
 __all__ = ["ManualRemovedElectrodesDialog"]

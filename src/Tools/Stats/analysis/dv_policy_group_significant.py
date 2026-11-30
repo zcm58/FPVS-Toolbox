@@ -16,7 +16,12 @@ from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional, Seque
 import numpy as np
 import pandas as pd
 
-from Main_App.processing.roi_settings import build_roi_definition_snapshot
+from Tools.Stats.data.bca_release import (
+    released_roi_definitions,
+    released_workbook_cells,
+    require_matching_coverage_workbook as _require_matching_coverage_workbook,
+    unavailable_coverage_provenance,
+)
 from Main_App.processing.roi_coverage import recorded_montage_unavailable_roi_reasons
 from Main_App.processing.spectral_eligibility import (
     QC14_NOISE_CANDIDATE_OFFSETS,
@@ -2496,44 +2501,12 @@ def _prepare_group_significant_bca_data(
         log_func("No ROIs defined or available.")
         return None
     if final_coverage is not None:
-        frozen_rois = {
-            roi.name: list(roi.electrodes)
-            for roi in final_coverage.roi_snapshot.rois
-        }
-        normalized_rois = build_roi_definition_snapshot(rois_map).as_mapping()
-        if normalized_rois != frozen_rois:
-            raise RuntimeError(
-                "Group Summed BCA ROI definitions differ from the current frozen "
-                "QC-21 snapshot. Rerun post-processing."
-            )
-        rois_map = normalized_rois
+        rois_map = released_roi_definitions(final_coverage, rois_map, context="Group Summed BCA")
 
-    coverage_cells: dict[tuple[str, str], object] = {}
-    released_subject_data: dict[str, dict[str, str]] = {}
-    if final_coverage is not None:
-        for pid in subjects:
-            for cond_name in conditions:
-                coverage_cell = final_coverage.cell_for(pid, cond_name)
-                if coverage_cell is None:
-                    raise RuntimeError(
-                        "Group Summed BCA lacks final QC-21 coverage for "
-                        f"{pid}/{cond_name}."
-                    )
-                coverage_cells[(str(pid).casefold(), str(cond_name).casefold())] = (
-                    coverage_cell
-                )
-                if (
-                    coverage_cell.source_evidence is None
-                    or coverage_cell.downstream_cell_excluded
-                ):
-                    continue
-                released_subject_data.setdefault(pid, {})[cond_name] = (
-                    _require_matching_coverage_workbook(
-                        coverage_cell,
-                        subject_data.get(pid, {}).get(cond_name),
-                        context="Group Summed BCA",
-                    )
-                )
+    coverage_cells, released_subject_data = released_workbook_cells(
+        final_coverage, subjects, conditions, subject_data, context="Group Summed BCA",
+        match_workbook=_require_matching_coverage_workbook,
+    )
 
     started = perf_counter()
     if project_root in (None, ""):
@@ -3129,65 +3102,16 @@ def _plan_required_full_fft_columns(
     )
 
 
-def _require_matching_coverage_workbook(
-    coverage_cell: Any,
-    supplied_path: object,
-    *,
-    context: str,
-) -> str:
-    if not supplied_path:
-        raise RuntimeError(
-            f"{context} requires the released workbook path for "
-            f"{coverage_cell.recording_id}/{coverage_cell.condition_label}."
-        )
-    expected = Path(str(coverage_cell.workbook_path)).expanduser().resolve(
-        strict=False
-    )
-    supplied = Path(str(supplied_path)).expanduser().resolve(strict=False)
-    if supplied != expected:
-        raise RuntimeError(
-            f"{context} received a workbook path different from final QC-21 "
-            f"coverage for {coverage_cell.recording_id}/"
-            f"{coverage_cell.condition_label}."
-        )
-    if not expected.is_file():
-        raise RuntimeError(f"{context} released workbook is missing: {expected}")
-    return str(expected)
-
-
 def _unavailable_coverage_provenance(
     coverage_cell: Any,
     *,
     rois: Mapping[str, Sequence[str]],
     selected_columns: Sequence[str],
 ) -> dict[str, dict[str, object]]:
-    reasons = tuple(coverage_cell.decision_reason_codes) or (
-        f"recording_condition_{coverage_cell.outcome_status}",
+    return unavailable_coverage_provenance(
+        coverage_cell, policy_id=GROUP_SIGNIFICANT_POLICY_ID, rois=rois,
+        selected_columns=selected_columns, sheet_name="BCA (uV)",
     )
-    membership_by_name = {
-        membership.roi_name.casefold(): membership
-        for membership in coverage_cell.roi_memberships
-    }
-    result: dict[str, dict[str, object]] = {}
-    for roi_name, channels in rois.items():
-        expected = [str(channel).strip().upper() for channel in channels]
-        membership = membership_by_name.get(str(roi_name).casefold())
-        result[str(roi_name)] = {
-            "source_file": coverage_cell.workbook_path or None,
-            "sheet": "BCA (uV)",
-            "row_label": expected,
-            "col_label": list(selected_columns),
-            "raw_cell": None,
-            "harmonic_policy": GROUP_SIGNIFICANT_POLICY_ID,
-            "roi_coverage_status": "unavailable",
-            "expected_electrodes": expected,
-            "excluded_electrodes": list(
-                membership.excluded_channels if membership is not None else ()
-            ),
-            "used_electrodes": [],
-            "decision_reason_codes": list(reasons),
-        }
-    return result
 
 
 def _resolve_group_oddball_frequency(

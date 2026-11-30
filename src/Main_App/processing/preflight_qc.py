@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections import Counter, defaultdict
+from collections import defaultdict
 from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass, replace
@@ -19,6 +19,12 @@ from typing import Any, Callable, Iterator, Mapping, Sequence
 import mne
 import numpy as np
 
+from Main_App.processing.grid_compatibility import (
+    compatible_with_exclusions,
+    excluded_condition_keys,
+    strict_majority_cycles,
+    unresolved_grid_conflict,
+)
 from Main_App.io import load_utils
 from Main_App.io.acquisition_metadata import (
     configured_channel_limit,
@@ -428,17 +434,7 @@ class PreflightConditionCropGridAudit:
 
     @property
     def review_candidates(self) -> tuple[PreflightConditionCropObservation, ...]:
-        if self.reference_oddball_cycles is None:
-            valid_grids = {
-                observation.oddball_cycles
-                for observation in self.observations
-                if not observation.already_excluded
-                and observation.issue is None
-                and observation.oddball_cycles is not None
-            }
-            unresolved_conflict = len(valid_grids) > 1
-        else:
-            unresolved_conflict = False
+        unresolved_conflict = self.has_unresolved_grid_conflict
         return tuple(
             observation
             for observation in self.observations
@@ -477,19 +473,7 @@ class PreflightConditionCropGridAudit:
 
     @property
     def has_unresolved_grid_conflict(self) -> bool:
-        return (
-            self.reference_oddball_cycles is None
-            and len(
-                {
-                    observation.oddball_cycles
-                    for observation in self.observations
-                    if not observation.already_excluded
-                    and observation.issue is None
-                    and observation.oddball_cycles is not None
-                }
-            )
-            > 1
-        )
+        return unresolved_grid_conflict(self.reference_oddball_cycles, self.observations)
 
     def is_compatible_with_exclusions(
         self,
@@ -497,39 +481,8 @@ class PreflightConditionCropGridAudit:
         *,
         recording_exclusions: Mapping[str, Sequence[str]] | None = None,
     ) -> bool:
-        excluded_pairs = {
-            (str(participant).strip().casefold(), str(condition).strip().casefold())
-            for participant, conditions in exclusions.items()
-            for condition in conditions
-            if str(participant).strip() and str(condition).strip()
-        }
-        excluded_recording_pairs = {
-            (str(recording).strip().casefold(), str(condition).strip().casefold())
-            for recording, conditions in (recording_exclusions or {}).items()
-            for condition in conditions
-            if str(recording).strip() and str(condition).strip()
-        }
-        active = tuple(
-            observation
-            for observation in self.observations
-            if not observation.already_excluded
-            and observation.participant_pair_key not in excluded_pairs
-            and (
-                observation.recording_pair_key is None
-                or observation.recording_pair_key not in excluded_recording_pairs
-            )
-        )
-        if not active or any(observation.issue is not None for observation in active):
-            return False
-        return (
-            len(
-                {
-                    observation.oddball_cycles
-                    for observation in active
-                    if observation.oddball_cycles is not None
-                }
-            )
-            == 1
+        return compatible_with_exclusions(
+            self.observations, exclusions, recording_exclusions, skip_already_excluded=True
         )
 
 
@@ -549,25 +502,13 @@ def build_preflight_condition_crop_grid_audit(
         for participant in excluded_participants
         if str(participant).strip()
     }
-    excluded_pair_keys = {
-        (str(participant).strip().casefold(), str(condition).strip().casefold())
-        for participant, conditions in (
-            excluded_participant_conditions or {}
-        ).items()
-        for condition in conditions
-        if str(participant).strip() and str(condition).strip()
-    }
+    excluded_pair_keys = excluded_condition_keys(excluded_participant_conditions or {})
     excluded_recording_keys = {
         str(recording).strip().casefold()
         for recording in excluded_recordings
         if str(recording).strip()
     }
-    excluded_recording_pair_keys = {
-        (str(recording).strip().casefold(), str(condition).strip().casefold())
-        for recording, conditions in (excluded_recording_conditions or {}).items()
-        for condition in conditions
-        if str(recording).strip() and str(condition).strip()
-    }
+    excluded_recording_pair_keys = excluded_condition_keys(excluded_recording_conditions or {})
     observations: list[PreflightConditionCropObservation] = []
     for result in scan.results:
         if result.participant_id.casefold() in excluded_participant_keys:
@@ -624,21 +565,7 @@ def build_preflight_condition_crop_grid_audit(
         )
     )
 
-    active_cycles = [
-        int(observation.oddball_cycles)
-        for observation in observations
-        if not observation.already_excluded
-        and observation.issue is None
-        and observation.oddball_cycles is not None
-    ]
-    total = len(active_cycles)
-    reference: int | None = None
-    support = 0
-    if total >= 2:
-        counts = Counter(active_cycles)
-        candidate, support = counts.most_common(1)[0]
-        if support >= 2 and support * 2 > total:
-            reference = int(candidate)
+    reference, support, total = strict_majority_cycles(observations)
     return PreflightConditionCropGridAudit(
         observations=tuple(observations),
         reference_oddball_cycles=reference,

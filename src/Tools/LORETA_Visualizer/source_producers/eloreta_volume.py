@@ -62,9 +62,14 @@ from Tools.LORETA_Visualizer.source_producers.l2_mne_hauk_zscore import (
     PARTICIPANT_ZSCORE_AGGREGATION_METHOD_IDS,
     PARTICIPANT_ZSCORE_AGGREGATION_TRIMMED_MEAN,
 )
+from Tools.LORETA_Visualizer.source_producers.source_cluster_metadata import (
+    cluster_mask_status as _cluster_mask_status,
+    cluster_manifest_entry_metadata,
+    cluster_payload_metadata,
+)
 from Tools.LORETA_Visualizer.source_producers.source_space_statistics import (
     CLUSTER_MASK_ALGORITHM_VERSION,
-    cluster_inference_metadata,
+    cluster_inference_metadata as cluster_inference_metadata,
     CLUSTER_TAIL_POSITIVE,
     SourceSpaceClusterPermutationResult,
     compute_source_space_cluster_permutation_mask,
@@ -1042,71 +1047,10 @@ def _cluster_payload_metadata(
     config: ELORETAVolumeZScoreConfig,
     participant_count: int | None = None,
 ) -> dict[str, Any]:
-    if not config.cluster_mask_enabled:
-        return {
-            "cluster_mask": CLUSTER_MASK_STATUS_DISABLED,
-            "cluster_mask_primary_display": False,
-            "cluster_mask_method": "none",
-        }
-    if cluster_result is None:
-        if participant_count is not None and int(participant_count) < 2:
-            return {
-                "cluster_mask": "none",
-                "cluster_mask_status": CLUSTER_MASK_STATUS_INSUFFICIENT_PARTICIPANTS,
-                "cluster_mask_primary_display": False,
-                "cluster_mask_method": "none",
-                "cluster_mask_requested": True,
-                "cluster_mask_participant_count": int(participant_count),
-                "cluster_mask_minimum_participant_count": 2,
-                "cluster_mask_unavailable_reason": (
-                    "At least two participant maps are required for a one-sample "
-                    "cluster permutation test."
-                ),
-            }
-        return {
-            "cluster_mask": "none",
-            "cluster_mask_primary_display": False,
-            "cluster_mask_method": "none",
-        }
-    retained = np.flatnonzero(cluster_result.mask).astype(int)
-    significant_clusters = cluster_result.significant_clusters
-    return {
-        "cluster_mask": "source_space_cluster_permutation",
-        "cluster_mask_status": cluster_result.status,
-        **cluster_inference_metadata(cluster_result),
-        **source_inference_qualification_metadata(config.metadata.get("harmonic_selection")),
-        "cluster_mask_primary_display": True,
-        "cluster_mask_method": _cluster_mask_method_label(cluster_result.tail),
-        "cluster_mask_source_space_kind": "volume",
-        "cluster_adjacency_source": "mne.spatial_src_adjacency_or_equivalent",
-        "cluster_mask_publication_alignment": "Hauk-informed exploratory sign-flip strategy; spectral-null calibration unverified",
-        "cluster_mask_note": (
-            "Renderer uses this producer-computed source-space mask as the primary "
-            "exploratory eLORETA volume display mask; spectral-null error control remains unverified."
-        ),
-        "cluster_mask_source_indices": [int(index) for index in retained],
-        "cluster_mask_source_index_count": int(len(retained)),
-        "cluster_mask_source_count": int(len(cluster_result.mask)),
-        "cluster_forming_statistic": "one_sample_t_against_zero",
-        "cluster_forming_tail": cluster_result.tail,
-        "cluster_forming_p_value": float(cluster_result.cluster_forming_p_value),
-        "cluster_forming_threshold": float(cluster_result.cluster_forming_threshold),
-        "cluster_alpha": float(cluster_result.cluster_alpha),
-        "cluster_permutation_count": int(cluster_result.permutation_count),
-        "cluster_permutation_seed": int(cluster_result.permutation_seed),
-        "cluster_candidate_count": int(len(cluster_result.clusters)),
-        "cluster_significant_cluster_count": int(len(significant_clusters)),
-        "cluster_significant_clusters": [
-            {
-                "cluster_id": int(cluster.cluster_id),
-                "tail": str(cluster.tail),
-                "source_count": int(len(cluster.source_indices)),
-                "cluster_mass": float(cluster.cluster_mass),
-                "p_value": float(cluster.p_value),
-            }
-            for cluster in significant_clusters
-        ],
-    }
+    return cluster_payload_metadata(
+        cluster_result, config=config, participant_count=participant_count,
+        volume=True, method_label=_cluster_mask_method_label,
+    )
 
 
 def _cluster_manifest_entry_metadata(
@@ -1115,58 +1059,10 @@ def _cluster_manifest_entry_metadata(
     config: ELORETAVolumeZScoreConfig,
     participant_count: int,
 ) -> dict[str, Any]:
-    if not config.cluster_mask_enabled:
-        return {
-            "cluster_mask": CLUSTER_MASK_STATUS_DISABLED,
-            "cluster_mask_status": CLUSTER_MASK_STATUS_DISABLED,
-            "cluster_mask_source_index_count": 0,
-            "cluster_significant_cluster_count": 0,
-        }
-    if cluster_result is None:
-        if int(participant_count) < 2:
-            return {
-                "cluster_mask": "none",
-                "cluster_mask_status": CLUSTER_MASK_STATUS_INSUFFICIENT_PARTICIPANTS,
-                "cluster_mask_requested": True,
-                "cluster_mask_participant_count": int(participant_count),
-                "cluster_mask_minimum_participant_count": 2,
-                "cluster_mask_source_index_count": 0,
-                "cluster_significant_cluster_count": 0,
-            }
-        return {
-            "cluster_mask": "none",
-            "cluster_mask_source_index_count": 0,
-            "cluster_significant_cluster_count": 0,
-        }
-    return {
-        "cluster_mask": "source_space_cluster_permutation",
-        "cluster_mask_status": cluster_result.status,
-        **cluster_inference_metadata(cluster_result),
-        **source_inference_qualification_metadata(config.metadata.get("harmonic_selection")),
-        "cluster_mask_source_index_count": int(np.count_nonzero(cluster_result.mask)),
-        "cluster_mask_source_count": int(len(cluster_result.mask)),
-        "cluster_significant_cluster_count": int(len(cluster_result.significant_clusters)),
-        "cluster_forming_p_value": float(cluster_result.cluster_forming_p_value),
-        "cluster_forming_tail": cluster_result.tail,
-        "cluster_forming_threshold": float(cluster_result.cluster_forming_threshold),
-        "cluster_alpha": float(cluster_result.cluster_alpha),
-        "cluster_permutation_count": int(cluster_result.permutation_count),
-    }
-
-
-def _cluster_mask_status(
-    cluster_result: SourceSpaceClusterPermutationResult | None,
-    *,
-    config: ELORETAVolumeZScoreConfig,
-    participant_count: int,
-) -> str:
-    if not config.cluster_mask_enabled:
-        return CLUSTER_MASK_STATUS_DISABLED
-    if cluster_result is not None:
-        return str(cluster_result.status)
-    if int(participant_count) < 2:
-        return CLUSTER_MASK_STATUS_INSUFFICIENT_PARTICIPANTS
-    return "not_computed"
+    return cluster_manifest_entry_metadata(
+        cluster_result, config=config, participant_count=participant_count,
+        count_field="cluster_mask_source_index_count",
+    )
 
 
 def _participant_summary_payload_metadata(

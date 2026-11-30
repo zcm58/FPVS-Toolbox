@@ -10,6 +10,7 @@ import json
 from pathlib import Path
 from typing import Any
 
+from Main_App.io.result_manifest import result_artifact_identity as _artifact_identity
 from Main_App.processing.expected_processing_ledger import (
     EXPECTED_CELL_ACTION_EXCLUDE_CONDITION,
     EXPECTED_CELL_ACTION_EXCLUDE_RECORDING,
@@ -53,22 +54,6 @@ def _canonical_json(value: Any) -> str:
 
 def _fingerprint(value: Mapping[str, Any]) -> str:
     return hashlib.sha256(_canonical_json(value).encode("utf-8")).hexdigest()
-
-
-def _artifact_identity(path: Path) -> dict[str, object] | None:
-    if not path.is_file():
-        return None
-    digest = hashlib.sha256()
-    with path.open("rb") as stream:
-        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
-            digest.update(chunk)
-    stat = path.stat()
-    return {
-        "path": str(path.resolve()),
-        "size": int(stat.st_size),
-        "mtime_ns": int(stat.st_mtime_ns),
-        "sha256": digest.hexdigest(),
-    }
 
 
 def _receipt_is_current(value: Mapping[str, Any]) -> bool:

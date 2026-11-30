@@ -2,6 +2,12 @@
 
 The active desktop UI is PySide6.
 
+The manual participant-exclusion and removed-electrode editors share their
+table layout and actions in `recording_qc_table.py`. Each dialog owns its
+row values and selection rules. Processing setup and the two preflight review
+paths use `manual_electrode_review.py` to save the project and then update the
+current run's electrode parameters.
+
 The main window resolves optional tool window classes on first use. The
 six deferred exports keep their public class identities and the page factories
 continue to own project binding and widget reuse. The native packaged smoke

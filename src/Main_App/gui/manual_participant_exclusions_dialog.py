@@ -3,16 +3,9 @@ from __future__ import annotations
 from typing import Sequence
 
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import (
-    QAbstractItemView,
-    QDialog,
-    QDialogButtonBox,
-    QHeaderView,
-    QLabel,
-    QTableWidget,
-    QTableWidgetItem,
-    QVBoxLayout,
-)
+from PySide6.QtWidgets import QDialog, QTableWidgetItem
+
+from Main_App.gui.recording_qc_table import create_qc_table, finish_qc_table, set_read_only_values
 
 from Main_App.projects.preprocessing_settings import (
     normalize_manual_excluded_participants,
@@ -60,53 +53,16 @@ class ManualParticipantExclusionsDialog(QDialog):
             excluded,
         )
 
-        layout = QVBoxLayout(self)
-        layout.setContentsMargins(12, 12, 12, 12)
-        layout.setSpacing(10)
-
-        prompt = QLabel(
-            (
+        self.table = create_qc_table(
+            self, name="manual_participant_exclusions_table", value_header="Exclude from processing",
+            participant_count=len(pids), recording_count=len(self._recording_rows),
+            width=520, recording_width=1080, prompt=(
                 "Exclude all visits for a participant or individual recordings. "
                 "Missing visits appear for coverage only. Raw BDF files are kept."
                 if self._recording_mode
                 else "Excluded participants are skipped during processing. Raw BDF files are kept."
             ),
-            self,
         )
-        prompt.setWordWrap(True)
-        layout.addWidget(prompt)
-
-        if self._recording_mode:
-            self.resize(1080, 560)
-            headers = (
-                "Participant",
-                "Recording",
-                "Session / phase-at-visit",
-                "Visit",
-                "Group",
-                "Scope",
-                "Exclude from processing",
-            )
-            row_count = len(pids) + len(self._recording_rows)
-        else:
-            self.resize(520, 420)
-            headers = ("Participant", "Exclude from processing")
-            row_count = len(pids)
-        self.table = QTableWidget(row_count, len(headers), self)
-        self.table.setObjectName("manual_participant_exclusions_table")
-        self.table.setHorizontalHeaderLabels(list(headers))
-        self.table.setSelectionBehavior(QAbstractItemView.SelectRows)
-        self.table.setSelectionMode(QAbstractItemView.SingleSelection)
-        self.table.setAlternatingRowColors(True)
-        self.table.verticalHeader().setVisible(False)
-        header = self.table.horizontalHeader()
-        for column in range(len(headers)):
-            header.setSectionResizeMode(
-                column,
-                QHeaderView.Stretch
-                if column == len(headers) - 1
-                else QHeaderView.ResizeToContents,
-            )
 
         if self._recording_mode:
             group_by_participant = {
@@ -115,7 +71,7 @@ class ManualParticipantExclusionsDialog(QDialog):
             }
             table_row = 0
             for pid in pids:
-                _set_read_only_values(
+                set_read_only_values(
                     self.table,
                     table_row,
                     (
@@ -137,7 +93,7 @@ class ManualParticipantExclusionsDialog(QDialog):
 
             for identity in self._recording_rows:
                 recording_id = str(identity.recording_id or "").strip()
-                _set_read_only_values(
+                set_read_only_values(
                     self.table,
                     table_row,
                     (
@@ -174,17 +130,9 @@ class ManualParticipantExclusionsDialog(QDialog):
                     _check_item(pid.casefold() in excluded_lookup),
                 )
 
-        self.table.resizeRowsToContents()
-        layout.addWidget(self.table, 1)
-
-        buttons = QDialogButtonBox(
-            QDialogButtonBox.Save | QDialogButtonBox.Cancel,
-            parent=self,
+        finish_qc_table(
+            self, self.table, actions_name="manual_participant_exclusions_actions",
         )
-        buttons.setObjectName("manual_participant_exclusions_actions")
-        buttons.accepted.connect(self.accept)
-        buttons.rejected.connect(self.reject)
-        layout.addWidget(buttons)
 
     def excluded_participants(self) -> list[str]:
         """Return checked participant IDs from the table."""
@@ -235,17 +183,6 @@ def _check_item(checked: bool) -> QTableWidgetItem:
     item.setFlags((item.flags() | Qt.ItemIsUserCheckable) & ~Qt.ItemIsEditable)
     item.setCheckState(Qt.Checked if checked else Qt.Unchecked)
     return item
-
-
-def _set_read_only_values(
-    table: QTableWidget,
-    row: int,
-    values: Sequence[object],
-) -> None:
-    for column, value in enumerate(values):
-        item = QTableWidgetItem(str(value))
-        item.setFlags(item.flags() & ~Qt.ItemIsEditable)
-        table.setItem(row, column, item)
 
 
 __all__ = ["ManualParticipantExclusionsDialog"]
