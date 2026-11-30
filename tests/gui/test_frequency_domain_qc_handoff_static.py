@@ -40,7 +40,7 @@ def test_completion_resumes_only_after_successful_receipt_and_refreshes_only_too
     module._set_resume_post_processing_pending = Mock()
     module._start_post_processing_pipeline_after_processing = Mock(return_value=resume_started)
     monkeypatch.setitem(sys.modules, module.__name__, module)
-    thread = object()
+    thread = Mock()
     host = SimpleNamespace(_frequency_domain_qc_save_thread=thread, log=Mock())
     manifest = {"tools": {"previous": True}, "unsaved_name": "Keep this edit"}
     owner = SimpleNamespace(
@@ -50,11 +50,15 @@ def test_completion_resumes_only_after_successful_receipt_and_refreshes_only_too
         button_state=(Mock(), True, "Stop Processing", "Original tooltip"),
     )
     messages = SimpleNamespace(critical=Mock())
-    complete = _function("complete", {"logging": logging, "QMessageBox": messages}, "_DecisionSaveBridge")
+    resume = _function("_resume_after_exit", {"logging": logging, "QMessageBox": messages}, "_DecisionSaveBridge")
+    owner._resume_after_exit = lambda: resume(owner)
+    complete = _function("complete", {}, "_DecisionSaveBridge")
     complete(owner)
     assert host._frequency_domain_qc_save_thread is None
     assert host._frequency_domain_qc_save_worker is None
     assert host._frequency_domain_qc_save_bridge is None
+    thread.wait.assert_called_once_with(0)
+    thread.deleteLater.assert_called_once()
     owner.deleteLater.assert_called_once()
     button = owner.button_state[0]
     button.setText.assert_called_once_with("Stop Processing")
@@ -157,7 +161,9 @@ def test_handoff_presents_window_before_start_and_does_not_run_save_synchronousl
         processing_message_label=SimpleNamespace(setText=Mock()),
     )
     worker_factory = Mock(return_value=worker)
+    queued = object()
     save = _function("save_frequency_domain_qc_review", {
+        "Qt": SimpleNamespace(ConnectionType=SimpleNamespace(QueuedConnection=queued)),
         "QThread": Mock(return_value=thread), "FrequencyDomainQcDecisionWorker": worker_factory,
         "_DecisionSaveBridge": Mock(return_value=bridge), "logger": logging.getLogger(__name__),
         "shell_status": SimpleNamespace(prepare_post_processing_activity=Mock()),
@@ -173,7 +179,8 @@ def test_handoff_presents_window_before_start_and_does_not_run_save_synchronousl
         manual_participant_reasons={}, manual_recording_reasons={},
     )
     worker.finished.connect.assert_any_call(bridge.receive_result)
-    thread.finished.connect.assert_any_call(bridge.complete)
+    thread.finished.connect.assert_any_call(bridge.complete, queued)
+    thread.finished.connect.assert_any_call(worker.deleteLater)
     host._set_controls_enabled.assert_called_once_with(False)
     if start_error:
         bridge.complete.assert_called_once()

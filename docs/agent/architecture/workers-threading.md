@@ -335,7 +335,9 @@ Common long-running work:
   in the dialog-close callback. The main shell stays on a locked "Saving QC
   Decisions" activity page and regains focus once when the review closes. The
   GUI bridge applies returned tools metadata and resumes the existing pipeline
-  only after the save thread exits successfully. Save errors keep downstream
+  only after the save thread exits and its worker has finished destruction.
+  The GUI timer checks for native thread exit without blocking the event loop
+  or releasing the wrappers during teardown. Save errors keep downstream
   outputs stale, show the failure, and release the run controls. Closing the
   app is blocked until the save finishes. The shared Start/Stop action is
   disabled during this non-cancellable save. The continuation also disables the

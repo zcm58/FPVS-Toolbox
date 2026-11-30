@@ -10,7 +10,7 @@ import pytest
 pytest.importorskip("PySide6")
 pytest.importorskip("pytestqt")
 
-from PySide6.QtCore import QObject, QThread, QTimer, Signal, Slot  # noqa: E402
+from PySide6.QtCore import QObject, QThread, QTimer, Qt, Signal, Slot  # noqa: E402
 from PySide6.QtWidgets import QLabel, QPushButton, QWidget  # noqa: E402
 
 from Main_App.gui import frequency_domain_qc_handoff as handoff  # noqa: E402
@@ -221,6 +221,33 @@ def test_metadata_and_pipeline_handoff_wait_for_thread_exit(qtbot, save_handoff)
     assert fixture.state.finishes == []
     assert fixture.state.resume == []
     assert not fixture.state.timed_out
+
+
+def test_handoff_keeps_wrappers_until_worker_destructor_finishes(qtbot, save_handoff):
+    fixture = save_handoff
+    fixture.begin()
+    qtbot.waitUntil(fixture.state.started.is_set)
+    worker = fixture.host._frequency_domain_qc_save_worker
+    destroying, release = Event(), Event()
+
+    def pause_destruction():
+        destroying.set()
+        release.wait(5)
+
+    worker.destroyed.connect(pause_destruction, Qt.ConnectionType.DirectConnection)
+    try:
+        fixture.state.release_save.set()
+        fixture.state.release_exit.set()
+        qtbot.waitUntil(destroying.is_set)
+        ticks = len(fixture.heartbeat.observations)
+        qtbot.waitUntil(lambda: len(fixture.heartbeat.observations) >= ticks + 3)
+        assert not fixture.state.starts
+        assert fixture.host._frequency_domain_qc_save_worker is worker
+        assert not fixture.host.btn_start.isEnabled()
+    finally:
+        release.set()
+    qtbot.waitUntil(lambda: len(fixture.state.starts) == 1)
+    assert fixture.host._frequency_domain_qc_save_worker is None
 
 
 @pytest.mark.parametrize("stale_error", ["", "The stale-status write also failed."])

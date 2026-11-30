@@ -6,7 +6,7 @@ import logging
 from collections.abc import Callable, Mapping, Sequence
 from typing import Any
 
-from PySide6.QtCore import QObject, QThread, Qt, Slot
+from PySide6.QtCore import QObject, QThread, QTimer, Qt, Slot
 from PySide6.QtWidgets import QMessageBox
 
 from Main_App.gui import shell_status
@@ -42,6 +42,18 @@ class _DecisionSaveBridge(QObject):
 
     @Slot()
     def complete(self) -> None:
+        # QThread.finished precedes deferred QObject deletion and native thread
+        # teardown. Keep all wrappers alive and the GUI responsive until both end.
+        if not self.save_thread.wait(0):
+            QTimer.singleShot(5, self, self.complete)
+            return
+        try:
+            self._resume_after_exit()
+        finally:
+            self.save_thread.deleteLater()
+            self.deleteLater()
+
+    def _resume_after_exit(self) -> None:
         from Main_App.gui.processing_workflows import (
             _set_resume_post_processing_pending,
             _start_post_processing_pipeline_after_processing,
@@ -58,7 +70,6 @@ class _DecisionSaveBridge(QObject):
             button.setText(text)
             button.setToolTip(tooltip)
             button.setEnabled(enabled)
-        self.deleteLater()
         result = self.result or {
             "success": False,
             "error": "The QC decision save ended without a completion receipt.",
@@ -126,9 +137,8 @@ def save_frequency_domain_qc_review(
     thread.started.connect(worker.run)
     worker.finished.connect(bridge.receive_result)
     worker.finished.connect(thread.quit)
-    worker.finished.connect(worker.deleteLater)
-    thread.finished.connect(bridge.complete)
-    thread.finished.connect(thread.deleteLater)
+    thread.finished.connect(worker.deleteLater)
+    thread.finished.connect(bridge.complete, Qt.ConnectionType.QueuedConnection)
 
     shell_status.prepare_post_processing_activity(host, initial_progress_pct=20)
     host._busy_start()
@@ -155,4 +165,3 @@ def save_frequency_domain_qc_review(
         worker.deleteLater()
         bridge.receive_result({"success": False, "error": f"QC decision saving could not start: {exc}"})
         bridge.complete()
-        thread.deleteLater()
