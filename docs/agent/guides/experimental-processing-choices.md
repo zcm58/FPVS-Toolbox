@@ -103,7 +103,10 @@ and [original ICLabel study](https://doi.org/10.1016/j.neuroimage.2019.05.026).
 
 The [MCCTR comparison](../quality/mcctr-guided-processing-sensitivity.md)
 measured the effects of filter slope, cutoff and manual ICA exclusions on
-exported oddball amplitudes in seven recordings.
+exported oddball amplitudes in seven recordings. The
+[ICLabel follow-up](../quality/mcctr-iclabel-guided-verification.md) examines
+how changing thresholds and overriding individual components affect those
+same recordings.
 
 ## Where published FPVS methods differ
 

@@ -224,10 +224,15 @@ def pipeline_fingerprint_payload(settings: Mapping[str, Any] | None = None, *, p
         # A cached export could bypass the check for flat channels in an older fit.
         payload["ica_training_signal_policy"] = "within_interval_variation_v1"
         if payload[ICA_KEY]["method"] == ICLABEL_METHOD:
-            from Main_App.processing.iclabel_provenance import classifier_provenance
+            from Main_App.processing.iclabel_provenance import ICLabelInstallationError, classifier_provenance
 
             payload["iclabel_review_policy"] = ICLABEL_POLICY_VERSION
-            payload["iclabel_classifier"] = classifier_provenance()
+            try:
+                payload["iclabel_classifier"] = classifier_provenance()
+            except ICLabelInstallationError:
+                # The project must remain editable so the user can switch off an unavailable
+                # method. Its incomplete identity cannot match a successfully processed export.
+                payload["iclabel_classifier"] = {"status": "unavailable"}
     if settings and (settings.get("high_pass") or settings.get("low_pass")):
         target = settings.get("downsample_rate", settings.get("downsample"))
         if isinstance(target, str):

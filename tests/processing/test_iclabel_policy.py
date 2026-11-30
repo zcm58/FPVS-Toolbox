@@ -132,5 +132,10 @@ def test_classifier_revision_invalidates_derived_outputs_without_rehashing_an_un
     assert recorded_pipeline_fingerprint_payload(original) == original
     weights.unlink()
     assert pipeline_fingerprint_payload({}) == {}
+    assert pipeline_fingerprint_payload(config)["iclabel_classifier"] == {"status": "unavailable"}
     with pytest.raises(ValueError, match="ICLabel requires"):
-        pipeline_fingerprint_payload(config)
+        iclabel_provenance.classifier_provenance()
+    from Main_App.processing.pipeline_settings_freshness import apply_pipeline_setup_freshness
+
+    recovered = {"preprocessing": {}}
+    assert apply_pipeline_setup_freshness(recovered, {"preprocessing": config})

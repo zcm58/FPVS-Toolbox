@@ -7,6 +7,10 @@ from importlib import metadata
 from pathlib import Path
 
 
+class ICLabelInstallationError(ValueError):
+    """The installed package, runtime metadata or model asset is unavailable."""
+
+
 @lru_cache(maxsize=1)
 def _installation():
     distribution = metadata.distribution("mne-icalabel")
@@ -28,8 +32,8 @@ def classifier_provenance():
         stat = path.stat()
         model_hash = _model_digest(path, stat.st_mtime_ns, stat.st_ctime_ns, stat.st_size, stat.st_ino)
     except (ImportError, OSError) as exc:
-        raise ValueError("ICLabel requires MNE-ICALabel, its ONNX model and the ONNX Runtime. "
-                         "Repair the Toolbox installation or choose manual ICA.") from exc
+        raise ICLabelInstallationError("ICLabel requires MNE-ICALabel, its ONNX model and the ONNX Runtime. "
+                                      "Repair the Toolbox installation or choose manual ICA.") from exc
     return {"recipe": "iclabel_car_epochs_v1", "mne_icalabel": package, "onnxruntime": runtime,
             "model_sha256": model_hash, "backend": "onnx", "reference": "fitted_scalp_average",
             "bandpass_hz": [1., 100.], "epoch_seconds": 2, "max_training_hz": 256.}
