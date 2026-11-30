@@ -74,12 +74,27 @@ random seed is 97. Preserve these details when comparing processing recipes.
 and [Infomax parameters](https://mne.tools/1.9/generated/mne.preprocessing.infomax.html).
 
 **ICLabel-assisted review.** In **Artifact components**, enable ICA and
-select **Extended Infomax with ICLabel**. Set a percentage for eye blink,
-muscle, heart, line noise and channel noise, or uncheck a class to ignore
-it. Each class starts at 80%. This is an editable starting value. A
-component is suggested for removal when any enabled artifact score meets
-or exceeds its own threshold. Brain and Other scores are shown for context.
-The classifier provides a single ocular category.
+select **Extended Infomax with ICLabel**. New selections suggest components
+with a muscle, eye or heart score of **90% or higher**. Line noise and
+channel noise start off. You can enable either class or edit any threshold.
+One eye score covers blinks and eye movements. Brain and Other scores are
+shown during review. Open the information button beside **ICLabel thresholds**
+for the publications. **Use FPVS defaults** restores the preset in the draft.
+Existing projects keep their saved choices unless you change and save them.
+
+Ossandón et al. presented images at 6 Hz with faces at 1.2 Hz and removed
+components scoring **strictly above 90%** for muscle, eye or heart. Toolbox
+includes exactly 90% and asks for human confirmation. The authors fit Infomax
+on 0.1–45 Hz data. Toolbox fits extended Infomax on a 1–100 Hz copy.
+The study supplies a precedent for the thresholds and did not compare cutoffs
+to establish an optimum.
+[Ossandón et al. (2025)](https://doi.org/10.1016/j.cortex.2025.04.007) ·
+[Read §2.6.1 (PDF)](https://15138e68bf.clvaw-cdnwnd.com/1caef9d353414e8be4f34c4530c14df0/200002036-1983e19840/Ossandon2025.pdf#page=5).
+
+Related frequency-tagging protocols use different criteria. In a spatial
+attention task with two simultaneous flickers, Ladouce and Dehais used a
+cutoff above 70% for six classes, including Other.
+[Ladouce & Dehais (2024), §2.5](https://doi.org/10.1162/imag_a_00223).
 
 Save the pipeline and run Processing to prepare the fits. Open **Review
 fitted components** and select a component to inspect all seven probabilities,

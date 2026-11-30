@@ -472,6 +472,11 @@ def test_iclabel_thresholds_survive_guided_save_and_reopen(qtbot, project):
     solver.setCurrentIndex(solver.findData(ICLABEL_METHOD))
     assert dialog.iclabel_thresholds.isVisible()
     thresholds = dialog.iclabel_thresholds
+    preset = {"muscle": 0.9, "eye": 0.9, "heart": 0.9, "line_noise": None, "channel_noise": None}
+    assert thresholds.thresholds() == preset
+    assert not thresholds.spins["line_noise"].isEnabled()
+    qtbot.keyClick(thresholds.enabled_boxes["line_noise"], Qt.Key_Space)
+    assert thresholds.spins["line_noise"].isEnabled()
     thresholds.spins["muscle"].setValue(73.4)
     thresholds.spins["eye"].setValue(0)
     thresholds.spins["line_noise"].setValue(100)
@@ -488,10 +493,40 @@ def test_iclabel_thresholds_survive_guided_save_and_reopen(qtbot, project):
     saved = reloaded.preprocessing[ICA_KEY]
     assert saved["method"] == ICLABEL_METHOD
     assert saved["thresholds"] == {
-        "muscle": 0.734, "eye": 0., "heart": None, "line_noise": 1., "channel_noise": 0.8,
+        "muscle": 0.734, "eye": 0., "heart": None, "line_noise": 1., "channel_noise": None,
     }
     reopened = _dialog(qtbot, reloaded)
     assert reopened.iclabel_thresholds.thresholds() == saved["thresholds"]
+    before = reloaded.manifest_path.read_bytes()
+    reopened.show()
+    reopened.navigation.setCurrentRow(_page("ica"))
+    qtbot.mouseClick(reopened.iclabel_thresholds.defaults_button, Qt.LeftButton)
+    assert reopened.iclabel_thresholds.thresholds() == preset
+    reopened.reject()
+    assert reloaded.manifest_path.read_bytes() == before
+    assert Project.load(project.project_root).preprocessing[ICA_KEY]["thresholds"] == saved["thresholds"]
+
+
+def test_iclabel_evidence_button_opens_publications(qtbot, monkeypatch):
+    from Main_App.gui import iclabel_thresholds
+    from Main_App.gui.components import ToolInfoDialog
+
+    thresholds = iclabel_thresholds.ICLabelThresholds()
+    qtbot.addWidget(thresholds)
+    opened = []
+    def show_info(parent, content):
+        dialog = ToolInfoDialog(content, parent)
+        qtbot.addWidget(dialog)
+        opened.append(dialog)
+
+    monkeypatch.setattr(iclabel_thresholds, "show_tool_info", show_info)
+    thresholds.show()
+    qtbot.mouseClick(thresholds.info_button, Qt.LeftButton)
+    dialog, = opened
+    assert dialog.browser.openExternalLinks()
+    html = dialog.browser.toHtml()
+    for doi in ("10.1016/j.cortex.2025.04.007", "10.1162/imag_a_00223", "10.1016/j.neuroimage.2019.05.026"):
+        assert f'href="https://doi.org/{doi}"' in html
 
 
 def test_iclabel_review_checkboxes_and_pinned_overrides_follow_updated_thresholds(qtbot, monkeypatch, tmp_path):

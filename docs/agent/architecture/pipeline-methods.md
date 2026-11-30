@@ -91,6 +91,14 @@ same-fit overrides for re-review. An empty exclusion list bypasses signal
 reconstruction. For excluded components the worker applies the fit in its
 scalp-average domain and restores the analysis recording's common mode.
 
+When a user selects ICLabel in Guided setup for the first time, muscle, eye
+and heart start at 0.90. Line and channel noise start disabled. Explicit saved
+thresholds remain authoritative. An existing ICLabel configuration with no
+`thresholds` key resolves to its historical 0.80 for all five classes.
+Selecting **Use FPVS defaults** edits the draft. Saving changed thresholds
+requires a fresh recording-level confirmation as above.
+[Preset evidence and operator guidance](../guides/experimental-processing-choices.md).
+
 An ICA-enabled run binds the within-interval signal-variation check to its
 derived results. Older ICA outputs require processing again. A valid older
 fit retains its saved decision when each fitted channel varies within at

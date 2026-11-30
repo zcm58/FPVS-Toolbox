@@ -27,3 +27,12 @@ At 80%, the class counts were 52 muscle, 11 eye, 1 heart, 26 line noise and 6 ch
 - Each project requested seven workers. The native scheduler ran ICA recordings one at a time. The seven source recording hashes, sizes, timestamps and original project manifest matched after processing.
 
 The test verifies GUI-to-output behavior. These recordings have no adjudicated artifact labels, so accuracy by artifact class and the effects on genuine EEG require a separate validation set.
+
+## Applying the FPVS preset to the saved scores
+
+Across the same seven fits (419 components), the [FPVS starting preset](../guides/experimental-processing-choices.md)
+flagged 55 components for review (44 muscle, 10 eye and one heart). The earlier
+80% rule across five classes flagged 96. No score in the three enabled classes
+equaled 90%, so including the boundary gave the same suggestions as the paper's
+strict cutoff in these recordings. This comparison reused the saved probabilities.
+It measures review workload and involved no new exclusions or EEG processing.

@@ -20,6 +20,9 @@ __all__ = [
 ICA_KEY = "ica_artifact_review"
 ICA_DEFAULTS = {"schema_version": "1.0", "method": "extended_infomax", "max_iter": 200, "learning_rate": None,
                 "anneal_step": 0.9}
+# Early ICLabel settings could omit the cutoffs. Their original interpretation is part of
+# saved review and output identity. New Guided setup choices always specify all five.
+_IMPLICIT_V1_THRESHOLDS = dict.fromkeys(ICLABEL_ARTIFACTS, 0.8)
 
 
 def normalize_ica_settings(value: Mapping) -> dict:
@@ -29,7 +32,7 @@ def normalize_ica_settings(value: Mapping) -> dict:
     if settings["schema_version"] != "1.0":
         raise ValueError("Unsupported ICA artifact-review schema version.")
     if settings["method"] == ICLABEL_METHOD:
-        settings["thresholds"] = normalize_thresholds(settings.get("thresholds", ICLABEL_DEFAULT_THRESHOLDS))
+        settings["thresholds"] = normalize_thresholds(settings.get("thresholds", _IMPLICIT_V1_THRESHOLDS))
     elif settings["method"] not in ("infomax", "extended_infomax"):
         raise ValueError("Select a supported Infomax fitting method.")
     elif "thresholds" in settings:

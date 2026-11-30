@@ -20,7 +20,34 @@ def test_each_artifact_uses_its_own_inclusive_threshold_and_can_be_disabled():
     for i, key in enumerate(ICLABEL_ARTIFACTS, start=1):
         assert iclabel_suggestions(scores, {**OFF, key: 1}) == [i]
     assert iclabel_suggestions(scores, OFF) == []
-    assert iclabel_suggestions(scores, ICLABEL_DEFAULT_THRESHOLDS) == [1, 2, 3, 4, 5]
+    assert iclabel_suggestions(scores, dict.fromkeys(ICLABEL_ARTIFACTS, 0.8)) == [1, 2, 3, 4, 5]
+
+
+def test_default_suggestions_include_three_artifact_classes_at_the_cutoff():
+    assert ICLABEL_DEFAULT_THRESHOLDS == {"muscle": .9, "eye": .9, "heart": .9,
+                                         "line_noise": None, "channel_noise": None}
+    for value, expected in ((np.nextafter(.9, 0.), []), (.9, [1, 2, 3]), (1., [1, 2, 3])):
+        scores = np.eye(len(ICLABEL_CLASSES)) * value
+        scores[:, 0] += 1 - value
+        assert iclabel_suggestions(scores, ICLABEL_DEFAULT_THRESHOLDS) == expected
+
+
+def test_omitted_legacy_cutoffs_preserve_recorded_exclusions_and_output_identity():
+    old_limits = dict.fromkeys(ICLABEL_ARTIFACTS, .8)
+    scores = np.eye(len(ICLABEL_CLASSES))
+    review = make_iclabel_review(FIT, scores, old_limits, manual_keep=[4])
+    legacy = {"method": ICLABEL_METHOD, "reviews": {"R1": review}}
+    explicit = {**legacy, "thresholds": old_limits}
+    new = {**legacy, "thresholds": ICLABEL_DEFAULT_THRESHOLDS}
+    saved = recording_ica_settings(legacy, "R1")
+    assert saved == recording_ica_settings(explicit, "R1")
+    assert iclabel_exclusion_for_review(scores, saved["thresholds"], saved["reviews"]["R1"]) == [1, 2, 3, 5]
+    historical = pipeline_fingerprint_payload({ICA_KEY: legacy})
+    assert historical == pipeline_fingerprint_payload({ICA_KEY: explicit})
+    assert historical == recorded_pipeline_fingerprint_payload(historical)
+    assert historical != pipeline_fingerprint_payload({ICA_KEY: new})
+    assert ica_fit_settings(legacy) == ica_fit_settings(new)
+    assert not iclabel_review_current(review, FIT, new["thresholds"])
 
 
 def test_threshold_applies_to_the_individual_score_even_when_another_class_is_larger():
@@ -55,8 +82,8 @@ def test_invalid_classification_evidence_is_rejected(scores):
 def test_recording_bound_manual_overrides_take_precedence_and_require_new_threshold_confirmation():
     scores = np.eye(7)
     review = make_iclabel_review(FIT, scores, ICLABEL_DEFAULT_THRESHOLDS, manual_keep=[2], manual_remove=[0])
-    assert review["suggested"] == [1, 2, 3, 4, 5]
-    assert review["exclude"] == [0, 1, 3, 4, 5]
+    assert review["suggested"] == [1, 2, 3]
+    assert review["exclude"] == [0, 1, 3]
     assert iclabel_exclusion_for_review(scores, ICLABEL_DEFAULT_THRESHOLDS, review) == review["exclude"]
     assert not iclabel_review_current(review, FIT, OFF)
     assert not iclabel_review_current(review, "a" * 64, ICLABEL_DEFAULT_THRESHOLDS)

@@ -7,7 +7,8 @@ import re
 ICLABEL_METHOD = "iclabel_extended_infomax"
 ICLABEL_CLASSES = ("brain", "muscle", "eye", "heart", "line_noise", "channel_noise", "other")
 ICLABEL_ARTIFACTS = ICLABEL_CLASSES[1:6]
-ICLABEL_DEFAULT_THRESHOLDS = dict.fromkeys(ICLABEL_ARTIFACTS, 0.8)
+ICLABEL_DEFAULT_THRESHOLDS = {"muscle": 0.9, "eye": 0.9, "heart": 0.9,
+                             "line_noise": None, "channel_noise": None}
 ICLABEL_POLICY_VERSION = "iclabel_artifact_thresholds_v1"
 SHA256 = re.compile(r"[0-9a-f]{64}")
 
