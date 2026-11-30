@@ -36,18 +36,10 @@ def test_settings_and_processing_inputs_carry_all_recording_qc_keys() -> None:
 
 def test_recording_qc_surfaces_disclose_visit_identity_and_fixed_order_risk() -> None:
     workflow_source = _source("src/Main_App/gui/preprocessing_qc_workflow.py")
-    removed_source = _source(
-        "src/Main_App/gui/manual_removed_electrodes_dialog.py"
-    )
-    exclusion_source = _source(
-        "src/Main_App/gui/manual_participant_exclusions_dialog.py"
-    )
 
     assert "Session / phase-at-visit" in workflow_source
     assert "Fixed visit order can confound phase and visit effects." in workflow_source
     assert "Participant (all visits)" in workflow_source
-    assert "Session / phase-at-visit" in removed_source
-    assert "Session / phase-at-visit" in exclusion_source
     assert "Missing / not registered" in _source(
         "src/Main_App/gui/recording_qc_identity.py"
     )

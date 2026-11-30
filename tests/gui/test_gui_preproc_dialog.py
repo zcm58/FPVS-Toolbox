@@ -2475,6 +2475,13 @@ def test_recording_aware_manual_qc_dialogs_keep_missing_visit_as_coverage(qtbot)
         recording_rows=rows,
     )
     qtbot.addWidget(exclusion_dialog)
+    for table, action in (
+        (removed_dialog.table, "Removed electrodes"),
+        (exclusion_dialog.table, "Exclude from processing"),
+    ):
+        assert [table.horizontalHeaderItem(i).text() for i in range(table.columnCount())] == [
+            "Participant", "Recording", "Session / phase-at-visit", "Visit", "Group", "Scope", action,
+        ]
     exclusion_dialog.table.item(1, 6).setCheckState(Qt.Checked)
 
     assert exclusion_dialog.excluded_participants() == []
