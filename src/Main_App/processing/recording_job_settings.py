@@ -6,6 +6,7 @@ from pathlib import Path
 from typing import Any, Dict, Mapping
 
 from Main_App.processing.condition_electrode_interpolation import normalize_condition_interpolation_requests
+from Main_App.processing.experimental_settings import scope_recording_methods
 from Main_App.processing.pipeline_plan import PREPARED_RAW_QC_BY_FILE
 from Main_App.processing.removed_electrode_detection import (
     REMOVED_ELECTRODE_DETECTION_MODE_AUTO,
@@ -205,6 +206,9 @@ def recording_mapping_payload(
 def recording_job_settings(file_path: Path, settings: Dict[str, object]) -> Dict[str, object]:
     """Keep the full run identity and send only this recording's reviewed evidence."""
     local = dict(settings)
+    if "manual_interpolation_by_recording" in local or "ica_artifact_review" in local:
+        identity = recording_id_for_file(file_path, settings) or participant_id_for_file(file_path, settings)
+        scope_recording_methods(local, identity)
     approvals = local.get(STUDIO_SOURCE_APPROVALS_KEY)
     if approvals:
         local[STUDIO_SOURCE_APPROVALS_KEY] = {}
@@ -443,6 +447,7 @@ def settings_for_file(
     if recording_id:
         file_settings["_fpvs_recording_id"] = recording_id
     processing_id = recording_id or participant_id
+    scope_recording_methods(file_settings, processing_id)
     if "condition_electrode_interpolation_requests" in file_settings:
         file_settings["_fpvs_condition_interpolation_requests"] = normalize_condition_interpolation_requests(
             recording_mapping_payload(

@@ -1172,6 +1172,11 @@ def _preflight_cache_settings(
             else normalized_protocol.to_manifest()
         )
     payload["analysis"] = analysis_payload
+    if (recording_id or participant_id) and ("ica_artifact_review" in settings or "manual_interpolation_by_recording" in settings):
+        from Main_App.processing.experimental_settings import scope_recording_methods
+
+        settings = dict(settings)
+        scope_recording_methods(settings, recording_id or participant_id)
     payload.update(pipeline_fingerprint_payload(settings))
     contract = resolve_recording_contract(settings)
     if contract.provenance:

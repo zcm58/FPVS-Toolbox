@@ -9,6 +9,9 @@ from Main_App.projects.hardware import (
     RECORDED_GEOMETRY_PLATFORMS, UNICORN_FACTORY_MAPPING_PROFILE,
     normalize_hardware_settings, resolve_hardware, validate_electrode_montage,
 )
+from Main_App.processing.experimental_settings import (
+    EXPERIMENTAL_METHOD_KEYS, MANUAL_REPAIR_KEY, experimental_method_settings,
+)
 from Main_App.processing.pipeline_plan import (
     RECORDING_CACHE_SETTING_KEYS,
     default_pipeline_config,
@@ -403,7 +406,8 @@ PREPROCESSING_CANONICAL_KEYS: tuple[str, ...] = tuple(
     if field.name not in REPEATED_SESSION_PREPROCESSING_KEYS
 ) + _REMOVED_ELECTRODE_CHOICE_METADATA_KEYS
 PREPROCESSING_DEFAULTS: Dict[str, Any] = {field.name: field.default for field in _FIELDS}
-OPTIONAL_PREPROCESSING_KEYS = ("processing_pipeline", *RECORDING_CACHE_SETTING_KEYS)
+METHOD_SETTING_KEYS = ("processing_pipeline", *EXPERIMENTAL_METHOD_KEYS)
+OPTIONAL_PREPROCESSING_KEYS = (*METHOD_SETTING_KEYS, *RECORDING_CACHE_SETTING_KEYS)
 
 
 def processing_metadata_snapshot(settings: Mapping[str, Any]) -> dict[str, Any]:
@@ -421,6 +425,7 @@ def processing_metadata_snapshot(settings: Mapping[str, Any]) -> dict[str, Any]:
                            if key in settings and key != "kurtosis_screening_enabled"})
     if "processing_pipeline" in settings:
         result["processing_pipeline"] = normalize_pipeline_config(settings["processing_pipeline"])
+    result.update(experimental_method_settings(settings))
     result.update({key: settings[key] for key in RECORDING_CACHE_SETTING_KEYS if key in settings})
     return result
 
@@ -1124,6 +1129,9 @@ def normalize_preprocessing_settings(
     if mapping == UNICORN_FACTORY_MAPPING_PROFILE and not unicorn:
         raise ValueError("The Unicorn factory channel mapping requires a Unicorn project.")
     if unicorn:
+        if (pipeline is not None and pipeline["methods"]["interpolation"]
+                != "mne_spherical_spline_v1"):
+            raise ValueError("Unicorn processing does not permit EEG interpolation.")
         if channel_limit != 8:
             raise ValueError("Unicorn processing requires all eight scalp channels in the Unicorn montage.")
         if normalized["downsample"] != 250:
@@ -1135,6 +1143,10 @@ def normalize_preprocessing_settings(
         if normalized["removed_electrode_detection_mode"] != REMOVED_ELECTRODE_DETECTION_MODE_OFF:
             raise ValueError("Unicorn processing does not support the calibrated removed-electrode detector.")
     normalized.update(hardware)
+    experimental_methods = experimental_method_settings(source)
+    if unicorn and MANUAL_REPAIR_KEY in experimental_methods:
+        raise ValueError("Unicorn processing does not permit EEG interpolation.")
+    normalized.update(experimental_methods)
     if pipeline is not None:
         normalized["processing_pipeline"] = pipeline
     for key in RECORDING_CACHE_SETTING_KEYS:

@@ -27,6 +27,7 @@ from Main_App.io.geometry_metadata import validate_source_geometry_identity
 from Main_App.io.buffered_fif import save_raw_fif
 from Main_App.io.acquisition_metadata import resolve_recording_contract
 from Main_App.projects.manifest_store import project_manifest_transaction
+from Main_App.processing.experimental_settings import EXPERIMENTAL_METHOD_KEYS
 from Main_App.processing.pipeline_plan import (
     PIPELINE_SETTINGS_KEY,
     PipelineConfigurationError,
@@ -123,8 +124,11 @@ def write_source_ready_time_domain_derivatives(
 
     selected_settings = pipeline_settings if pipeline_settings is not None else processing_provenance or {}
     pipeline_plan = resolve_pipeline_plan(selected_settings)
-    pipeline_identity = pipeline_fingerprint_payload(selected_settings)
-    if pipeline_settings is not None and processing_provenance is not None and PIPELINE_SETTINGS_KEY in processing_provenance:
+    pipeline_identity = pipeline_fingerprint_payload(selected_settings, plan=pipeline_plan)
+    method_keys = (PIPELINE_SETTINGS_KEY, *EXPERIMENTAL_METHOD_KEYS)
+    if pipeline_settings is not None and processing_provenance is not None and any(
+        key in processing_provenance for key in method_keys
+    ):
         if pipeline_fingerprint_payload(processing_provenance) != pipeline_identity:
             raise PipelineConfigurationError(
                 "Source derivative processing provenance disagrees with the selected pipeline methods."
@@ -167,7 +171,8 @@ def write_source_ready_time_domain_derivatives(
     crop_lookup = crop_provenance_by_condition or {}
     protocol_lookup = resolved_protocol_by_condition or {}
     processing_values = dict(processing_provenance or {})
-    processing_values.pop(PIPELINE_SETTINGS_KEY, None)
+    for key in method_keys:
+        processing_values.pop(key, None)
     processing_values.update(pipeline_identity)
     processing = _json_value(processing_values)
     geometry = _validated_processing_geometry(processing)

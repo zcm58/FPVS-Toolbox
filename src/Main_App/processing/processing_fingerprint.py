@@ -8,6 +8,7 @@ import json
 from typing import Any
 
 from Main_App.processing.pipeline_plan import fingerprint_settings as pipeline_fingerprint_settings
+from Main_App.processing.experimental_settings import EXPERIMENTAL_METHOD_KEYS
 from Main_App.projects.frequency_protocol import (
     FrequencyProtocol,
     FrequencyProtocolError,
@@ -104,7 +105,8 @@ def processing_fingerprint_payload(
         nested_protocol = normalize_frequency_protocol(analysis["frequency_protocol"])
         if nested_protocol.condition_trigger_maps is not None:
             settings["analysis"] = {**analysis, "frequency_protocol": nested_protocol.canonical_payload()}
-    if settings.get("processing_pipeline") != project_preprocessing.get("processing_pipeline"):
+    if any(settings.get(key) != project_preprocessing.get(key)
+           for key in ("processing_pipeline", *EXPERIMENTAL_METHOD_KEYS)):
         raise ValueError("Processing settings and project pipeline method selections disagree.")
     repeated_session_project = bool(
         getattr(project, "sessions", {})

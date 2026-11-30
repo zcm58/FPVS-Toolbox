@@ -32,6 +32,9 @@ remain available as historical downloads.
 - Parallel workflows for processing large FPVS-oddball datasets
 - Automated batch preprocessing: referencing, filtering, resampling,
   reviewed kurtosis-based channel screening, and authorized channel interpolation
+- On the experimental branch, **Settings → Processing → Guided setup** walks
+  through each recording stage, including filter design, reviewed ICA and
+  selection of electrodes on a 3D map. [Processing choices and examples](docs/agent/guides/experimental-processing-choices.md)
 - Epoch extraction and frequency-domain metrics, including FFT amplitude,
   signal-to-noise ratio (SNR), baseline-corrected amplitude (BCA), and z-scores
 - Structured long- and wide-format outputs for statistical analysis

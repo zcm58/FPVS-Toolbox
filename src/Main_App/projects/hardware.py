@@ -290,6 +290,14 @@ def confirm_hardware_selection(
             auto_detect_removed_electrodes=False, kurtosis_auto_interpolate_all=False,
         )
     elif selected == "unicorn" and (changed or "acquisition_profile" not in updated):
+        if changed and "manual_interpolation_by_recording" in updated:
+            updated["manual_interpolation_by_recording"] = {}
+        if changed and "processing_pipeline" in updated:
+            from Main_App.processing.pipeline_plan import default_pipeline_config, normalize_pipeline_config
+
+            plan = normalize_pipeline_config(updated["processing_pipeline"])
+            plan["methods"]["interpolation"] = default_pipeline_config()["methods"]["interpolation"]
+            updated["processing_pipeline"] = plan
         updated.update(
             electrode_montage="unicorn8", electrode_mapping_profile="anatomical_labels",
             downsample=250, downsample_rate=250, max_chan_idx_keep=8, max_idx_keep=8,

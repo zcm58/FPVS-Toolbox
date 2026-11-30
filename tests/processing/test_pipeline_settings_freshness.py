@@ -95,6 +95,28 @@ def test_missing_registered_recording_is_not_ignored(tmp_path):
         require_current_pipeline_settings(tmp_path, ledger=ledger)
 
 
+def test_manual_review_stales_only_its_owner_and_removal_requires_reprocessing(tmp_path):
+    from Main_App.processing.pipeline_settings_freshness import recording_pipeline_identities
+
+    previous = {"preprocessing": {}, "groups": {"control": {"label": "Control", "raw_input_folder": "raw"}},
+                "participants": {"P01": {"group_id": "control"}, "P02": {"group_id": "control"}}}
+    current = deepcopy(previous)
+    current["preprocessing"]["manual_interpolation_by_recording"] = {
+        "P01": {"channels": ["P7"], "source_fingerprint": "a" * 64, "coordinates_fingerprint": "b" * 64}}
+    assert apply_pipeline_setup_freshness(current, previous)
+    shared, per_record = recording_pipeline_identities(current)
+    assert shared == pipeline_settings_identity(previous)
+    ledger = {"entries": {owner: {"status": "completed", RECEIPT_KEY: shared} for owner in ("P01", "P02")}}
+    with pytest.raises(PipelineSettingsChangedError) as stale:
+        require_current_pipeline_settings(tmp_path, ledger=ledger, manifest=current)
+    assert "P01" in str(stale.value) and "P02" not in str(stale.value)
+    ledger["entries"]["P01"][RECEIPT_KEY] = per_record["p01"]
+    require_current_pipeline_settings(tmp_path, ledger=ledger, manifest=current)
+    assert apply_pipeline_setup_freshness(previous, current)
+    with pytest.raises(PipelineSettingsChangedError, match="P01"):
+        require_current_pipeline_settings(tmp_path, ledger=ledger, manifest=previous)
+
+
 def test_required_contributor_generator_is_preserved_for_freshness_checks(tmp_path):
     manifest = _marked_manifest()
     manifest.update(groups={"control": {"label": "Control", "raw_input_folder": "raw"}},

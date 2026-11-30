@@ -252,6 +252,10 @@ def build_processing_estimate(
 
         if not isinstance(path, Path) or type(settings) is not dict or type(event_map) is not dict:
             return None
+        # ICA's solver work arrays depend on fitted rank and samples. Use the
+        # existing exclusive native scheduling path for these opt-in jobs.
+        if "ica_artifact_review" in settings:
+            return None
         if not _supported_runtime():
             return None
         if len(event_map) > 256 or any(type(label) is not str or len(label.encode("utf-8")) > 256

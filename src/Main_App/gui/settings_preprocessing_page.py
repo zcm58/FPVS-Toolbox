@@ -134,8 +134,9 @@ def build_preprocessing_page(self, tabs: QTabWidget) -> QWidget:
 
     line_noise_tooltip = (
         "Smart FFT Hann multi-notch with a 0.5 Hz width on each side of the "
-        "mains frequency and its first two harmonics. Components already removed "
-        "by the FIR low-pass are skipped."
+        "mains frequency and its first two harmonics. With the historical FIR, "
+        "centers above its low-pass transition are skipped. Butterworth filtering "
+        "retains all notch centers whose full width is below the recording Nyquist."
     )
     line_noise_row = 6
     self.line_noise_filter_enabled_check = QCheckBox(

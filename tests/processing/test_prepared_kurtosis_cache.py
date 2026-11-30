@@ -16,6 +16,7 @@ import pytest
 from Main_App.io.acquisition_metadata import attach_recording_contract
 from Main_App.processing import prepared_kurtosis_cache as cache
 from Main_App.processing import preprocess
+from Main_App.processing.pipeline_plan import default_pipeline_config
 from Main_App.processing.prepared_raw_codec import encode_state, decode_state, raw_state, restore_raw
 from tests.processing.test_preprocess_kurtosis_gate import _raw, _params, _approval
 
@@ -46,6 +47,23 @@ def _run(raw, params):
 
 def _identity(raw, params):
     return cache.checkpoint_identity(raw, params, preprocess._build_preproc_fingerprint(params))
+
+
+def test_butterworth_review_reused_only_for_same_filter_order(recording):
+    raw, params, _ = recording
+    params.update(processing_pipeline=default_pipeline_config(), low_pass=30, high_pass=0.5)
+    methods = params["processing_pipeline"]["methods"]
+    methods["temporal_filter"] = "butterworth_order4_zero_phase_v1"
+    reviewed = preprocess.prepare_kurtosis_review_evidence(raw.copy(), deepcopy(params), lambda _: None)
+    assert reviewed["evidence"]["filter_identity"]["method_version"] == methods["temporal_filter"]
+    warm, _, warm_params = _run(raw, params)
+    cold, _, _ = _run(raw, {**params, "enable_kurtosis_checkpoint_cache": False})
+    assert warm_params["_fpvs_kurtosis_checkpoint_status"] == "hit"
+    np.testing.assert_array_equal(warm._data, cold._data)
+    methods["temporal_filter"] = "butterworth_order2_zero_phase_v1"
+    changed, _, changed_params = _run(raw, params)
+    assert changed_params["_fpvs_kurtosis_checkpoint_status"] == "miss"
+    assert not np.array_equal(changed._data, cold._data)
 
 
 @pytest.mark.parametrize("changed_field,changed_value", [

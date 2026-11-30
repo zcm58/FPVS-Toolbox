@@ -416,7 +416,7 @@ Save Settings on a project with a custom trigger channel and reopen it.
 In Standard FPVS Screening, check the Stats-ready workbook action under
 Advanced and the results report after a successful run.
 
-**Processing > Guided setup** opens the optional seven-page processing wizard.
+**Processing > Guided setup** opens the ordered experimental processing walkthrough.
 It uses shared dialog/form components, a numbered page list, current-method
 tables, and a final configuration/change review. There are no single-option
 method dropdowns or additional main-window controls. Backend-owned draft and
@@ -431,9 +431,9 @@ blocks navigation/close only while saving, reports transaction errors in place,
 and accepts only after the worker finishes. After success the normal Settings
 completion path retires the page. Nothing starts processing on save.
 
-Visible acceptance (pending locally): from the 1200 × 800 workspace, open
+For visible acceptance, from the 1200 × 800 workspace open
 Settings > Processing > Guided setup for each supported hardware profile.
-Check all seven pages fit, review unchanged settings, use Back/page navigation,
+Check every processing stage fits, review unchanged settings, use Back/page navigation,
 edit and Cancel, then edit
 and Save pipeline. Reopen/restart to verify persistence. Check unsupported
 controls, hardware-change confirmation, invalid cutoffs, failed save recovery,

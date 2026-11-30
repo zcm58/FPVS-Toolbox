@@ -41,6 +41,7 @@ from .grouping import (
     normalize_project_participants,
 )
 from .preprocessing_settings import (
+    METHOD_SETTING_KEYS,
     OPTIONAL_PREPROCESSING_KEYS,
     PREPROCESSING_CANONICAL_KEYS,
     RECORDING_CACHE_SETTING_KEYS,
@@ -54,6 +55,7 @@ from .preprocessing_settings import (
     removed_electrode_detection_choice_was_saved,
 )
 from Main_App.processing.pipeline_plan import normalize_pipeline_config
+from Main_App.processing.experimental_settings import experimental_method_settings
 from .recordings import (
     normalize_project_recording_sources,
     normalize_project_recordings,
@@ -231,9 +233,10 @@ def _electrode_geometry_settings(preprocessing: Mapping[str, Any]) -> dict[str, 
 
 def _pipeline_settings(preprocessing: Mapping[str, Any]) -> dict[str, Any]:
     """Preserve absence for legacy manifests and validate explicit selections."""
-    if "processing_pipeline" not in preprocessing:
-        return {}
-    return {"processing_pipeline": normalize_pipeline_config(preprocessing["processing_pipeline"])}
+    result = experimental_method_settings(preprocessing)
+    if "processing_pipeline" in preprocessing:
+        result["processing_pipeline"] = normalize_pipeline_config(preprocessing["processing_pipeline"])
+    return result
 
 
 def _processing_fingerprint_v9_compatibility(
@@ -403,7 +406,7 @@ class Project:
                 ),
             )
         except ValueError as exc:
-            if "hardware_platform" in raw_pp or "processing_pipeline" in raw_pp:
+            if "hardware_platform" in raw_pp or any(key in raw_pp for key in METHOD_SETTING_KEYS):
                 raise ValueError(f"Invalid project hardware or preprocessing settings: {exc}") from exc
             logger.warning(
                 "Invalid preprocessing settings in manifest; using defaults: %s",
@@ -737,7 +740,8 @@ class Project:
         if not isinstance(current, Mapping):
             raise ValueError("Project manifest must contain an object.")
         merged, disk = self._reconciled_pipeline_settings(self.preprocessing, current)
-        self.preprocessing.pop("processing_pipeline", None)
+        for key in METHOD_SETTING_KEYS:
+            self.preprocessing.pop(key, None)
         self.preprocessing.update(merged)
         self._processing_pipeline_baseline = disk
 
@@ -1050,8 +1054,9 @@ class Project:
             normalized_pp.update(geometry)
             normalized_pp["max_idx_keep"] = normalized_pp["max_chan_idx_keep"]
             data["preprocessing"].update(geometry)
-            normalized_pp.pop("processing_pipeline", None)
-            data["preprocessing"].pop("processing_pipeline", None)
+            for key in METHOD_SETTING_KEYS:
+                normalized_pp.pop(key, None)
+                data["preprocessing"].pop(key, None)
             normalized_pp.update(pipeline)
             data["preprocessing"].update(deepcopy(pipeline))
             if (current is not None and resolve_hardware(self._electrode_geometry_baseline).platform
@@ -1114,8 +1119,9 @@ class Project:
         current_settings = normalize_preprocessing_settings(
             self.preprocessing if isinstance(self.preprocessing, Mapping) else {}
         )
-        if "processing_pipeline" not in candidate_values and "processing_pipeline" in current_settings:
-            candidate_values["processing_pipeline"] = deepcopy(current_settings["processing_pipeline"])
+        for key in METHOD_SETTING_KEYS:
+            if key in current_settings:
+                candidate_values.setdefault(key, deepcopy(current_settings[key]))
         for key in RECORDING_CACHE_SETTING_KEYS:
             if key in current_settings:
                 candidate_values.setdefault(key, current_settings[key])

@@ -158,7 +158,7 @@ def _review_resource_plan(
     credits = []
     estimates = []
     exclusive = []
-    geometry_supported = True
+    geometry_supported = settings is None or "ica_artifact_review" not in settings
     builtin_methods = settings is not None and _uses_builtin_review_methods(settings)
     if settings is not None:
         from Main_App.processing.raw_channel_qc import (

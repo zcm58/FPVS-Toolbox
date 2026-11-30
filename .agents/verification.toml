@@ -116,7 +116,7 @@ tests = [
   "tests/project_io/test_project_pipeline_settings.py",
 ]
 include = ["src/Main_App/gui/pipeline_setup*.py", "src/Main_App/gui/settings*.py", "src/Main_App/projects/pipeline_setup.py", "src/Main_App/processing/pipeline_settings_freshness.py", "src/Main_App/processing/processing_ledger.py", "src/Main_App/processing/frequency_domain_qc.py", "tests/gui/test_pipeline_setup*", "tests/project_io/test_pipeline_setup.py", "tests/processing/test_pipeline_settings_freshness.py"]
-manual_smoke = ["At 1200x800, open Settings > Processing > Guided setup on each supported hardware profile. Review all seven pages, Back and page navigation, invalid input, hardware-change confirmation and unavailable controls. Edit and Cancel, then edit and Save pipeline; reopen/restart and verify persistence. Confirm advanced marker schemas survive unrelated changes. Pending Settings/condition edits and active work block entry. Failed save preserves the draft; saving keeps the GUI responsive and blocks close until complete. A processing change requires Start Processing; unchanged confirmation preserves existing Resume state. No processing starts on save. Registered dialog Qt tests run in CI only; visible acceptance remains pending locally."]
+manual_smoke = ["At 1200x800 and 1280x900, open Settings > Processing > Guided setup using a synthetic project. Traverse recording, raw review, reference, ICA, filtering, sampling, bad channels, electrode repair, epochs, spectra and final review. Change filter order and interpolation, enable ICA, verify its decision requirement and the live filter summary, then cancel or save and reopen. Check that Unicorn disables unavailable operations, Back retains unfinished values, invalid cutoffs and concurrent edits give a recoverable error, and changing methods requires reprocessing. Keep visible Qt runs explicitly authorized."]
 
 [scopes.updates]
 audits = ["gui", "paths"]
@@ -361,6 +361,10 @@ manual_smoke = ["Start preprocessing at 1200x800. Complete marker, condition and
 [scopes.pipeline-methods]
 audits = ["protected", "paths"]
 tests = [
+  "tests/processing/test_temporal_filters.py",
+  "tests/processing/test_reviewed_ica.py",
+  "tests/processing/test_brain_products_integration.py",
+  "tests/processing/test_condition_electrode_interpolation.py",
   "tests/processing/test_pipeline_plan.py",
   "tests/processing/test_pipeline_review_identity.py",
   "tests/processing/test_modular_preprocessing.py",
@@ -374,7 +378,7 @@ tests = [
   "tests/processing/test_multi_hardware_bids_integration.py",
 ]
 include = ["src/Main_App/processing/**", "src/Main_App/projects/**", "src/Main_App/exports/**", "src/Main_App/workers/process_runner.py", "tests/processing/**", "tests/project_io/**"]
-manual_smoke = ["In a visible Main App session, open a project, save and cancel Settings drafts, reopen/restart and confirm method selections and acquisition settings persist. Process with the current methods unchanged. There are no alternative production methods or single-option selectors in this pass; Qt execution remains CI-only locally."]
+manual_smoke = ["Use Settings > Processing > Guided setup in a disposable project. Choose a Butterworth order, select positioned electrodes for one recording, and enable reviewed ICA. Save, reopen, and start Processing. Inspect fitted components, explicitly keep all or exclude selected components, save, and rerun. Check the stored methods, recordings, event grid and output metadata. Repeat with historical defaults for parity."]
 
 [scopes.plot-generator]
 audits = ["gui", "paths"]

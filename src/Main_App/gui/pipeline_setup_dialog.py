@@ -9,26 +9,26 @@ from PySide6.QtCore import Qt, QSignalBlocker, QThread, Slot
 from PySide6.QtWidgets import (
     QAbstractItemView, QCheckBox, QComboBox, QFormLayout, QHeaderView,
     QHBoxLayout, QLabel, QLineEdit, QListWidget, QStackedWidget, QTableWidget,
-    QTableWidgetItem, QTabWidget, QVBoxLayout, QWidget,
+    QTableWidgetItem, QVBoxLayout, QWidget,
 )
 
 from Main_App.gui.components import (
-    ActionRow, AppDialog, StatusBanner, SubsectionHeaderLabel, SurfaceSize,
-    make_action_button, make_form_layout,
+    ActionRow, AppDialog, StatusBanner, SurfaceSize,
+    apply_font_role, make_action_button, make_form_layout,
 )
+from Main_App.gui.pipeline_setup_pages import PAGE_BUILDERS
 from Main_App.gui.hardware_selection import confirm_hardware_change
+from Main_App.processing.experimental_settings import ICA_KEY, MANUAL_REPAIR_KEY
+from Main_App.processing.ica_settings import ICA_DEFAULTS
+from Main_App.processing.temporal_filters import BUTTERWORTH_ORDERS, FIR_METHOD
+from Main_App.processing.pipeline_plan import resolve_pipeline_plan
 from Main_App.gui.project_protocol import (
     ANALYSIS_WINDOW_MODE_CYCLES, ANALYSIS_WINDOW_MODE_DURATION,
-    ANALYSIS_WINDOW_MODE_STUDIO, build_manual_protocol, editor_values_for_protocol,
+    build_manual_protocol, editor_values_for_protocol,
 )
-from Main_App.projects import ODDBALL_INPUT_MODE_DIRECT_HZ, ODDBALL_INPUT_MODE_RECURRENCE
-from Main_App.projects.hardware import (
-    HARDWARE_LABELS, resolve_hardware,
-)
+from Main_App.projects import ODDBALL_INPUT_MODE_RECURRENCE
+from Main_App.projects.hardware import resolve_hardware
 from Main_App.projects.pipeline_setup import PIPELINE_SETUP_PAGES, PipelineSetupDraft
-from Main_App.projects.preprocessing_settings import (
-    SUPPORTED_ELECTRODE_MAPPING_PROFILES, SUPPORTED_ELECTRODE_MONTAGES,
-)
 
 logger = logging.getLogger(__name__)
 
@@ -72,9 +72,11 @@ class PipelineSetupDialog(AppDialog):
         self._build_ui()
         self._load_values()
         for key in ("line_noise_filter_enabled", "raw_signal_screening_enabled",
-                    "kurtosis_screening_enabled", "raw_spectral_screening_enabled"):
+                    "kurtosis_screening_enabled", "raw_spectral_screening_enabled",
+                    "condition_specific_interpolation_enabled", "interpolation_burden_review_enabled"):
             self._fields[key].toggled.connect(self._update_method_preview)
-        self._fields["removed_electrode_detection_mode"].currentIndexChanged.connect(self._update_method_preview)
+        for key in ("removed_electrode_detection_mode", "temporal_filter", "interpolation"):
+            self._fields[key].currentIndexChanged.connect(self._update_method_preview)
         self._show_page(0)
 
     def _build_ui(self) -> None:
@@ -84,28 +86,35 @@ class PipelineSetupDialog(AppDialog):
         self.navigation = QListWidget(self)
         self.navigation.setObjectName("pipeline_setup_navigation")
         self.navigation.setAccessibleName("Setup steps")
-        self.navigation.setFixedWidth(210)
-        self.navigation.setSpacing(5)
+        self.navigation.setFixedWidth(225)
+        self.navigation.setSpacing(3)
         for number, page in enumerate(PIPELINE_SETUP_PAGES, 1):
             self.navigation.addItem(f"{number}. {page.label}")
         body.addWidget(self.navigation)
         self.pages = QStackedWidget(self)
         self.pages.setObjectName("pipeline_setup_pages")
         body.addWidget(self.pages, 1)
-        builders = {
-            "recording": self._build_recording, "reference": self._build_reference,
-            "filtering": self._build_filtering, "resampling": self._build_resampling,
-            "qc": self._build_qc, "epochs": self._build_epochs, "review": self._build_review,
-        }
-        for page in PIPELINE_SETUP_PAGES:
+        for position, page in enumerate(PIPELINE_SETUP_PAGES, 1):
             widget = QWidget(self.pages)
             widget.setObjectName(f"pipeline_setup_{page.id}_page")
             layout = QVBoxLayout(widget)
             layout.setContentsMargins(0, 0, 0, 0)
             layout.setSpacing(12)
-            layout.addWidget(SubsectionHeaderLabel(page.label, widget))
+            phase = QLabel(f"{page.phase}  ·  Step {position} of {len(PIPELINE_SETUP_PAGES)}", widget)
+            apply_font_role(phase, "caption")
+            phase.setObjectName("pipeline_setup_position")
+            layout.addWidget(phase)
+            title = QLabel(page.label, widget)
+            title.setObjectName("pipeline_setup_page_title")
+            apply_font_role(title, "project_title")
+            layout.addWidget(title)
+            guidance = QLabel(page.guidance, widget)
+            guidance.setWordWrap(True)
+            layout.addWidget(guidance)
             self._page_fields[page.id] = []
-            builders[page.id](widget, layout)
+            PAGE_BUILDERS[page.id](self, widget, layout)
+            if page.id in self._method_tables:
+                layout.addStretch(1)
             self.pages.addWidget(widget)
         self.error_banner = StatusBanner(parent=self, variant="error")
         self.error_banner.setObjectName("pipeline_setup_error")
@@ -145,21 +154,24 @@ class PipelineSetupDialog(AppDialog):
         self._fields[key] = control
         self._field_labels[key] = label.rstrip(":")
         self._page_fields[page_id].append(key)
+        if isinstance(control, QCheckBox):
+            control.setText(label)
+            self._forms[page_id].addRow("", control)
+            return control
         caption = QLabel(label)
-        caption.setWordWrap(True)
         caption.setBuddy(control)
         self._forms[page_id].addRow(caption, control)
         return control
 
     def _edit(self, page_id: str, key: str, label: str, *, tooltip="") -> QLineEdit:
         control = QLineEdit(self)
+        control.setMaximumWidth(410 if key in {"channel_types", "initial_reference_channels"} else 240)
         control.setToolTip(tooltip)
         return self._field(page_id, key, label, control)
 
     def _combo(self, page_id: str, key: str, label: str, choices) -> QComboBox:
         control = QComboBox(self)
-        control.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
-        control.setMinimumContentsLength(18)
+        control.setSizeAdjustPolicy(QComboBox.AdjustToContents)
         for value, text in choices:
             control.addItem(text, value)
         return self._field(page_id, key, label, control)
@@ -173,6 +185,7 @@ class PipelineSetupDialog(AppDialog):
     def _table(headers, parent) -> QTableWidget:
         table = QTableWidget(0, len(headers), parent)
         table.setHorizontalHeaderLabels(headers)
+        table.horizontalHeader().setDefaultAlignment(Qt.AlignLeft | Qt.AlignVCenter)
         table.verticalHeader().hide()
         table.setEditTriggers(QAbstractItemView.NoEditTriggers)
         table.setSelectionBehavior(QAbstractItemView.SelectRows)
@@ -182,104 +195,55 @@ class PipelineSetupDialog(AppDialog):
         return table
 
     def _methods(self, page_id: str, layout: QVBoxLayout) -> None:
-        # A read-only catalog now; a future editor can replace this one surface.
         table = self._table(("Step", "Method"), self)
         table.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeToContents)
         table.setObjectName(f"pipeline_setup_{page_id}_methods")
         self._method_tables[page_id] = table
-        layout.addWidget(table, 1)
+        layout.addWidget(table)
 
-    def _build_recording(self, widget, layout):
-        self._form("recording", layout)
-        self.hardware_combo = self._combo("recording", "hardware_platform", "EEG hardware:", HARDWARE_LABELS.items())
-        self.hardware_combo.activated.connect(self._choose_hardware)
-        self._combo("recording", "electrode_montage", "Electrode montage:", SUPPORTED_ELECTRODE_MONTAGES).setToolTip(
-            "Use recorded positions or the matching cap template; channel count alone does not identify a montage.")
-        self._combo("recording", "electrode_mapping_profile", "Channel mapping:", SUPPORTED_ELECTRODE_MAPPING_PROFILES).setToolTip(
-            "Select the mapping matching recorded channel labels and verified electrode positions.")
-        self._edit("recording", "channel_types", "Channel roles:", tooltip="Exact recorded names, for example VEOG=eog, ECG=ecg. Blank keeps recorded roles.").setPlaceholderText("VEOG=eog, ECG=ecg")
-        if self.draft.frequency_protocol.condition_trigger_maps is not None:
-            from Main_App.gui.trigger_maps_model import trigger_maps_summary
-            source_note = QLabel(trigger_maps_summary(self.draft.frequency_protocol), widget)
-            source_note.setObjectName("pipeline_setup_source_maps_summary")
-            source_note.setWordWrap(True)
-            layout.addWidget(source_note)
-        layout.addStretch(1)
+    def _edit_manual_repairs(self):
+        from Main_App.gui.manual_interpolation_dialog import edit_manual_interpolation
 
-    def _build_reference(self, widget, layout):
-        self._form("reference", layout)
-        self._combo("reference", "initial_reference", "Initial reference:", (("recorded", "Keep recorded reference"), ("channels", "Selected channels"))).currentIndexChanged.connect(self._refresh_capabilities)
-        self._edit("reference", "initial_reference_channels", "Reference channels:", tooltip="Comma-separated exact recorded names.")
-        self._edit("reference", "ref_chan1", "Reference channel 1:")
-        self._edit("reference", "ref_chan2", "Reference channel 2:")
-        self._check("reference", "drop_reference_channels", "Drop selected reference channels")
-        self._edit("reference", "max_chan_idx_keep", "Scalp channel limit:", tooltip="Leave blank to retain all available scalp channels where supported.")
-        self.reference_note = QLabel(widget)
-        self.reference_note.setWordWrap(True)
-        layout.addWidget(self.reference_note)
-        self._methods("reference", layout)
+        try:
+            decisions = edit_manual_interpolation(self, self.project, self.draft.preprocessing)
+            if decisions is not None:
+                self.draft.set_optional_method(MANUAL_REPAIR_KEY, decisions)
+        except (ValueError, RuntimeError, OSError) as exc:
+            self._error(str(exc))
 
-    def _build_filtering(self, widget, layout):
-        self._form("filtering", layout)
-        self._edit("filtering", "high_pass", "High-pass cutoff (Hz):")
-        self._edit("filtering", "low_pass", "Low-pass cutoff (Hz):")
-        self._check("filtering", "line_noise_filter_enabled", "Remove mains line noise").toggled.connect(self._refresh_capabilities)
-        self._combo("filtering", "line_noise_frequency_hz", "Mains frequency:", ((60, "60 Hz"), (50, "50 Hz")))
-        self._methods("filtering", layout)
+    def _refresh_ica(self):
+        enabled = self._value("ica_enabled")
+        for key in self._page_fields["ica"]:
+            if key != "ica_enabled":
+                self._set_row_visible("ica", key, enabled)
+        self.ica_note.setVisible(enabled)
+        self.ica_review_button.setVisible(enabled)
 
-    def _build_resampling(self, widget, layout):
-        self._form("resampling", layout)
-        self._edit("resampling", "downsample", "Target sampling rate (Hz):")
-        self.resampling_note = QLabel(widget)
-        self.resampling_note.setWordWrap(True)
-        layout.addWidget(self.resampling_note)
-        self._methods("resampling", layout)
+    def _collect_ica(self):
+        if not self._value("ica_enabled"):
+            self.draft.set_optional_method(ICA_KEY, None)
+            return
+        try:
+            iterations = int(self._value("ica_max_iter"))
+            rate = self._value("ica_learning_rate")
+            settings = dict(method=self._value("ica_solver"), max_iter=iterations,
+                            learning_rate=float(rate) if rate else None,
+                            anneal_step=float(self._value("ica_anneal_step")))
+        except ValueError as exc:
+            raise ValueError("Enter a whole-number iteration limit and numeric learning rate settings.") from exc
+        self.draft.set_ica_fit_options(settings)
 
-    def _build_qc(self, widget, layout):
-        self._form("qc", layout)
-        self._check("qc", "raw_signal_screening_enabled", "Review raw signals")
-        self._combo("qc", "removed_electrode_detection_mode", "Removed-electrode detection:", (("off", "Off"), ("auto", "Automatic")))
-        self._check("qc", "kurtosis_screening_enabled", "Screen electrodes with kurtosis").toggled.connect(self._refresh_capabilities)
-        self._edit("qc", "rejection_z", "Kurtosis flag threshold:")
-        self._check("qc", "kurtosis_auto_interpolate_all", "Automatically repair all kurtosis flags")
-        self._check("qc", "manual_removed_electrodes_enabled", "Apply saved manual electrode repairs")
-        self._check("qc", "raw_spectral_screening_enabled", "Review raw spectra", tooltip="Experimental thresholds. Flags data for review without automatic removal.")
-        self.qc_note = QLabel(widget)
-        self.qc_note.setWordWrap(True)
-        layout.addWidget(self.qc_note)
-        self._methods("qc", layout)
+    def _edit_ica_reviews(self):
+        from Main_App.gui.ica_review_dialog import edit_ica_reviews
 
-    def _build_epochs(self, widget, layout):
-        self._form("epochs", layout)
-        self._edit("epochs", "presentation_rate_hz", "Presentation rate (Hz):")
-        self._combo("epochs", "oddball_input_mode", "Oddball specification:", ((ODDBALL_INPUT_MODE_RECURRENCE, "Every N stimuli"), (ODDBALL_INPUT_MODE_DIRECT_HZ, "Direct frequency"))).currentIndexChanged.connect(self._refresh_protocol_controls)
-        self._edit("epochs", "oddball_every_n", "Oddball every N stimuli:")
-        self._edit("epochs", "entered_oddball_rate_hz", "Oddball frequency (Hz):")
-        choices = [(ANALYSIS_WINDOW_MODE_DURATION, "Duration (seconds)"), (ANALYSIS_WINDOW_MODE_CYCLES, "Cycle count (advanced)")]
-        values = editor_values_for_protocol(self.draft.frequency_protocol)
-        if values.analysis_window_mode == ANALYSIS_WINDOW_MODE_STUDIO:
-            choices.insert(0, (ANALYSIS_WINDOW_MODE_STUDIO, "Automatic from Studio"))
-        self._combo("epochs", "analysis_window_mode", "Analysis window:", choices).currentIndexChanged.connect(self._refresh_protocol_controls)
-        self._edit("epochs", "requested_duration_seconds", "Analysis duration (seconds):")
-        self._edit("epochs", "expected_analyzed_oddball_cycles", "Analyzed oddball cycles:")
-        self._edit("epochs", "oddball_marker_code", "Shared oddball marker:")
-        self.marker_note = QLabel(widget)
-        self.marker_note.setWordWrap(True)
-        layout.addWidget(self.marker_note)
-        self._methods("epochs", layout)
-
-    def _build_review(self, widget, layout):
-        self.review_notice = StatusBanner(parent=widget, variant="warning")
-        layout.addWidget(self.review_notice)
-        self.review_tabs = QTabWidget(widget)
-        self.review_table = self._table(("Section", "Setting", "Value", ""), self.review_tabs)
-        self.review_table.setObjectName("pipeline_setup_review_configuration")
-        self.review_table.horizontalHeader().setSectionResizeMode(3, QHeaderView.ResizeToContents)
-        self.changes_table = self._table(("Setting", "Saved", "Draft"), self.review_tabs)
-        self.changes_table.setObjectName("pipeline_setup_review_changes")
-        self.review_tabs.addTab(self.review_table, "Configuration")
-        self.review_tabs.addTab(self.changes_table, "Changes")
-        layout.addWidget(self.review_tabs, 1)
+        try:
+            self._collect_ica()
+            settings = self.draft.preprocessing[ICA_KEY]
+            reviews = edit_ica_reviews(self, self.draft.project_root, settings)
+            if reviews is not None:
+                self.draft.set_optional_method(ICA_KEY, dict(settings, reviews=reviews))
+        except (ValueError, RuntimeError, OSError) as exc:
+            self._error(str(exc))
 
     def _value(self, key):
         control = self._fields[key]
@@ -305,12 +269,23 @@ class PipelineSetupDialog(AppDialog):
         for key in self._fields:
             if key in settings:
                 self._set_value(key, settings[key])
+        methods = resolve_pipeline_plan(settings).to_config()["methods"]
+        for key in ("temporal_filter", "interpolation"):
+            self._set_value(key, methods[key])
+        ica = settings.get(ICA_KEY, ICA_DEFAULTS)
+        self._set_value("ica_enabled", ICA_KEY in settings)
+        self._set_value("ica_solver", ica["method"])
+        self._set_value("ica_max_iter", ica["max_iter"])
+        self._set_value("ica_learning_rate", ica["learning_rate"])
+        self._set_value("ica_anneal_step", ica["anneal_step"])
+        self._refresh_ica()
         self._set_value("hardware_platform", resolve_hardware(settings).platform)
         self._set_value("channel_types", ", ".join(f"{key}={value}" for key, value in settings.get("channel_types", {}).items()))
         self._set_value("initial_reference_channels", ", ".join(settings.get("initial_reference_channels", [])))
         self._set_value("initial_reference", settings.get("initial_reference", "recorded"))
         experimental = self.draft.experimental_qc_settings
-        for key in ("raw_signal_screening_enabled", "kurtosis_screening_enabled"):
+        for key in ("raw_signal_screening_enabled", "kurtosis_screening_enabled",
+                    "condition_specific_interpolation_enabled", "interpolation_burden_review_enabled"):
             self._set_value(key, getattr(experimental, key))
         self._set_value("raw_spectral_screening_enabled", experimental.raw_spectral_screening.enabled)
         values = editor_values_for_protocol(self.draft.frequency_protocol)
@@ -346,7 +321,8 @@ class PipelineSetupDialog(AppDialog):
         self._set_row_visible("reference", "initial_reference", recorded and not fixed_reference)
         self._set_row_visible("reference", "initial_reference_channels", recorded and not fixed_reference and selected)
         self._set_row_visible("reference", "drop_reference_channels", recorded and not fixed_reference and selected)
-        self.reference_note.setText("Fixed scalp montage; final average reference." if fixed_reference else "Final reference: scalp average.")
+        self.reference_note.setText("This montage uses a fixed reference and channel set." if fixed_reference else "")
+        self.reference_note.setVisible(fixed_reference)
         self._fields["max_chan_idx_keep"].setEnabled(policy.channel_limit_editable)
         self._fields["downsample"].setEnabled(capabilities.resampling_allowed)
         self.resampling_note.setText("" if capabilities.resampling_allowed else f"This recording retains its native {capabilities.required_sfreq:g} Hz sampling grid.")
@@ -356,18 +332,17 @@ class PipelineSetupDialog(AppDialog):
         self._set_row_visible("recording", "channel_types", policy.channel_roles_editable)
         self._fields["line_noise_frequency_hz"].setEnabled(bool(self._value("line_noise_filter_enabled")))
         self._fields["raw_signal_screening_enabled"].setEnabled(capabilities.raw_screening_supported)
+        self._fields["interpolation"].setEnabled(capabilities.interpolation_allowed)
+        self.manual_repair_button.setEnabled(capabilities.interpolation_allowed)
         self._fields["removed_electrode_detection_mode"].setEnabled(capabilities.removed_electrode_screening_supported)
         self._fields["kurtosis_screening_enabled"].setEnabled(capabilities.kurtosis_screening_supported)
         self._fields["rejection_z"].setEnabled(capabilities.kurtosis_screening_supported and self._value("kurtosis_screening_enabled"))
         self._fields["kurtosis_auto_interpolate_all"].setEnabled(capabilities.kurtosis_screening_supported and self._value("kurtosis_screening_enabled"))
         self._fields["manual_removed_electrodes_enabled"].setEnabled(capabilities.interpolation_allowed)
-        if not capabilities.interpolation_allowed:
-            note = "Interpolation and calibrated channel screening are unavailable for this recording."
-        elif not capabilities.kurtosis_screening_supported:
-            note = "Calibrated channel screening is unavailable for this montage. Saved manual repairs remain available."
-        else:
-            note = "Saved repair decisions are retained. Manage individual electrodes in Settings → Experimental."
-        self.qc_note.setText(note)
+        for key in ("condition_specific_interpolation_enabled", "interpolation_burden_review_enabled"):
+            self._fields[key].setEnabled(capabilities.condition_repair_supported)
+        self.qc_note.setText("Calibrated kurtosis screening is unavailable for this recording setup.")
+        self.qc_note.setVisible(not capabilities.kurtosis_screening_supported)
         mapping = self._fields["electrode_mapping_profile"]
         allowed = {key for key, _label in policy.allowed_mappings}
         for index in range(mapping.count()):
@@ -388,13 +363,27 @@ class PipelineSetupDialog(AppDialog):
         self._set_row_visible("epochs", "expected_analyzed_oddball_cycles", mode == ANALYSIS_WINDOW_MODE_CYCLES)
 
     def _refresh_methods(self):
+        method = self._value("temporal_filter")
+        order = BUTTERWORTH_ORDERS.get(method)
+        if order is not None:
+            self.filter_note.setText(f"Order {order} per pass gives a nominal roll-off of about "
+                                     f"{order * 12} dB per octave per edge. At an entered cutoff, "
+                                     "the two-pass filter retains half the amplitude.")
+        elif method == FIR_METHOD:
+            self.filter_note.setText("The entered values mark the passband edges. Each transition spans 0.1 Hz.")
+        else:
+            self.filter_note.clear()
+        self.filter_note.setVisible(bool(self.filter_note.text()))
+        methods = self.draft.method_rows_by_page()
         for page_id, table in self._method_tables.items():
-            rows = self.draft.method_rows(page_id)
+            rows = methods[page_id]
             table.setRowCount(len(rows))
             for row, values in enumerate(rows):
                 for column, value in enumerate(values):
                     table.setItem(row, column, QTableWidgetItem(str(value)))
             table.resizeRowsToContents()
+            table.setFixedHeight(table.horizontalHeader().sizeHint().height()
+                                 + table.verticalHeader().length() + 2 * table.frameWidth() + 2)
 
     def _update_method_preview(self, *_):
         if self._loading:
@@ -405,10 +394,14 @@ class PipelineSetupDialog(AppDialog):
         self.draft.update_preprocessing({
             "line_noise_filter_enabled": self._value("line_noise_filter_enabled"),
         })
+        for stage in ("temporal_filter", "interpolation"):
+            self.draft.select_method(stage, self._value(stage))
         experimental = self.draft.experimental_qc_settings
         self.draft.update_experimental_qc_settings(replace(experimental,
             raw_signal_screening_enabled=self._value("raw_signal_screening_enabled"),
             kurtosis_screening_enabled=self._value("kurtosis_screening_enabled"),
+            condition_specific_interpolation_enabled=self._value("condition_specific_interpolation_enabled"),
+            interpolation_burden_review_enabled=self._value("interpolation_burden_review_enabled"),
             raw_spectral_screening=replace(experimental.raw_spectral_screening, enabled=self._value("raw_spectral_screening_enabled"))))
         self._refresh_methods()
 
@@ -421,7 +414,7 @@ class PipelineSetupDialog(AppDialog):
         # Back navigation preserves unfinished text. Hardware confirmation only
         # resets its dependent controls, never an unrelated filter/protocol edit.
         retained = {key: self._value(key) for key in (
-            *self._page_fields["filtering"], *self._page_fields["epochs"], "rejection_z",
+            *self._page_fields["filtering"], *self._page_fields["epochs"], *self._page_fields["ica"], "rejection_z",
         )}
         target_rate = self._value("downsample")
         try:
@@ -431,6 +424,7 @@ class PipelineSetupDialog(AppDialog):
                 self._set_value(key, value)
             if self.draft.capabilities.resampling_allowed:
                 self._set_value("downsample", target_rate)
+            self._refresh_ica()
             self._refresh_capabilities()
             self._refresh_protocol_controls()
             self.error_banner.hide()
@@ -457,19 +451,30 @@ class PipelineSetupDialog(AppDialog):
             elif self.draft.control_policy.initial_reference_editor == "legacy_pair":
                 values.update(ref_chan1=self._value("ref_chan1"), ref_chan2=self._value("ref_chan2"))
             self.draft.update_preprocessing(values)
+        elif page_id == "ica":
+            self._collect_ica()
         elif page_id in ("filtering", "resampling"):
-            self.draft.update_preprocessing({key: self._value(key) for key in self._page_fields[page_id]})
-        elif page_id == "qc":
+            if page_id == "filtering":
+                self.draft.select_method("temporal_filter", self._value("temporal_filter"))
+            self.draft.update_preprocessing({key: self._value(key) for key in self._page_fields[page_id]
+                                             if key != "temporal_filter"})
+        elif page_id == "screening":
             mode = self._value("removed_electrode_detection_mode")
             if (mode != self.draft.preprocessing["removed_electrode_detection_mode"]
                     or self.draft.preprocessing["removed_electrode_detection_choice_status"] != "ready"):
                 self.draft.confirm_removed_electrode_choice(mode)
-            self.draft.update_preprocessing({key: self._value(key) for key in ("rejection_z", "kurtosis_auto_interpolate_all", "manual_removed_electrodes_enabled")})
             experimental = self.draft.experimental_qc_settings
             self.draft.update_experimental_qc_settings(replace(experimental,
                 raw_signal_screening_enabled=self._value("raw_signal_screening_enabled"),
-                kurtosis_screening_enabled=self._value("kurtosis_screening_enabled"),
                 raw_spectral_screening=replace(experimental.raw_spectral_screening, enabled=self._value("raw_spectral_screening_enabled"))))
+        elif page_id == "qc":
+            self.draft.update_preprocessing({key: self._value(key) for key in ("rejection_z", "kurtosis_auto_interpolate_all")})
+            self.draft.update_experimental_qc_settings({"kurtosis_screening_enabled": self._value("kurtosis_screening_enabled")})
+        elif page_id == "repair":
+            self.draft.select_method("interpolation", self._value("interpolation"))
+            self.draft.update_preprocessing({"manual_removed_electrodes_enabled": self._value("manual_removed_electrodes_enabled")})
+            self.draft.update_experimental_qc_settings({key: self._value(key) for key in (
+                "condition_specific_interpolation_enabled", "interpolation_burden_review_enabled")})
         elif page_id == "epochs":
             current = editor_values_for_protocol(self.draft.frequency_protocol)
             unchanged = all(self._value(key) == getattr(current, key) for key in self._page_fields["epochs"])
@@ -493,7 +498,6 @@ class PipelineSetupDialog(AppDialog):
             )
             self.draft.update_frequency_protocol(protocol)
         self.draft.validate_page(page_id)
-        self._refresh_methods()
 
     def _navigate(self, index):
         if self._loading or index == self._current_page or not 0 <= index < len(PIPELINE_SETUP_PAGES):
@@ -522,6 +526,8 @@ class PipelineSetupDialog(AppDialog):
         self.back_button.setEnabled(index > 0)
         self.next_button.setVisible(not final)
         self.save_button.setVisible(final)
+        if not final:
+            self._refresh_methods()
         self.error_banner.hide()
 
     def _collect_all(self):
@@ -545,6 +551,7 @@ class PipelineSetupDialog(AppDialog):
 
     def _refresh_review(self):
         rows = []
+        methods = self.draft.method_rows_by_page()
         if self.draft.frequency_protocol.condition_trigger_maps is not None:
             from Main_App.gui.trigger_maps_model import trigger_maps_summary
             rows.append(("Recording", "Source trigger maps", trigger_maps_summary(self.draft.frequency_protocol), 0))
@@ -555,7 +562,21 @@ class PipelineSetupDialog(AppDialog):
                 control = self._fields[key]
                 value = control.currentText() if isinstance(control, QComboBox) else self._display(self._value(key))
                 rows.append((page.label, self._field_labels[key], value, page_index))
-            rows.extend((page.label, step, method, page_index) for step, method in self.draft.method_rows(page.id))
+            if page.id == "repair":
+                for recording, selection in self.draft.preprocessing.get(MANUAL_REPAIR_KEY, {}).items():
+                    rows.append((page.label, f"Manual electrodes · {recording}", self._display(selection["channels"]), page_index))
+            if page.id == "ica" and ICA_KEY in self.draft.preprocessing:
+                reviews = self.draft.preprocessing[ICA_KEY]["reviews"]
+                status = ("Processing checks each saved choice against the recording and fitted components."
+                          if reviews else "Run Processing to prepare fits for review.")
+                rows.append((page.label, "Component review", status, page_index))
+                for recording, decision in reviews.items():
+                    excluded = decision["exclude"]
+                    value = (", ".join(f"Remove IC {index + 1}" for index in excluded)
+                             if excluded else "Keep all components")
+                    rows.append((page.label, f"Saved choice · {recording}",
+                                 f"{value} · fit {decision['fit_id'][:8]}", page_index))
+            rows.extend((page.label, step, method, page_index) for step, method in methods[page.id])
         self.review_table.setRowCount(len(rows))
         for row, (section, setting, value, index) in enumerate(rows):
             for column, text in enumerate((section, setting, value)):

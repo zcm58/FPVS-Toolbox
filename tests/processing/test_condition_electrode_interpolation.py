@@ -290,3 +290,118 @@ def test_parent_reconciles_approvals_against_canonical_active_source_paths(tmp_p
     with pytest.raises(RuntimeError, match="stop before launching processing"):
         process_runner.run_project_parallel(params)
     assert observed == {"P1_visit2": str(source.resolve())}
+
+@pytest.mark.parametrize("method", ["mne_minimum_norm_eeg_v1", "three_neighbor_mean_eeg_v1"])
+def test_selected_interpolator_on_recording_and_approved_condition(method, tmp_path):
+    from Main_App.processing.interpolation_methods import (
+        MANUAL_INTERPOLATION_KEY, electrode_positions, selection_receipt, source_revision,
+    )
+    from Main_App.processing.pipeline_plan import default_pipeline_config
+
+    raw, params = _case()
+    source = tmp_path / "visit1.bdf"
+    source.write_bytes(b"synthetic registered source")
+    policy = resolve_recording_contract(params, raw=raw)
+    positions = electrode_positions(raw, policy)
+    params.update(processing_pipeline=default_pipeline_config(), _fpvs_recording_id="Visit1",
+                  _fpvs_source_file_path=str(source))
+    params["processing_pipeline"]["methods"]["interpolation"] = method
+    params[MANUAL_INTERPOLATION_KEY] = {"visit1": selection_receipt(["Pz"], positions, source_revision(source))}
+    samples = raw.get_data()
+    scope = params["_fpvs_realized_analysis_span_plan"]["spans"][0]["target_coordinates"]
+    start, stop = scope["start_relative_sample"], scope["stop_relative_sample"]
+
+    def independent_expected(data, targets):
+        reference = mne.io.RawArray(data.copy(), raw.info.copy(), verbose=False)
+        reference.info["bads"] = [name for name in raw.ch_names if name in targets]
+        if method == "mne_minimum_norm_eeg_v1":
+            reference.interpolate_bads(method={"eeg": "MNE"}, mode="accurate", verbose=False)
+        else:
+            donors = [name for name in positions if name not in targets]
+            for target in targets:
+                ordered = sorted(donors, key=lambda name: np.linalg.norm(np.subtract(positions[name], positions[target])))
+                reference[target] = data[[raw.ch_names.index(name) for name in ordered[:3]]].mean(axis=0)
+            reference.info["bads"] = []
+        reference.set_eeg_reference(ref_channels="average", projection=True, verbose=False)
+        reference.apply_proj(verbose=False)
+        return reference.get_data()
+
+    expected = independent_expected(samples, ["Fp1", "Pz"])
+    expected[:, start:stop] = independent_expected(samples[:, start:stop], ["Fp1", "Pz", "Oz"])
+    result, _ = _finish_preprocessing_at_kurtosis(
+        raw, params, lambda _: None, filename_for_log="visit1.bdf", orig_sfreq=100,
+        recording_contract=policy, debug_enabled=False, geometry_identity=read_raw_biosemi64_geometry(raw),
+    )
+    np.testing.assert_allclose(result.get_data(), expected, rtol=1e-12, atol=1e-20)
+    assert result.get_data(picks="Status").tobytes() == samples[-1].tobytes()
+    assert params["_fpvs_interpolated_channels"] == ["Fp1", "Pz"]
+    assert condition_interpolation_export_provenance(params, "A")["interpolation_method"] == method
+    assert params["_fpvs_condition_interpolation_provenance"]["spans"][0]["interpolated_channels"] == [
+        name for name in raw.ch_names if name in {"Fp1", "Pz", "Oz"}]
+
+
+def test_manual_interpolation_bound_to_source_geometry_and_recording(tmp_path):
+    from dataclasses import replace
+    from Main_App.processing.interpolation_methods import (
+        MANUAL_INTERPOLATION_KEY, electrode_positions, normalize_manual_interpolation, reviewed_manual_targets,
+        selection_receipt, source_revision,
+    )
+    from Main_App.processing.recording_job_settings import recording_job_settings
+
+    raw, params = _case()
+    source = tmp_path / "same-name.bdf"
+    source.write_bytes(b"first recording")
+    policy = resolve_recording_contract(params, raw=raw)
+    positions = electrode_positions(raw, policy)
+    receipt = selection_receipt(["Cz"], positions, source_revision(source))
+    params.update(_fpvs_source_file_path=str(source), _fpvs_participant_id="P01", _fpvs_recording_id="P01-V1",
+                  _fpvs_recording_id_by_file={str(source): "P01-V1"})
+    params[MANUAL_INTERPOLATION_KEY] = {"p01-v1": receipt, "p01-v2": {**receipt, "channels": ["Pz"]}}
+    assert recording_job_settings(source, params)[MANUAL_INTERPOLATION_KEY] == {"p01-v1": receipt}
+    assert reviewed_manual_targets(raw, params, policy) == ("Cz",)
+    params["_fpvs_recording_id"] = "P01-V3"
+    assert reviewed_manual_targets(raw, params, policy) == ()
+    params["_fpvs_recording_id"] = "P01-V1"
+    with pytest.raises(ValueError, match="does not support"):
+        reviewed_manual_targets(raw, params, replace(policy, interpolation_allowed=False))
+    with pytest.raises(ValueError, match="three other"):
+        selection_receipt(list(positions)[:-2], positions, source_revision(source))
+    with pytest.raises(ValueError, match="unique recording"):
+        normalize_manual_interpolation({"A": receipt, "a": receipt})
+    source.write_bytes(b"replacement")
+    with pytest.raises(ValueError, match="source or electrode layout changed"):
+        reviewed_manual_targets(raw, params, policy)
+
+def test_minimum_norm_keeps_reconstruction_on_correct_electrode_for_unordered_bads():
+    from Main_App.processing.interpolation_methods import MINIMUM_NORM_METHOD, interpolate_eeg
+
+    raw, _ = _case()
+    targets = ["Fp1", "Oz", "Pz"]
+    reference = raw.copy()
+    reference.info["bads"] = [name for name in reference.ch_names if name in targets]
+    reference.interpolate_bads(method={"eeg": "MNE"}, mode="accurate", verbose=False)
+    raw.info["bads"] = targets[::-1]
+    interpolate_eeg(raw, MINIMUM_NORM_METHOD)
+    np.testing.assert_array_equal(raw.get_data(), reference.get_data())
+
+
+def test_picker_uses_recorded_digitization_and_requires_positions():
+    from dataclasses import replace
+    from Main_App.io.recorded_eeg_geometry import attach_raw_recorded_geometry
+    from Main_App.processing.interpolation_methods import electrode_positions
+
+    names = ["A", "B", "C", "D", "E", "Status"]
+    raw = mne.io.RawArray(np.zeros((6, 10)), mne.create_info(names, 100, ["eeg"] * 5 + ["stim"]), verbose=False)
+    attach_raw_recorded_geometry(raw)
+    policy = replace(resolve_recording_contract({}), canonical_scalp_order=None, max_idx_keep=None,
+                     initial_reference_channels=(), drop_reference_channels=False)
+    with pytest.raises(ValueError, match="coordinates"):
+        electrode_positions(raw, policy)
+    coordinates = dict(zip(names[:-1], [(0, .08, .02), (.07, 0, .02), (0, -.07, .02),
+                                         (-.07, 0, .02), (0, 0, .09)], strict=True))
+    raw.set_montage(mne.channels.make_dig_montage(ch_pos=coordinates, coord_frame="head"))
+    attach_raw_recorded_geometry(raw)
+    observed = electrode_positions(raw, policy)
+    assert observed.keys() == coordinates.keys()
+    for name, expected in coordinates.items():
+        np.testing.assert_array_equal(observed[name], expected)

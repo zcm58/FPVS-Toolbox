@@ -2,8 +2,10 @@
 
 The per-recording pipeline executes versioned methods through
 `Main_App.processing.pipeline_plan`. It preserves the existing scientific
-operations and their order. Each slot currently has one production method;
-alternate filters, resamplers and other algorithms remain future work.
+operations and their order for historical projects. The [experimental methods
+guide](../guides/experimental-processing-choices.md) covers Butterworth order
+selection, electrode repair methods, recording-bound manual selections and
+optional component review.
 
 ## Project workflow
 
@@ -15,9 +17,10 @@ editor: cutoff frequencies, target sampling, reference choices and optional QC
 flags retain their current meanings. Settings drafts, Save/Cancel, project reload
 and worker snapshots preserve the method selection.
 
-**Settings > Processing > Guided setup** offers an optional seven-page editor:
-recording setup, reference/channels, filtering, resampling, channel QC/repair,
-epochs/spectra, and final review. `projects.pipeline_setup.PipelineSetupDraft`
+**Settings > Processing > Guided setup** walks through recording admission,
+raw review, reference and channels, ICA, filters, resampling, bad-channel
+review, electrode repair, epochs, spectra, and final review.
+`projects.pipeline_setup.PipelineSetupDraft`
 owns detached project values, backend validation, capability-based control
 policy, method summaries, change review and one atomic manifest transaction.
 `gui.pipeline_setup_dialog` presents those values; `gui.pipeline_setup_workflow`
@@ -37,8 +40,8 @@ and qualified, expose a compact selector within its existing settings section,
 show only its relevant parameters and filter choices by recording capabilities.
 Use the catalog's labels and parameter ownership as metadata, not GUI-derived
 scientific policy. A method change applies to a subsequent run, never halfway
-through an active run. Guided setup configures the current fixed sequence;
-arbitrary reordering and alternative algorithms are not implemented.
+through an active run. Guided setup configures registered methods within
+their scientific stage; the execution order is fixed.
 
 Unknown schemas, incomplete method maps, unknown IDs and methods selected in the
 wrong slot fail explicitly. Project files cannot name Python modules or run code.
@@ -63,9 +66,22 @@ overwriting another saved selection.
 The registry order describes fixed slots and their phases. Review and admission
 are separate execution paths; optional review is not falsely reported as a
 mandatory numerical operation. The Raw preprocessing owner preserves its locked
-reference → channel selection → FIR → optional multi-notch → resampling →
+reference → channel selection → optional reviewed ICA → temporal filter → optional multi-notch → resampling →
 reviewed interpolation → final-reference order. Epoch and spectral owners retain
 their own established sequence. There is no user-controlled reorder list.
+
+### Experimental settings and evidence
+
+Filter and interpolation choices are registered versioned IDs in the existing
+19-slot schema. Two optional preprocessing keys hold additional operator
+decisions. `ica_artifact_review` opts into a recording-scoped Infomax fit after
+channel selection and before the analysis filter. A decision (including
+keep-all) must identify the exact fit. `manual_interpolation_by_recording`
+associates selected EEG channel names with the source and layout reviewed.
+Absent keys retain the historical numerical path and fingerprints. Per-file
+worker settings, checkpoint keys, spectral/derivative provenance and ledger
+receipts bind the applicable choices. Independent recordings can reuse
+their results when another recording's component or electrode choices change.
 
 BIDS admission, geometry validation, canonical markers, approved analysis spans,
 resource admission, cancellation, review authorization and atomic output writes

@@ -54,7 +54,7 @@ def test_draft_changes_and_cancel_do_not_mutate_project_or_manifest(project):
 def test_all_steps_have_one_review_location_and_descriptive_methods(project):
     stages = [stage for page in PIPELINE_SETUP_PAGES for stage in page.stage_ids]
     assert len(stages) == len(set(stages)) == len(pipeline_plan.PIPELINE_STEPS)
-    assert set(stages) == {step.id for step in pipeline_plan.PIPELINE_STEPS}
+    assert stages == [step.id for step in pipeline_plan.PIPELINE_STEPS]
     draft = PipelineSetupDraft.from_project(project)
     assert draft.method_rows("filtering")[0] == ("Temporal filter", "FIR · Hamming · zero-double phase")
     draft.validate()
@@ -256,7 +256,7 @@ def test_unsupported_qc_cannot_be_enabled_for_unqualified_hardware(project):
     draft.confirm_hardware("brain_products", confirmed_change=True)
     draft.experimental_qc_settings = replace(draft.experimental_qc_settings, raw_signal_screening_enabled=True)
     with pytest.raises(ValueError, match="unavailable"):
-        draft.validate_page("qc")
+        draft.validate_page("screening")
 
 
 def test_protocol_requires_confirmation_and_exact_sampling_grid(project):
@@ -304,7 +304,7 @@ def test_unconfirmed_hardware_can_preview_controls_but_cannot_pass_recording_pag
     draft = PipelineSetupDraft.from_project(project)
     assert not draft.capabilities.resampling_allowed
     assert draft.control_policy.initial_reference_editor == "fixed"
-    assert "unavailable" in dict(draft.method_rows("qc"))["Interpolation"]
+    assert "unavailable" in dict(draft.method_rows("repair"))["Interpolation"]
     with pytest.raises(ValueError, match="Confirm this project's EEG hardware"):
         draft.validate_page("recording")
 
@@ -353,6 +353,6 @@ def test_legacy_project_protocol_can_be_explicitly_confirmed_without_erasing_unk
 
 def test_raw_screening_catalog_remains_active_for_automatic_removed_electrode_detection(project):
     draft = PipelineSetupDraft.from_project(project)
-    assert "(off)" in dict(draft.method_rows("qc"))["Raw signal screening"]
+    assert "(off)" in dict(draft.method_rows("screening"))["Raw signal screening"]
     draft.confirm_removed_electrode_choice("auto")
-    assert "(off)" not in dict(draft.method_rows("qc"))["Raw signal screening"]
+    assert "(off)" not in dict(draft.method_rows("screening"))["Raw signal screening"]

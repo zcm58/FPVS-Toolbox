@@ -326,7 +326,7 @@ def build_fpvs_app_stylesheet() -> str:
         }}
 
         QLabel#settings_sidebar_title,
-        QLabel#settings_page_title {{
+        QLabel#settings_page_title, QLabel#pipeline_setup_page_title {{
             font-size: {css_font_size("project_title")};
             font-weight: {css_font_weight("project_title")};
         }}
@@ -335,7 +335,7 @@ def build_fpvs_app_stylesheet() -> str:
             padding-left: 15px;
         }}
 
-        QListWidget#settings_navigation {{
+        QListWidget#settings_navigation, QListWidget#pipeline_setup_navigation {{
             background: transparent;
             border: none;
             outline: none;
@@ -343,23 +343,23 @@ def build_fpvs_app_stylesheet() -> str:
             font-weight: {css_font_weight("sidebar_item")};
         }}
 
-        QListWidget#settings_navigation::item {{
+        QListWidget#settings_navigation::item, QListWidget#pipeline_setup_navigation::item {{
             padding: 8px 4px 8px 16px;
             margin: 1px 0;
             border: 1px solid transparent;
             border-radius: 6px;
         }}
 
-        QListWidget#settings_navigation::item:hover {{
+        QListWidget#settings_navigation::item:hover, QListWidget#pipeline_setup_navigation::item:hover {{
             background: {ACCENT_TINT};
         }}
 
-        QListWidget#settings_navigation::item:selected {{
+        QListWidget#settings_navigation::item:selected, QListWidget#pipeline_setup_navigation::item:selected {{
             background: {ACCENT_SOFT_BG};
             color: {TEXT_PRIMARY};
         }}
 
-        QListWidget#settings_navigation::item:focus {{
+        QListWidget#settings_navigation::item:focus, QListWidget#pipeline_setup_navigation::item:focus {{
             border-color: {FOCUS_COLOR};
         }}
 

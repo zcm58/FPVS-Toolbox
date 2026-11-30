@@ -14,6 +14,8 @@ import json
 from pathlib import Path
 
 from Main_App.processing.pipeline_plan import fingerprint_settings
+from Main_App.processing.experimental_settings import experimental_method_settings, separate_recording_reviews
+from Main_App.processing.processing_fingerprint import fingerprint_digest
 from Main_App.projects.experimental_qc_settings import normalize_experimental_qc_settings
 from Main_App.projects.frequency_protocol import FrequencyProtocol, normalize_frequency_protocol
 from Main_App.projects.hardware import brain_products_qc_defaults, hardware_supports_calibrated_qc, resolve_hardware
@@ -79,6 +81,15 @@ def project_pipeline_settings_identity(project) -> str:
         "frequency_protocol": getattr(project, "frequency_protocol", None),
         "experimental_qc": getattr(project, "experimental_qc_settings", None),
     })
+
+
+def recording_pipeline_identities(manifest: Mapping) -> tuple[str, dict[str, str]]:
+    """An edited decision invalidates only the recording that received it."""
+    preprocessing = dict(manifest.get("preprocessing") or {})
+    preprocessing.update(experimental_method_settings(preprocessing))
+    decisions = separate_recording_reviews(preprocessing)
+    shared = pipeline_settings_identity(dict(manifest, preprocessing=preprocessing))
+    return shared, {owner: fingerprint_digest([shared, decision]) for owner, decision in decisions.items()}
 
 
 def apply_pipeline_setup_freshness(data: dict, previous_manifest: Mapping) -> bool:
@@ -159,10 +170,10 @@ def require_current_pipeline_settings(
         if value.get("status") not in {"completed", "excluded"}:
             value["status"] = "completed"
             value.pop(RECEIPT_KEY, None)
-    expected = pipeline_settings_identity(manifest)
+    shared, per_recording = recording_pipeline_identities(manifest)
     mismatches = [str(identity) for identity, entry in _preprocessing_qc_required_entries(
         root, manifest, checked_entries, required_processing_ids,
-    ) if entry.get(RECEIPT_KEY) != expected]
+    ) if entry.get(RECEIPT_KEY) != per_recording.get(str(identity).casefold(), shared)]
     if mismatches:
         raise PipelineSettingsChangedError(
             "Processing pipeline settings changed for " + ", ".join(mismatches)

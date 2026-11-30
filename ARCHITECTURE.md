@@ -18,8 +18,9 @@ Confirmed ActiveTwo64, ActiveThree, Brain Products and Unicorn recordings use
 project-local admission through `Main_App.io.load_utils`. The [loading contract](docs/agent/architecture/eeg-loading-contract.md#supported-project-routes)
 owns the supported formats, sample preservation and qualification limits.
 Numerical stages consume MNE Raw and an immutable recording contract.
-[Versioned method slots](docs/agent/architecture/pipeline-methods.md) have one
-production method each. Optional guided setup saves choices per project.
+[Versioned method slots](docs/agent/architecture/pipeline-methods.md) own the
+default and experimental alternatives. Guided setup saves filter and repair
+methods, optional ICA settings and recording-specific decisions.
 
 Studio exports protocol settings. Toolbox imports the supported subset into
 a new project and retains provenance. A declared recorder and cap configure

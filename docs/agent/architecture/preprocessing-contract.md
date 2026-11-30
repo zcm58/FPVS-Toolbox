@@ -972,11 +972,18 @@ documentation refactors:
 2. Drop the selected reference pair channels.
 3. Optional channel limit through `max_idx_keep`, preserving the stim channel
    when needed.
-4. FIR filter using the current PySide6/legacy-parity cutoff mapping.
+4. Temporal filter, historically FIR with the PySide6/legacy-parity cutoff mapping.
+   The experimental branch offers an explicit Butterworth design and order.
+   When ICA is enabled, its reviewed component removal runs after stage 3 and
+   before this analysis filter. The training high-pass applies only to the fit copy.
 5. Optional smart FFT Hann multi-notch filtering of retained mains components.
 6. Downsample when requested.
 7. Kurtosis evidence, its decision gate, and authorized bad-channel interpolation.
 8. Final average reference.
+
+The [operator guide](../guides/experimental-processing-choices.md) documents
+cutoff gain, optional ICA review and recording-specific electrode repair.
+Explicit alternate methods and decisions have distinct processing identities.
 
 The retained BioSemi64 identity is frozen after step 3 and checked before
 geometry-dependent QC/interpolation. This validation boundary does not move or

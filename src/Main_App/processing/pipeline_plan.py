@@ -8,9 +8,11 @@ from __future__ import annotations
 
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
+from functools import lru_cache
 from typing import Any
 
 from Main_App.projects.studio_recording_identity import STUDIO_SOURCE_APPROVALS_KEY
+from Main_App.processing.experimental_settings import experimental_method_settings
 
 
 PIPELINE_SETTINGS_KEY = "processing_pipeline"
@@ -132,9 +134,13 @@ class PipelineRegistry:
 BUILTIN_PIPELINE_REGISTRY = PipelineRegistry()
 
 
+@lru_cache(maxsize=1)
 def get_pipeline_registry() -> PipelineRegistry:
-    """Return the application catalog; future methods are registered here in code."""
-    return BUILTIN_PIPELINE_REGISTRY
+    """Load the application-owned catalog without initializing MNE or Qt."""
+    from Main_App.processing.interpolation_methods import interpolation_methods
+    from Main_App.processing.temporal_filters import temporal_filter_methods
+
+    return BUILTIN_PIPELINE_REGISTRY.with_methods(*temporal_filter_methods(), *interpolation_methods())
 
 
 @dataclass(frozen=True)
@@ -205,10 +211,12 @@ def resolve_pipeline_plan(settings: Mapping[str, Any] | None = None, *, registry
     return PipelinePlan(tuple(registry.method(step.id, config["methods"][step.id]) for step in PIPELINE_STEPS))
 
 
-def pipeline_fingerprint_payload(settings: Mapping[str, Any] | None = None) -> dict[str, Any]:
+def pipeline_fingerprint_payload(settings: Mapping[str, Any] | None = None, *, plan: PipelinePlan | None = None) -> dict[str, Any]:
     """Keep legacy identities exact; bind any genuinely different method plan."""
-    plan = resolve_pipeline_plan(settings)
-    return {} if plan.is_legacy_default else {PIPELINE_SETTINGS_KEY: plan.to_config()}
+    plan = plan if plan is not None else resolve_pipeline_plan(settings)
+    payload = {} if plan.is_legacy_default else {PIPELINE_SETTINGS_KEY: plan.to_config()}
+    payload.update(experimental_method_settings(settings or {}))
+    return payload
 
 
 def fingerprint_settings(settings: Mapping[str, Any]) -> dict[str, Any]:

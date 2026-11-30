@@ -167,6 +167,9 @@ def prepare_condition_repairs(
         "retained_scalp_set_fingerprint": str(geometry["retained_scalp_set_fingerprint"]),
         "spans": completed,
     }
+    selected_method = (params.get("processing_pipeline") or {}).get("methods", {}).get("interpolation")
+    if selected_method and selected_method != "mne_spherical_spline_v1":
+        provenance["interpolation_method"] = selected_method
     provenance["fingerprint"] = _fingerprint(provenance)
     return PreparedConditionRepairs(tuple(replacements), eeg_picks, provenance)
 
@@ -295,6 +298,7 @@ def condition_interpolation_export_provenance(settings: Mapping[str, Any], condi
         "version": CONDITION_INTERPOLATION_VERSION,
         "status": "completed",
         "fingerprint": provenance["fingerprint"],
+        **({"interpolation_method": provenance["interpolation_method"]} if "interpolation_method" in provenance else {}),
         "requested_channels": list(provenance["requests"][condition]),
         "recording_wide_interpolated_channels": list(provenance["recording_wide_interpolated_channels"]),
         "interpolated_channels": sorted(set(provenance["recording_wide_interpolated_channels"]) | set(provenance["requests"][condition])),

@@ -73,6 +73,7 @@ from Main_App.processing.prepared_kurtosis_cache import (
     checkpoint_identity, load_checkpoint, save_checkpoint,
 )
 from Main_App.processing.prepared_fir import filter_raw_with_prepared_fir
+from Main_App.processing.temporal_filters import FIR_METHOD, selected_temporal_filter
 from Main_App.processing.condition_electrode_interpolation import (
     apply_condition_repairs,
     execute_condition_repairs,
@@ -269,8 +270,10 @@ def _kurtosis_filter_identity(
 ) -> dict[str, object]:
     """Describe the exact filtering state presented to QC-16."""
 
+    temporal_filter = selected_temporal_filter(params)
     return {
-        "method_version": "mne_fir_zero_double_hamming_firwin_plus_fft_multinotch_v1",
+        "method_version": ("mne_fir_zero_double_hamming_firwin_plus_fft_multinotch_v1"
+                           if temporal_filter == FIR_METHOD else temporal_filter),
         "preprocessing_order_version": PREPROCESSING_ORDER_VERSION,
         "requested_high_pass_hz": params.get("high_pass"),
         "requested_low_pass_hz": params.get("low_pass"),
@@ -406,6 +409,7 @@ def _interpolate_current_bads(
     *,
     filename_for_log: str,
     description: str,
+    method: str | None = None,
 ) -> None:
     """Interpolate current canonical scalp bads and record the actual outcome."""
 
@@ -440,11 +444,8 @@ def _interpolate_current_bads(
         f"{targets}"
     )
     try:
-        raw.interpolate_bads(
-            reset_bads=True,
-            mode="accurate",
-            verbose=False,
-        )
+        from Main_App.processing.interpolation_methods import interpolate_eeg
+        interpolate_eeg(raw, method)
     except Exception as exc:
         message = f"Interpolation failed for {filename_for_log}: {exc}"
         params["_fpvs_interpolation_status"] = "failed"
@@ -679,6 +680,8 @@ def prepare_kurtosis_review_evidence(
         )
         evidence = scan_params.get("_fpvs_kurtosis_qc_evidence")
         decision_plan = scan_params.get("_fpvs_kurtosis_decision_plan")
+        if processed is None and scan_params.get("_fpvs_preprocessing_error"):
+            raise RuntimeError(scan_params["_fpvs_preprocessing_error"])
         if processed is None or not isinstance(evidence, dict):
             raise RuntimeError(
                 f"Kurtosis review evidence could not be prepared for {filename_for_log}."
@@ -724,6 +727,9 @@ def _finish_preprocessing_at_kurtosis(
     stim_ch = params.get("stim_channel", policy.stim_channel)
     num_kurtosis_bads_identified = 0
     # 7) Kurtosis rejection & interpolation
+    if params.get("manual_interpolation_by_recording"):
+        from Main_App.processing.interpolation_methods import apply_manual_interpolation
+        apply_manual_interpolation(context)
     params["_fpvs_kurtosis_bad_channels"] = []
     params["_fpvs_kurtosis_review_required_channels"] = []
     params["_fpvs_kurtosis_corroborated_channels"] = []
@@ -1028,14 +1034,20 @@ def _finish_preprocessing_at_kurtosis(
 
 
 
-def _stage_interpolation(context: PreprocessingContext) -> None:
+def _stage_interpolation(context: PreprocessingContext, *, method: str | None = None) -> None:
+    if context.params.get("manual_interpolation_by_recording") and context.raw.info["bads"]:
+        donors = set(context.policy.scalp_channels(context.raw)).difference(context.raw.info["bads"])
+        if len(donors) < 3:
+            raise ValueError("The combined manual and reviewed repairs leave fewer than three scalp donors.")
     if context.condition_branch:
-        context.raw.interpolate_bads(reset_bads=True, mode="accurate", verbose=False)
+        from Main_App.processing.interpolation_methods import interpolate_eeg
+        interpolate_eeg(context.raw, method)
         return
     _interpolate_current_bads(
         context.raw, context.params, context.log_func,
         filename_for_log=context.filename_for_log,
         description=context.interpolation_description,
+        method=method,
     )
 
 
@@ -1848,6 +1860,10 @@ def perform_preprocessing(
             },
         )
 
+        if "ica_artifact_review" in params:
+            from Main_App.processing.ica_artifact_review import process_reviewed_ica
+
+            process_reviewed_ica(raw, params, policy, log_func)
         execute_preprocessing_stage("temporal_filter", _stage_temporal_filter, context)
         line_noise_filter = (_stage_line_noise_filter if before_notch is None
                              else partial(_stage_line_noise_filter, before_notch=before_notch))

@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Any, TYPE_CHECKING
 
 from Main_App.processing.processing_fingerprint import fingerprint_digest, processing_fingerprint_payload
+from Main_App.processing.experimental_settings import separate_recording_reviews
 
 if TYPE_CHECKING:
     from Main_App.processing.recording_discovery import RawFileInfo
@@ -54,8 +55,10 @@ def recording_settings_receipts(payload: Mapping, files: Sequence[RawFileInfo]) 
     common = dict(payload)
     scoped = {}
     review = {}
+    experimental_by_section = {}
     for section in ("settings", "project_preprocessing"):
         local = dict(payload[section])
+        experimental_by_section[section] = separate_recording_reviews(local)
         scoped[section] = {
             key: local.pop(key) for key in sorted(_PARTICIPANT_SETTINGS | _RECORDING_SETTINGS)
             if key in local
@@ -75,6 +78,10 @@ def recording_settings_receipts(payload: Mapping, files: Sequence[RawFileInfo]) 
                       for key, value in fields.items()}
             for section, fields in scoped.items()
         }
+        for section, by_recording in experimental_by_section.items():
+            decision = by_recording.get(info.processing_id.casefold())
+            if decision:
+                selections[section].update(decision)
         source_path = Path(info.path)
         path = {
             str(source_path.resolve()).casefold(), str(source_path).casefold(),

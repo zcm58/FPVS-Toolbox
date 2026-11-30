@@ -64,7 +64,8 @@ of Studio. See the [product scope](docs/agent/product-specs/fpvs-toolbox.md).
   checkpoints and invalidation. Preserve historical default fingerprints.
   Never load executable code from project settings.
 - The [Volfart-aligned order](docs/agent/architecture/preprocessing-contract.md#pipeline-order)
-  is locked, including FIR filtering before downsampling. Preserve FIR duration
+  is locked, including temporal filtering before downsampling. The default is FIR.
+  [Experimental choices](docs/agent/guides/experimental-processing-choices.md) are opt-in. Preserve FIR duration
   scaling, order and fingerprint guards.
 - The [harmonic-selection contract](docs/agent/architecture/statistics-tools.md)
   locks all four profiles, pooling, masks, noise estimates, cutoffs and summation.

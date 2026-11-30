@@ -37,6 +37,77 @@ def _save_manifest(project):
     return json.loads((project.project_root / "project.json").read_text(encoding="utf-8"))
 
 
+def _experimental_choices():
+    return {
+        "ica_artifact_review": {"method": "infomax", "max_iter": 150, "reviews": {
+            "visit1": {"fit_id": "c" * 64, "exclude": [1]},
+        }},
+        "manual_interpolation_by_recording": {"visit1": {
+            "source_fingerprint": "a" * 64, "coordinates_fingerprint": "b" * 64, "channels": ["P7"],
+        }},
+    }
+
+
+def test_experimental_choices_cross_worker_save_reload_and_stale_window(tmp_path):
+    project = Project.load(tmp_path)
+    project.save()
+    stale = Project.load(tmp_path)
+    project.update_preprocessing({**project.preprocessing, **_experimental_choices()})
+    project.save()
+    stale.name = "Updated name"
+    stale.save()
+    reopened = Project.load(tmp_path)
+    snapshot = processing_metadata_snapshot(reopened.preprocessing)
+    for key in _experimental_choices():
+        assert snapshot[key] == reopened.preprocessing[key] == project.preprocessing[key]
+    snapshot["ica_artifact_review"]["reviews"].clear()
+    assert reopened.preprocessing["ica_artifact_review"]["reviews"]
+    reopened.preprocessing.pop("ica_artifact_review")
+    reopened.save()
+    stale.refresh_processing_pipeline_settings()
+    assert "ica_artifact_review" not in stale.preprocessing
+    assert stale.preprocessing["manual_interpolation_by_recording"] == _experimental_choices()["manual_interpolation_by_recording"]
+
+
+def test_experimental_choices_only_invalidate_the_affected_recording(tmp_path):
+    from Main_App.processing.pipeline_plan import pipeline_fingerprint_payload
+    from Main_App.processing.pipeline_settings_freshness import recording_pipeline_identities
+    from Main_App.processing.processing_fingerprint import processing_fingerprint_payload
+    from Main_App.processing.recording_discovery import RawFileInfo
+    from Main_App.processing.recording_job_settings import settings_for_file
+    from Main_App.processing.recording_settings_receipt import recording_settings_receipts
+
+    project = Project.load(tmp_path)
+    paths = [tmp_path / (owner + ".bdf") for owner in ("visit1", "visit2")]
+    files = [RawFileInfo(path, "P01", recording_id=path.stem) for path in paths]
+    routes = {"_fpvs_recording_id_by_file": {str(path): path.stem for path in paths}}
+
+    def identities(settings):
+        project.preprocessing.update(settings)
+        runtime = {**processing_metadata_snapshot(project.preprocessing), **routes}
+        payload = processing_fingerprint_payload(project, runtime, {})
+        receipts = recording_settings_receipts(payload, files)
+        shared, custom = recording_pipeline_identities({"preprocessing": project.preprocessing})
+        return [(pipeline_fingerprint_payload(settings_for_file(path, runtime)), receipts[path.stem],
+                 custom.get(path.stem, shared)) for path in paths]
+
+    original = identities({"ica_artifact_review": {"method": "infomax", "max_iter": 150}})
+    reviewed = identities(_experimental_choices())
+    assert all(before != after for before, after in zip(original[0], reviewed[0]))
+    assert original[1] == reviewed[1]
+    assert "manual_interpolation_by_recording" not in reviewed[1][0]
+    assert reviewed[1][0]["ica_artifact_review"]["reviews"] == {}
+    with pytest.raises(ValueError, match="disagree"):
+        processing_fingerprint_payload(project, routes, {})
+
+
+def test_malformed_experimental_review_cannot_fall_back_to_defaults(tmp_path):
+    with pytest.raises(ValueError):
+        Project.load(tmp_path, manifest={"preprocessing": {"ica_artifact_review": {"method": "custom.py"}}})
+    with pytest.raises(ValueError):
+        Project.load(tmp_path, manifest={"preprocessing": {"manual_interpolation_by_recording": {"P01": ["Fz"]}}})
+
+
 def test_legacy_projects_do_not_gain_method_configuration_on_roundtrip(tmp_path):
     assert "processing_pipeline" not in normalize_preprocessing_settings({})
     project = Project.load(tmp_path, manifest={"preprocessing": {}})

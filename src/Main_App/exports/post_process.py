@@ -27,6 +27,7 @@ from Tools.Stats.analysis.noise_utils import (
 from Main_App.processing.fft_crop_utils import compute_onbin_N, compute_onbin_step
 from Main_App.processing.pipeline_plan import (
     PipelineExecutionError,
+    pipeline_fingerprint_payload,
     resolve_pipeline_plan,
 )
 from Main_App.io.acquisition_metadata import event_detection_kwargs, resolve_recording_contract
@@ -40,6 +41,7 @@ from Main_App.processing.spectral_eligibility import (
     SpectralEligibilityResult,
     resolve_spectral_eligibility,
 )
+from Main_App.processing.temporal_filters import filter_edge_version
 from Main_App.processing.output_integrity import (
     OutputIntegrityError,
     require_finite_computable_bca,
@@ -673,7 +675,7 @@ def post_process(app: Any, condition_labels_present: List[str]) -> None:
     """
     # Resolve every slot before any output folder or artifact is published.
     pipeline_plan = resolve_pipeline_plan(getattr(app, "settings", None) or {})
-    pipeline_identity = {} if pipeline_plan.is_legacy_default else {"processing_pipeline": pipeline_plan.to_config()}
+    pipeline_identity = pipeline_fingerprint_payload(getattr(app, "settings", None), plan=pipeline_plan)
     custom_occurrence_aggregation = any(
         method.stage_id == "occurrence_average" and method.implementation is not None
         for method in pipeline_plan.methods
@@ -1240,6 +1242,7 @@ def post_process(app: Any, condition_labels_present: List[str]) -> None:
                     requested_low_pass_hz=run_settings.get("low_pass"),
                     applied_high_pass_hz=source_info.get("highpass"),
                     applied_low_pass_hz=source_info.get("lowpass"),
+                    filter_method_version=filter_edge_version(run_settings),
                     applied_notch_centers_hz=_applied_notch_centers(run_settings),
                     notch_half_width_hz=FFT_MULTINOTCH_HALF_WIDTH_HZ,
                     notch_method_version=FFT_MULTINOTCH_METHOD_VERSION,

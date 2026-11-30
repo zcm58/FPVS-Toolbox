@@ -254,3 +254,74 @@ def test_real_preprocessing_qc_scanner_preserves_brain_products_marker_plan(tmp_
     assert item.participant_id == "P01"
     assert item.condition_qc["event_plan"]["event_count"] == len(events)
     assert item.condition_qc["event_plan"]["approved_occurrences"]
+
+
+def test_reviewed_ica_neighbor_repair_and_iir_preserve_brainvision_marker_grid(tmp_path):
+    from Main_App.io.acquisition_metadata import resolve_recording_contract
+    from Main_App.processing.ica_review_store import available_reviews
+    from Main_App.processing.ica_settings import ICA_KEY, normalize_ica_settings
+    from Main_App.processing.interpolation_methods import MANUAL_INTERPOLATION_KEY, electrode_positions, selection_receipt, source_revision
+    from Main_App.processing.pipeline_plan import default_pipeline_config
+    import mne
+
+    root = tmp_path / "project"
+    root.mkdir()
+    path, expected_events = _recording(root, ".vhdr")
+    settings = _settings(path, preload_in_memory=True)
+    settings.update(electrode_montage="standard_1020", processing_pipeline=default_pipeline_config())
+    settings["processing_pipeline"]["methods"].update(
+        interpolation="three_neighbor_mean_eeg_v1", temporal_filter="butterworth_order4_zero_phase_v1")
+    settings[ICA_KEY] = {"method": "infomax", "max_iter": 8}
+    options = normalize_ica_settings(settings[ICA_KEY])
+    options.pop("reviews")
+    protocol = FrequencyProtocol.from_recurrence(8, 4, expected_analyzed_oddball_cycles=128,
+                                                expected_analyzed_oddball_cycles_source=EXPECTED_CYCLES_SOURCE_MANUAL)
+    with open_preflight_eeg_file(SimpleNamespace(log=lambda _: None), str(path), acquisition_settings=settings) as raw:
+        events, _ = _find_preflight_events(raw, stim_channel="Status")
+        np.testing.assert_array_equal(events, expected_events)
+        plan = plan_preflight_qc_events(events=events, event_map={"Faces": 21}, sfreq=SFREQ,
+                                        n_times=raw.n_times, frequency_protocol=protocol)
+        positions = electrode_positions(raw, resolve_recording_contract(settings))
+    receipt = selection_receipt(["O2"], positions, source_revision(path))
+    settings[MANUAL_INTERPOLATION_KEY] = {"P01": receipt, "Other": {**receipt, "channels": ["Fz"]}}
+    settings.update(frequency_protocol=protocol, _fpvs_preflight_event_plans_by_file={str(path.resolve()): plan.to_payload()})
+    original_sources = {p: p.read_bytes() for p in (path, path.with_suffix(".eeg"), path.with_suffix(".vmrk"))}
+    def run():
+        return _run_full_pipeline_for_file(path, settings, {"Faces": 21}, root, root)
+    pending = run()
+    assert pending["status"] != "ok" and "Review ICA components" in str(pending), pending
+    (_, index), = available_reviews(root, options)
+    assert index["channels"] == ["Fz", "Cz", "Pz", "O1"]
+    assert not list(root.rglob("*.fpvs"))
+    review = {"fit_id": index["fit_id"], "exclude": [0]}
+    settings[ICA_KEY]["reviews"] = {"P01": review, "Other": {"fit_id": "1" * 64, "exclude": []}}
+    spectra = []
+    for expected_cache in ("stored", "hit"):
+        result = run()
+        assert result["status"] == "ok", result
+        assert result["preproc_cache_status"] == expected_cache
+        assert result["source_derivative_status"] == "complete", result
+        bundle, = root.rglob("*.fpvs")
+        frame = read_spectral_sheet(bundle, sheet_name=SPECTRAL_SHEET_NAMES[0])
+        assert list(frame.iloc[:, 0]) == CHANNELS
+        spectra.append(frame.iloc[:, 1:].to_numpy(dtype=float))
+        assert np.isfinite(spectra[-1]).all()
+        cache, = (root / ".fpvs_cache").rglob("*raw.fif")
+        with mne.io.read_raw_fif(cache, preload=False, verbose=False) as cached:
+            # Read the independently persisted status samples, including the condition at sample zero.
+            replay = mne.find_events(cached, stim_channel="Status", shortest_event=1,
+                                     initial_event=True, consecutive=True, verbose=False)
+            expected = expected_events.copy()
+            expected[:, 0] //= 2
+            np.testing.assert_array_equal(replay, expected)
+        source_root = root / "6 - Source Localization" / "Source-Ready Time Domain v1"
+        sidecar, = [json.loads(item.read_text(encoding="utf-8")) for item in source_root.rglob("*.json")
+                    if "manifests" not in item.parts]
+        assert sidecar["source_signature"]["recording_sources"] == companion_identity(path)["recording_sources"]
+        metadata = sidecar["processing"]["provenance"]
+        for provenance in (metadata, frame.attrs["spectral_metadata"], result["export_receipts"][0]):
+            assert provenance["processing_pipeline"]["methods"] == settings["processing_pipeline"]["methods"]
+            assert provenance[MANUAL_INTERPOLATION_KEY] == {"P01": receipt}
+            assert provenance[ICA_KEY]["reviews"] == {"P01": review}
+    np.testing.assert_array_equal(*spectra)
+    assert all(p.read_bytes() == content for p, content in original_sources.items())

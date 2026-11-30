@@ -18,6 +18,7 @@ from fractions import Fraction
 from functools import lru_cache
 from typing import Any, Iterable, Mapping, Sequence, TypeAlias
 
+from Main_App.processing.temporal_filters import BUTTERWORTH_ORDERS, FIR_EDGE_VERSION
 from Main_App.projects.frequency_protocol import (
     FrequencyProtocol,
     HarmonicTarget,
@@ -108,7 +109,7 @@ class AppliedFilterSnapshot:
     applied_high_pass_hz: Fraction
     applied_low_pass_hz: Fraction
     nyquist_hz: Fraction
-    method_version: str = "mne_fir_nominal_edges_v1"
+    method_version: str = FIR_EDGE_VERSION
 
     @property
     def effective_high_pass_hz(self) -> Fraction:
@@ -410,12 +411,6 @@ def spectral_eligibility_from_rows(
             "The workbook frequency protocol does not match the active project; "
             "regenerate the frequency-domain workbook."
         )
-    if str(first["Applied Filter Method Version"]).strip() != "mne_fir_nominal_edges_v1":
-        raise SpectralEligibilityError(
-            "The workbook applied-filter method is unsupported by the current "
-            "spectral-eligibility resolver."
-        )
-
     notch_centers_text = str(
         _normalized_export_cell(first["Applied Notch Centers Exact (Hz)"]) or ""
     )
@@ -439,6 +434,7 @@ def spectral_eligibility_from_rows(
             first, "Applied Low-pass Exact (Hz)"
         ),
         applied_notch_centers_hz=notch_centers,
+        filter_method_version=str(first["Applied Filter Method Version"]).strip(),
         notch_half_width_hz=_required_export_value(
             first, "Notch Half-width Exact (Hz)"
         ),
@@ -557,13 +553,16 @@ def validate_applied_filter_snapshot(
     requested_low_pass_hz: RateValue | None,
     applied_high_pass_hz: RateValue | None,
     applied_low_pass_hz: RateValue | None,
+    filter_method_version: str = FIR_EDGE_VERSION,
 ) -> AppliedFilterSnapshot:
     """Validate applied nominal filter edges against the immutable run request."""
 
     sample_rate = _exact_fraction(sampling_rate_hz, field_name="sampling_rate_hz")
     nyquist = sample_rate / 2
+    if filter_method_version != FIR_EDGE_VERSION and filter_method_version not in BUTTERWORTH_ORDERS:
+        raise SpectralEligibilityError("The applied-filter method is unsupported by the spectral-eligibility resolver.")
     requested_high = _optional_edge(
-        requested_high_pass_hz,
+        None if requested_high_pass_hz == 0 and not isinstance(requested_high_pass_hz, bool) else requested_high_pass_hz,
         field_name="requested_high_pass_hz",
     )
     requested_low = _optional_edge(
@@ -609,6 +608,7 @@ def validate_applied_filter_snapshot(
         applied_high_pass_hz=applied_high,
         applied_low_pass_hz=min(applied_low, nyquist),
         nyquist_hz=nyquist,
+        method_version=filter_method_version,
     )
 
 
@@ -651,6 +651,7 @@ def resolve_spectral_eligibility(
     requested_low_pass_hz: RateValue | None,
     applied_high_pass_hz: RateValue | None,
     applied_low_pass_hz: RateValue | None,
+    filter_method_version: str = FIR_EDGE_VERSION,
     applied_notch_centers_hz: Sequence[RateValue] = (),
     notch_half_width_hz: RateValue = Fraction(1, 2),
     notch_method_version: str = "fft_hann_multinotch_v1",
@@ -695,6 +696,7 @@ def resolve_spectral_eligibility(
         requested_low_pass_hz=requested_low_pass_hz,
         applied_high_pass_hz=applied_high_pass_hz,
         applied_low_pass_hz=applied_low_pass_hz,
+        filter_method_version=filter_method_version,
     )
     notch_snapshot = build_applied_notch_snapshot(
         applied_centers_hz=applied_notch_centers_hz,

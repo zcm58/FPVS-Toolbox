@@ -1431,7 +1431,10 @@ def _scan_kurtosis_review_serial(
                     progress("Kurtosis review scan cancelled", index - 1, total)
                 return KurtosisReviewScan(tuple(results), cancelled=True)
 
+            from Main_App.processing.experimental_settings import scope_recording_methods
+
             file_settings = dict(settings)
+            scope_recording_methods(file_settings, recording or participant)
             file_settings["_fpvs_kurtosis_checkpoint_should_cancel"] = should_cancel
             file_settings.update(
                 {

@@ -194,6 +194,10 @@ class ProcessingPlan:
     recording_settings: Mapping[str, dict] = field(default_factory=dict)
     studio_source_approvals: Mapping[str, dict] = field(default_factory=dict)
 
+    def settings_identity_for(self, recording_id: str) -> str:
+        receipt = self.recording_settings.get(recording_id, {})
+        return receipt.get("pipeline_settings_identity", self.pipeline_settings_identity)
+
     @property
     def completed_count(self) -> int:
         return sum(1 for state in self.states if state.status == "completed")
@@ -997,10 +1001,14 @@ def classify_processing_inputs(
     fingerprint = fingerprint_digest(payload)
     scoped_settings = recording_settings_receipts(payload, files)
     from Main_App.processing.pipeline_settings_freshness import (
-        pipeline_settings_requirement_enabled, project_pipeline_settings_identity,
+        pipeline_settings_requirement_enabled, recording_pipeline_identities,
     )
 
-    settings_identity = project_pipeline_settings_identity(project)
+    settings_identity, recording_identities = recording_pipeline_identities({
+        "preprocessing": getattr(project, "preprocessing", {}),
+        "frequency_protocol": getattr(project, "frequency_protocol", None),
+        "experimental_qc": getattr(project, "experimental_qc_settings", None),
+    })
     approvals = studio_source_approvals(getattr(project, "manifest", None))
     require_settings_receipt = pipeline_settings_requirement_enabled(getattr(project, "manifest", {}) or {})
     geometry_identity = configured_geometry_identity(settings)
@@ -1036,6 +1044,7 @@ def classify_processing_inputs(
         participant_id = info.subject_id
         processing_id = info.processing_id
         expected_outputs = _expected_excel_paths(project, info, condition_labels)
+        expected_identity = recording_identities.get(processing_id.casefold(), settings_identity)
         entry = entries.get(processing_id)
         raw_meta = raw_file_metadata(info.path)
         if not isinstance(entry, Mapping):
@@ -1113,7 +1122,7 @@ def classify_processing_inputs(
                 continue
             geometry_independent = exclusion_reason in _PRE_ADMISSION_EXCLUSION_REASONS
             if not geometry_independent:
-                if require_settings_receipt and entry.get("pipeline_settings_identity") != settings_identity:
+                if require_settings_receipt and entry.get("pipeline_settings_identity") != expected_identity:
                     states.append(ProcessingInputState(
                         info=info, participant_id=participant_id, status="changed_settings",
                         reason="The prior automatic QC exclusion predates the selected pipeline settings.",
@@ -1204,7 +1213,7 @@ def classify_processing_inputs(
             )
             continue
 
-        if require_settings_receipt and entry.get("pipeline_settings_identity") != settings_identity:
+        if require_settings_receipt and entry.get("pipeline_settings_identity") != expected_identity:
             states.append(ProcessingInputState(
                 info=info, participant_id=participant_id, status="changed_settings",
                 reason="The recording predates the selected pipeline settings.", expected_outputs=expected_outputs,
@@ -1345,6 +1354,10 @@ def classify_processing_inputs(
                 scoped_settings[state.processing_id] = original_settings
             if previous_fingerprint and previous_fingerprint != fingerprint:
                 states[index] = replace(state, pre_qc_fingerprint=previous_fingerprint)
+    for owner, receipt in scoped_settings.items():
+        identity = recording_identities.get(owner.casefold())
+        if identity:
+            scoped_settings[owner] = {**receipt, "pipeline_settings_identity": identity}
     return ProcessingPlan(
         states=tuple(states),
         fingerprint=fingerprint,
@@ -2074,7 +2087,7 @@ def record_processing_results(
             "processing_fingerprint_version": PROCESSING_FINGERPRINT_VERSION,
             "processing_fingerprint": plan.fingerprint,
             "preprocessing_qc_settings": dict(plan.preprocessing_qc_settings) or _preprocessing_qc_settings_snapshot({}),
-            "pipeline_settings_identity": plan.pipeline_settings_identity,
+            "pipeline_settings_identity": plan.settings_identity_for(state.processing_id),
             "geometry": geometry_identity,
             "expected_outputs": [str(path) for path in state.expected_outputs],
             "export_receipts": _export_receipts_payload(result),
@@ -2169,7 +2182,7 @@ def record_processing_results(
                 "processing_fingerprint_version": PROCESSING_FINGERPRINT_VERSION,
                 "processing_fingerprint": plan.fingerprint,
                 "preprocessing_qc_settings": dict(plan.preprocessing_qc_settings) or _preprocessing_qc_settings_snapshot({}),
-                "pipeline_settings_identity": plan.pipeline_settings_identity,
+                "pipeline_settings_identity": plan.settings_identity_for(state.processing_id),
                 "geometry": geometry_identity,
                 "expected_outputs": [str(path) for path in state.expected_outputs],
                 "export_receipts": _export_receipts_payload(excluded_result),

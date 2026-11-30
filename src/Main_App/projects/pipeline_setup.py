@@ -15,8 +15,10 @@ from pathlib import Path
 from typing import Any, TYPE_CHECKING
 
 from Main_App.processing.pipeline_plan import (
-    PIPELINE_STEPS, resolve_pipeline_plan,
+    PIPELINE_STEPS, get_pipeline_registry, resolve_pipeline_plan,
 )
+from Main_App.processing.experimental_settings import ICA_KEY, MANUAL_REPAIR_KEY
+from Main_App.processing.ica_settings import ICA_DEFAULTS, normalize_ica_settings
 from Main_App.processing.pipeline_settings_freshness import (
     apply_pipeline_setup_freshness, pipeline_settings_identity,
 )
@@ -36,7 +38,7 @@ from .manifest_store import manifest_file_path, project_manifest_transaction
 from .preprocessing_settings import (
     confirm_removed_electrode_detection_choice, normalize_preprocessing_settings,
     require_removed_electrode_detection_choice_ready, RemovedElectrodeDetectionConfirmationRequired,
-    SUPPORTED_ELECTRODE_MAPPING_PROFILES,
+    METHOD_SETTING_KEYS, SUPPORTED_ELECTRODE_MAPPING_PROFILES,
 )
 from .project import _electrode_geometry_settings, _pipeline_settings, _preprocessing_manifest_payload
 from .recordings import project_recording_context_from_manifest
@@ -50,21 +52,42 @@ if TYPE_CHECKING:
 class PipelineSetupPage:
     id: str
     label: str
+    phase: str
+    guidance: str
     stage_ids: tuple[str, ...] = ()
 
 
 PIPELINE_SETUP_PAGES = (
-    PipelineSetupPage("recording", "Recording setup"),
-    PipelineSetupPage("reference", "Reference & channels", (
+    PipelineSetupPage("recording", "Recording setup", "Project input",
+                      "Match the amplifier, electrode positions and channel labels to the recordings."),
+    PipelineSetupPage("screening", "Raw signal review", "Preflight review",
+                      "Review the original signals and spectra before choosing which recordings or channels need attention.",
+                      ("raw_screening", "condition_raw_screening", "raw_spectral_screening")),
+    PipelineSetupPage("reference", "Reference & channels", "Continuous EEG",
+                      "Choose the input reference and scalp channels to carry into filtering and repair.", (
         "initial_reference", "reference_channel_drop", "channel_selection")),
-    PipelineSetupPage("filtering", "Filtering", ("temporal_filter", "line_noise_filter")),
-    PipelineSetupPage("resampling", "Resampling", ("resample",)),
-    PipelineSetupPage("qc", "Channel QC & repair", (
-        "raw_screening", "condition_raw_screening", "raw_spectral_screening",
-        "bad_channel_screening", "interpolation", "final_reference", "condition_repairs")),
-    PipelineSetupPage("epochs", "Epochs & spectra", (
-        "epoching", "repetition_average", "spectrum", "full_snr", "target_metrics", "occurrence_average")),
-    PipelineSetupPage("review", "Review"),
+    PipelineSetupPage("ica", "Artifact components", "Continuous EEG",
+                      "Optionally fit independent components and remove reviewed artifacts before the analysis filter."),
+    PipelineSetupPage("filtering", "Temporal & mains filters", "Continuous EEG",
+                      "Choose the passband around the frequencies of interest. Mains removal follows the temporal filter.",
+                      ("temporal_filter", "line_noise_filter")),
+    PipelineSetupPage("resampling", "Sampling rate", "Continuous EEG",
+                      "Set the sample grid for epoching and the FFT. Filtering runs at the recording’s original rate first.",
+                      ("resample",)),
+    PipelineSetupPage("qc", "Bad-channel review", "Filtered EEG",
+                      "Screen the filtered signal for unusually high channel kurtosis and decide which flags can lead to repair.",
+                      ("bad_channel_screening",)),
+    PipelineSetupPage("repair", "Electrode repair", "Filtered EEG",
+                      "Repair selected scalp electrodes before the final scalp-average reference. Condition-specific decisions apply only to their reviewed intervals.",
+                      ("interpolation", "final_reference", "condition_repairs")),
+    PipelineSetupPage("epochs", "Epochs & timing", "Per condition",
+                      "Use stimulus markers to select repetitions. The analysis window must contain a whole number of oddball cycles.",
+                      ("epoching",)),
+    PipelineSetupPage("spectra", "Spectra & responses", "Per condition",
+                      "Toolbox averages repetitions before the FFT, calculates frequency-domain measures and gives each occurrence equal weight.",
+                      ("repetition_average", "spectrum", "full_snr", "target_metrics", "occurrence_average")),
+    PipelineSetupPage("review", "Review & save", "Project settings",
+                      "Review the processing choices before saving them to this project."),
 )
 _PAGES = {page.id: page for page in PIPELINE_SETUP_PAGES}
 _STAGE_PAGES = {stage: page.id for page in PIPELINE_SETUP_PAGES for stage in page.stage_ids}
@@ -100,6 +123,11 @@ _FIELD_PAGES = {
     "max_chan_idx_keep": "reference", "low_pass": "filtering", "high_pass": "filtering",
     "line_noise_filter_enabled": "filtering", "line_noise_frequency_hz": "filtering",
     "downsample": "resampling",
+    ICA_KEY: "ica",
+    MANUAL_REPAIR_KEY: "repair", "manual_removed_electrodes_enabled": "repair",
+    "removed_electrode_detection_mode": "screening", "auto_detect_removed_electrodes": "screening",
+    "raw_signal_screening_enabled": "screening", "raw_spectral_screening": "screening",
+    "condition_specific_interpolation_enabled": "repair", "interpolation_burden_review_enabled": "repair",
 }
 _FIELD_LABELS = {
     "high_pass": "High-pass cutoff (Hz)", "low_pass": "Low-pass cutoff (Hz)",
@@ -163,7 +191,7 @@ def _saved_state(manifest: Mapping[str, Any]) -> dict[str, Any]:
     try:
         preprocessing = normalize_preprocessing_settings(raw, allow_legacy_inversion=True)
     except ValueError:
-        if "hardware_platform" in raw or "processing_pipeline" in raw:
+        if "hardware_platform" in raw or any(key in raw for key in METHOD_SETTING_KEYS):
             raise
         preprocessing = normalize_preprocessing_settings({})
     qc = normalize_project_experimental_qc_settings(manifest)
@@ -275,6 +303,30 @@ class PipelineSetupDraft:
         self.frequency_protocol = normalize_frequency_protocol(value)
         return self.frequency_protocol
 
+    def set_ica_fit_options(self, options: Mapping) -> None:
+        """Retain review decisions only for a configuration that produced them."""
+        candidate = normalize_ica_settings(options)
+        for source in (self.preprocessing, self._live_baseline["preprocessing"]):
+            existing = source.get(ICA_KEY)
+            if existing and all(existing[key] == candidate[key] for key in ICA_DEFAULTS):
+                candidate["reviews"] = existing["reviews"]
+                break
+        self.set_optional_method(ICA_KEY, candidate)
+
+    def set_optional_method(self, key: str, value: Mapping | None) -> None:
+        if key not in (ICA_KEY, MANUAL_REPAIR_KEY):
+            raise ValueError(f"Unknown optional processing setting: {key}")
+        candidate = dict(self.preprocessing)
+        if value is None:
+            candidate.pop(key, None)
+        else:
+            candidate[key] = value
+        self.preprocessing = normalize_preprocessing_settings(candidate)
+
+    def method_choices(self, stage_id: str) -> tuple[tuple[str, str], ...]:
+        return tuple((method.method_id, _METHOD_LABELS.get(method.method_id, method.label))
+                     for method in get_pipeline_registry().available_methods(stage_id))
+
     def update_experimental_qc_settings(self, value: ExperimentalQcSettings | Mapping[str, Any]) -> ExperimentalQcSettings:
         if isinstance(value, Mapping):
             candidate = self.experimental_qc_settings.to_manifest()
@@ -301,12 +353,17 @@ class PipelineSetupDraft:
         selection = resolve_pipeline_plan(self.preprocessing).to_config()
         if stage_id not in selection["methods"]:
             raise ValueError(f"Unknown processing step: {stage_id!r}.")
+        if selection["methods"][stage_id] == method_id:
+            return
         selection["methods"][stage_id] = method_id
         resolve_pipeline_plan({"processing_pipeline": selection}).validate_capabilities(self.capabilities)
         self.update_preprocessing({"processing_pipeline": selection})
 
     def method_rows(self, page_id: str) -> tuple[tuple[str, str], ...]:
-        page = _PAGES[page_id]
+        return self.method_rows_by_page()[page_id]
+
+    def method_rows_by_page(self) -> dict[str, tuple[tuple[str, str], ...]]:
+        """Resolve one snapshot of the selected methods for this draft."""
         plan = resolve_pipeline_plan(self.preprocessing)
         steps = {step.id: step for step in PIPELINE_STEPS}
         contract = self.capabilities
@@ -322,18 +379,16 @@ class PipelineSetupDraft:
             "line_noise_filter": (True, self.preprocessing["line_noise_filter_enabled"]),
             "resample": (contract.resampling_allowed, True),
         }
-        rows = []
+        rows = {page.id: [] for page in PIPELINE_SETUP_PAGES}
         for method in plan.methods:
-            if method.stage_id not in page.stage_ids:
-                continue
             supported, enabled = applicability.get(method.stage_id, (True, True))
             label = _METHOD_LABELS.get(method.method_id, method.label)
             if not supported:
                 label += " (unavailable for this recording setup)"
             elif not enabled:
                 label += " (off)"
-            rows.append((steps[method.stage_id].label, label))
-        return tuple(rows)
+            rows[_STAGE_PAGES[method.stage_id]].append((steps[method.stage_id].label, label))
+        return {page: tuple(values) for page, values in rows.items()}
 
     def _require_approved_hardware(self, settings: Mapping[str, Any]) -> None:
         if resolve_hardware(settings).platform != self._approved_hardware_platform:
@@ -361,26 +416,36 @@ class PipelineSetupDraft:
         elif page_id == "resampling":
             if settings["downsample"] <= 0:
                 raise ValueError("Target sampling rate must be a positive whole number.")
-        elif page_id == "qc":
-            qc = normalize_experimental_qc_settings(self.experimental_qc_settings)
+            from Main_App.processing.temporal_filters import BUTTERWORTH_ORDERS, selected_temporal_filter
+            if selected_temporal_filter(settings) in BUTTERWORTH_ORDERS:
+                nyquist = settings["downsample"] / 2
+                if settings["high_pass"] >= nyquist or settings["low_pass"] > nyquist:
+                    raise ValueError(f"The Butterworth cutoffs exceed the target Nyquist ({nyquist:g} Hz). "
+                                     "Increase the target rate or lower the cutoffs on Temporal & mains filters.")
+        elif page_id == "screening":
             try:
                 require_removed_electrode_detection_choice_ready(settings)
             except RemovedElectrodeDetectionConfirmationRequired as exc:
                 raise ValueError(str(exc)) from exc
+            if not contract.raw_screening_supported and self.experimental_qc_settings.raw_signal_screening_enabled:
+                raise ValueError("Raw channel screening is unavailable for this recording setup.")
+            if not contract.removed_electrode_screening_supported and settings["auto_detect_removed_electrodes"]:
+                raise ValueError("Removed-electrode detection is unavailable for this recording setup.")
+        elif page_id == "qc":
             if not math.isfinite(float(settings["reject_thresh"])) or float(settings["reject_thresh"]) <= 0:
                 raise ValueError("Kurtosis threshold must be a finite positive number.")
+            if not contract.kurtosis_screening_supported and self.experimental_qc_settings.kurtosis_screening_enabled:
+                raise ValueError("Kurtosis screening is unavailable for this recording setup.")
+        elif page_id == "repair":
+            qc = normalize_experimental_qc_settings(self.experimental_qc_settings)
             contract.validate_qc({**settings, **qc.to_manifest()})
             requirements = (
-                ("raw_signal_screening_enabled", contract.raw_screening_supported),
-                ("kurtosis_screening_enabled", contract.kurtosis_screening_supported),
                 ("interpolation_burden_review_enabled", contract.condition_repair_supported),
                 ("condition_specific_interpolation_enabled", contract.condition_repair_supported),
             )
             for key, supported in requirements:
                 if getattr(qc, key) and not supported:
                     raise ValueError(f"{key.replace('_', ' ').capitalize()} is unavailable for this recording setup.")
-            if not contract.removed_electrode_screening_supported and settings["auto_detect_removed_electrodes"]:
-                raise ValueError("Removed-electrode detection is unavailable for this recording setup.")
         elif page_id == "epochs":
             self._validate_protocol(self._context_manifest, settings)
 
@@ -425,7 +490,13 @@ class PipelineSetupDraft:
     def review_changes(self) -> tuple[PipelineSettingChange, ...]:
         baseline = deepcopy(self._live_baseline)
         baseline["preprocessing"] = self._canonical_preprocessing(baseline["preprocessing"])
-        before, after = _flatten(baseline), _flatten(self._draft_state())
+        current = self._draft_state()
+        # Implicit historical methods are actual selections too. Show the
+        # one changed operation when a project first opts into a new plan.
+        for state in (baseline, current):
+            settings = state["preprocessing"]
+            settings["processing_pipeline"] = resolve_pipeline_plan(settings).to_config()
+        before, after = _flatten(baseline), _flatten(current)
         changes = []
         for key in sorted(before.keys() | after.keys()):
             old, new = before.get(key), after.get(key)
@@ -433,12 +504,14 @@ class PipelineSetupDraft:
                 continue
             namespace, _, field = key.partition(".")
             root_field = field.partition(".")[0]
-            section = "epochs" if namespace == "frequency_protocol" else "qc"
-            if namespace == "preprocessing":
-                section = _FIELD_PAGES.get(root_field, "qc")
-                if field.startswith("processing_pipeline.methods."):
-                    section = _STAGE_PAGES.get(field.rsplit(".", 1)[-1], "review")
+            section = "epochs" if namespace == "frequency_protocol" else _FIELD_PAGES.get(root_field, "qc")
             label = _FIELD_LABELS.get(field, field.replace("_", " ").replace(".", " · ").capitalize())
+            if namespace == "preprocessing" and field.startswith("processing_pipeline.methods."):
+                stage = field.rsplit(".", 1)[-1]
+                section = _STAGE_PAGES[stage]
+                label = next(step.label for step in PIPELINE_STEPS if step.id == stage)
+                choices = dict(self.method_choices(stage))
+                old, new = choices[old], choices[new]
             changes.append(PipelineSettingChange(section, key, label, deepcopy(old), deepcopy(new)))
         return tuple(changes)
 
