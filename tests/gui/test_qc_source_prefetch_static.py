@@ -89,7 +89,7 @@ def test_prefetch_starts_with_step_two_and_finishes_on_every_review_exit(tmp_pat
         "_DATA_QUALITY_SCAN_WAIT_MESSAGE": "Scanning", "PREPARED_RAW_QC_BY_FILE": handoff_key,
         "_project_group_labels": lambda *_a: {},
         "_review_project_is_current": lambda host, project: host.currentProject is project,
-        "_show_data_quality_notice": lambda *_a: None,
+        "_show_data_quality_notice": lambda *_a: pytest.fail("The automatic scan opened an acknowledgement dialog"),
         "_begin_preflight_page": lambda *_a, **_k: None,
         "_set_label": lambda *_a: None,
         "scan_recording_not_started_files": lambda *_a: [],

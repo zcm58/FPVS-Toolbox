@@ -206,6 +206,9 @@ def recording_mapping_payload(
 def recording_job_settings(file_path: Path, settings: Dict[str, object]) -> Dict[str, object]:
     """Keep the full run identity and send only this recording's reviewed evidence."""
     local = dict(settings)
+    if "_fpvs_run_presets_by_recording" in local:
+        identity = recording_id_for_file(file_path, settings) or participant_id_for_file(file_path, settings)
+        local["_fpvs_run_pipeline_preset"] = local.pop("_fpvs_run_presets_by_recording")[identity]
     if "manual_interpolation_by_recording" in local or "ica_artifact_review" in local:
         identity = recording_id_for_file(file_path, settings) or participant_id_for_file(file_path, settings)
         scope_recording_methods(local, identity)

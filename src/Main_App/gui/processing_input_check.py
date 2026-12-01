@@ -8,10 +8,11 @@ from threading import Event
 from typing import Any
 
 from PySide6.QtCore import QEventLoop, Qt, QThread, QTimer
-from PySide6.QtWidgets import QDialog, QDialogButtonBox, QLabel, QProgressBar, QWidget
+from PySide6.QtWidgets import QHBoxLayout, QLabel, QProgressBar, QVBoxLayout, QWidget
 from shiboken6 import isValid
 
-from Main_App.gui.components import AppDialog
+from Main_App.gui.components import apply_font_role, make_action_button
+from Main_App.gui.shell_status import _set_processing_navigation_locked
 from Main_App.processing.recording_discovery import RawFileInfo
 from Main_App.processing.processing_ledger import (
     ProcessingPlan, carry_forward_pre_qc_completed_states, classify_processing_inputs,
@@ -46,25 +47,41 @@ class _InputCheck(QThread):
             self.error = exc
 
 
-class _InputCheckDialog(AppDialog):
+class _InputCheckPage(QWidget):
     def __init__(self, host: QWidget, cancel_event: Event):
-        super().__init__("Checking processing inputs", host)
-        self.setWindowModality(Qt.WindowModality.WindowModal)
+        super().__init__(host.workspace_stack)
         self.cancel_event = cancel_event
+        self.setObjectName("processing_input_check_page")
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        header = QHBoxLayout()
+        title = QLabel("Checking processing inputs", self)
+        apply_font_role(title, "project_title")
+        header.addWidget(title, 1)
+        self.cancel_button = make_action_button("Cancel check", parent=self)
+        self.cancel_button.clicked.connect(self.reject)
+        header.addWidget(self.cancel_button)
+        layout.addLayout(header)
         self.status = QLabel("Checking recordings and previously saved results.", self)
-        self.root_layout.addWidget(self.status)
+        self.status.setWordWrap(True)
+        layout.addWidget(self.status)
         progress = QProgressBar(self)
         progress.setRange(0, 0)
-        self.root_layout.addWidget(progress)
-        self.buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Cancel, self)
-        self.buttons.rejected.connect(self.reject)
-        self.root_layout.addWidget(self.buttons)
+        progress.setAccessibleName(title.text())
+        layout.addWidget(progress)
+        layout.addStretch()
 
     def reject(self) -> None:
-        # Keep the parent protected until the classifier releases its read handles.
         self.cancel_event.set()
-        self.buttons.setEnabled(False)
+        self.cancel_button.setEnabled(False)
         self.status.setText("Cancelling the input check…")
+
+    def keyPressEvent(self, event) -> None:
+        if event.key() == Qt.Key.Key_Escape:
+            self.reject()
+            event.accept()
+        else:
+            super().keyPressEvent(event)
 
 
 def check_processing_inputs(
@@ -83,32 +100,47 @@ def check_processing_inputs(
     if getattr(host, "_processing_input_check", None) is not None:
         return None
     thread = _InputCheck(project, files, settings, event_map, pre_qc_plan)
-    dialog = _InputCheckDialog(host, thread.cancel_event)
-    host._processing_input_check = dialog
-    grace = QEventLoop()
+    stack = host.workspace_stack
+    page = _InputCheckPage(host, thread.cancel_event)
+    host._processing_input_check = page
+    loop = QEventLoop()
     delay = QTimer()
     delay.setSingleShot(True)
-    delay.timeout.connect(grace.quit)
-    dialog.destroyed.connect(grace.quit)
-    thread.finished.connect(dialog.accept, Qt.ConnectionType.QueuedConnection)
-    thread.finished.connect(grace.quit, Qt.ConnectionType.QueuedConnection)
+    delay.timeout.connect(loop.quit)
+    page.destroyed.connect(loop.quit)
+    thread.finished.connect(loop.quit, Qt.ConnectionType.QueuedConnection)
+    previous = None
+    owns_navigation = False
     try:
         thread.start()
-        # Fast checks finish without flashing a dialog. Paint and timer events
-        # continue during this brief interval before the window becomes modal.
+        # A fast check leaves the current page undisturbed. During a longer
+        # check only project navigation is locked; the window remains usable.
         delay.start(200)
-        grace.exec(QEventLoop.ProcessEventsFlag.ExcludeUserInputEvents)
-        if not delay.isActive() and isValid(dialog) and dialog.result() != QDialog.DialogCode.Accepted:
-            dialog.exec()
+        loop.exec(QEventLoop.ProcessEventsFlag.ExcludeUserInputEvents)
+        if not delay.isActive() and isValid(page) and not thread.isFinished():
+            previous = stack.currentWidget()
+            owns_navigation = not getattr(host, "_processing_navigation_states", [])
+            if owns_navigation:
+                _set_processing_navigation_locked(host, True)
+            stack.addWidget(page)
+            stack.setCurrentWidget(page)
+            page.cancel_button.setFocus()
+            loop.exec()
     finally:
         delay.stop()
-        # An application quit can unwind the modal loop before the reader finishes.
-        if not isValid(dialog) or dialog.result() != QDialog.DialogCode.Accepted:
+        if not isValid(page) or not thread.isFinished():
             thread.cancel_event.set()
         thread.wait()
         host._processing_input_check = None
-        if isValid(dialog):
-            dialog.deleteLater()
+        if isValid(stack) and previous is not None and isValid(previous):
+            if not isValid(page) or stack.currentWidget() is page:
+                stack.setCurrentWidget(previous)
+        if owns_navigation and isValid(host):
+            _set_processing_navigation_locked(host, False)
+        if isValid(page):
+            if stack.indexOf(page) >= 0:
+                stack.removeWidget(page)
+            page.deleteLater()
     if thread.cancel_event.is_set() or host.currentProject is not project:
         return None
     if thread.error is not None:

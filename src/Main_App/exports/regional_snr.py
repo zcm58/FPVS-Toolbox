@@ -160,7 +160,7 @@ def _responses(path, regions, noise):
         row[f"highest_{noise.rank_metric}"] = bool(target > cutoff)
         row["fft_bin_labels_hz"] = ",".join(str(freq[i]) for i in indices)
         measured.append(row)
-    return measured
+    return measured, metadata.get("pipeline_preset")
 
 
 def _check_inputs(index):
@@ -206,13 +206,17 @@ def export_regional_snr(project_root, regions, noise):
     if not index.workbooks:
         raise ValueError("Start Processing to create FullFFT results for this project.")
     rows = []
+    source_presets = {}
     for record in index.workbooks:
+        source = record.path.relative_to(root).as_posix()
         with xlsx_read_cache_scope():
-            measured = _responses(record.path, regions, noise)
+            measured, preset = _responses(record.path, regions, noise)
+        if preset is not None:
+            source_presets[source] = preset
         for row in measured:
             rows.append(dict(participant=record.participant_id, condition=record.condition,
                              group=record.group_id or "", session=record.session_id or "",
-                             source=record.path.relative_to(root).as_posix(), **row))
+                             source=source, **row))
     values = pd.DataFrame(rows)
     factors = ["group", "session", "condition", "region"]
     if values.duplicated(["participant", *factors]).any():
@@ -241,6 +245,7 @@ def export_regional_snr(project_root, regions, noise):
         pd.DataFrame(groups).to_csv(result / "group.csv", index=False)
         (result / "method.json").write_text(json.dumps({
             "regions": [asdict(r) for r in regions], "noise": asdict(noise),
+            **({"source_pipeline_presets": source_presets} if source_presets else {}),
             "signal": "Nearest FullFFT amplitude bin divided by mean pooled local noise per electrode and target.",
             "aggregation": "Equal weight per target and electrode.",
             "individual_rank": {

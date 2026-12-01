@@ -107,7 +107,11 @@ the Barnes preset fills an editable draft. **Reference & channels**, **Temporal 
 filter design, output rate, onset-relative window and FFT magnitude normalization. The epoch window
 combines a time offset with an optional native-sample adjustment and an output sample count.
 Save the pipeline and choose **Start Processing** in Batch mode. Each source contributes one repetition
-to its assigned participant and condition. [File import](../../../src/Main_App/gui/trial_recordings_dialog.py)
+to its assigned participant and condition. The worker signals when it starts checking recordings,
+processing repetitions and publishing results. The main window shows these stages, the current work
+item and overall progress. Minimizing or restoring the window leaves the worker running. Stop requests
+are cooperative. On completion, cancellation or failure, Home shows the outcome for the user to
+inspect on return. [File import](../../../src/Main_App/gui/trial_recordings_dialog.py)
 · [Project settings](../../../src/Main_App/projects/pipeline_setup.py)
 · [Processing worker](../../../src/Main_App/gui/trial_processing.py)
 

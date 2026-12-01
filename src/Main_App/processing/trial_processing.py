@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from collections import defaultdict
 from concurrent.futures import CancelledError
+from enum import IntEnum
 from hashlib import file_digest
 from shutil import copy2
 import json
@@ -11,6 +12,12 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from Main_App.projects.trial_recordings import trial_rows_for_project
+
+
+class TrialStage(IntEnum):
+    CHECK = 0
+    PROCESS = 1
+    PUBLISH = 2
 
 
 def _source_settings(settings, row):
@@ -54,17 +61,21 @@ def _publish(stage, root, paths):
 
 
 def run_trial_recordings(project, settings, *, progress=lambda current, total, message: None,
-                         cancelled=lambda: False, log=lambda message: None):
+                         cancelled=lambda: False, log=lambda message: None, stage_changed=lambda stage: None):
     import mne
     from Main_App.exports.post_export_adapter import LegacyCtx, run_post_export
     from Main_App.processing.onset_epochs import inspect_recording_epoch, prepare_recording_epoch
-    from Main_App.processing.pipeline_settings_freshness import RECEIPT_KEY, pipeline_settings_identity
+    from Main_App.processing.pipeline_settings_freshness import (
+        RECEIPT_KEY, pipeline_settings_identity, saved_run_preset_manifest,
+    )
     from Main_App.projects.manifest_store import project_manifest_transaction
     from Main_App.processing.processing_fingerprint import (
         PROCESSING_FINGERPRINT_VERSION, build_processing_fingerprint, fingerprint_digest,
     )
     from Main_App.projects.frequency_protocol import normalize_frequency_protocol
+    from Main_App.projects.pipeline_presets import PRESET_KEY, run_preset_provenance, run_preset_provenance_by_recording
 
+    stage_changed(TrialStage.CHECK)
     settings = {**settings, "project_root": str(project.project_root)}
     if normalize_frequency_protocol(settings.get("frequency_protocol")).status != "onset_only":
         raise ValueError("Trial-file processing requires the onset-only frequency protocol in Guided Setup.")
@@ -74,7 +85,11 @@ def run_trial_recordings(project, settings, *, progress=lambda current, total, m
     numerical_settings = {key: value for key, value in settings.items() if key not in {"project_root", "_fpvs_project_root"}}
     processing_id = build_processing_fingerprint(project, numerical_settings, {})
     settings_identity = pipeline_settings_identity(project.manifest)
+    manifest = saved_run_preset_manifest(project)
+    preset = run_preset_provenance(manifest, settings)
     rows = trial_rows_for_project(project)
+    owners = {row.participant: row.participant for row in rows}
+    presets = run_preset_provenance_by_recording(manifest, settings, owners) if preset else {}
     source_stats = {}
     source_digests = {}
     groups = defaultdict(list)
@@ -102,6 +117,7 @@ def run_trial_recordings(project, settings, *, progress=lambda current, total, m
     # Keep temporary files outside the indexed results tree, on the same volume.
     with TemporaryDirectory(prefix=".trial-export-", dir=root.parent) as temp:
         stage = Path(temp)
+        stage_changed(TrialStage.PROCESS)
         for (pid, condition), trials in groups.items():
             epochs, sources = [], []
             for row in trials:
@@ -132,7 +148,7 @@ def run_trial_recordings(project, settings, *, progress=lambda current, total, m
                                     expected_sha256=row.expected_sha256, sha256=source_digests[row.path], evidence=evidence))
                 done += 1
             _stop(cancelled)
-            progress(done, total, f"Exporting {pid} / {condition}")
+            progress(done, total, f"Preparing result for {pid} / {condition}")
             combined = mne.concatenate_epochs(epochs, on_mismatch="raise", verbose=False)
             opts = dict(settings, output_recording_stem=pid, _fpvs_participant_id=pid,
                         _fpvs_recording_id=pid, _fpvs_trial_roster=True,
@@ -140,6 +156,8 @@ def run_trial_recordings(project, settings, *, progress=lambda current, total, m
                         _fpvs_processing_fingerprint_version=PROCESSING_FINGERPRINT_VERSION,
                         _fpvs_fft_multinotch_applied_centers_hz=sources[0]["evidence"]["applied_notch_centers_hz"],
                         _fpvs_geometry=sources[0]["evidence"].get("geometry"))
+            if preset is not None:
+                opts["_fpvs_run_pipeline_preset"] = presets[pid]
             if project.groups:
                 group = project.groups[project.participants[pid]["group_id"]]
                 opts.update(_fpvs_grouped_project=True, output_group_folder=group["folder_name"])
@@ -157,14 +175,19 @@ def run_trial_recordings(project, settings, *, progress=lambda current, total, m
                                 processing_fingerprint=processing_id, sha256=result_hash,
                                 pipeline_fingerprint=fingerprint_digest(opts["processing_pipeline"]),
                                 protocol_fingerprint=receipts[0]["protocol_fingerprint"], sources=sources))
+            if preset is not None:
+                outputs[-1]["pipeline_preset"] = receipts[0]["pipeline_preset"]
             done += 1
         _stop(cancelled)
+        stage_changed(TrialStage.PUBLISH)
         from Main_App.projects.trial_recordings import BARNES_BANK_NOTE
         notes = list(project.manifest["tools"]["trial_recordings"].get("coverage_notes", []))
         if any(r.expected_sha256 and r.scalp_banks == "A+B" for r in rows) and BARNES_BANK_NOTE not in notes:
             notes.append(BARNES_BANK_NOTE)
         receipt = {"version": 1, "status": "complete", RECEIPT_KEY: settings_identity,
                    "outputs": outputs, "coverage_notes": notes}
+        if preset is not None:
+            receipt["pipeline_preset"] = preset
         receipt_path = Path("trial_recording_run.json")
         (stage / receipt_path).write_text(json.dumps(receipt, ensure_ascii=False, allow_nan=False, indent=2), encoding="utf-8")
         paths = sorted((p.relative_to(stage) for p in stage.rglob("*") if p.is_file()),
@@ -173,6 +196,8 @@ def run_trial_recordings(project, settings, *, progress=lambda current, total, m
             _stop(cancelled)
             from Main_App.projects.project import Project
             current = Project.load(project.project_root, require_existing=True)
+            if (current.manifest.get("tools") or {}).get(PRESET_KEY) != (manifest.get("tools") or {}).get(PRESET_KEY):
+                raise ValueError("The processing preset changed during processing. Run Processing again.")
             if trial_rows_for_project(current) != rows or current.groups != project.groups:
                 raise ValueError("The trial map changed during processing.")
             if (pipeline_settings_identity(current.manifest) != settings_identity

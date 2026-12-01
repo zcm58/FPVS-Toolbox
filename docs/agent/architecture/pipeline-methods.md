@@ -26,6 +26,15 @@ policy, method summaries, change review and one atomic manifest transaction.
 `gui.pipeline_setup_dialog` presents those values; `gui.pipeline_setup_workflow`
 holds the processing/navigation guard for its entire modal lifetime.
 
+The project-owned `pipeline_presets` catalog describes each preset's scope,
+citation, version and compatible inputs. Applying one updates a detached draft.
+Its starting settings are stored in the `tools.pipeline_preset` namespace when
+the user saves. Reopening the project compares the current settings with that
+saved starting point. Processing captures the preset identity and effective
+changes for the result's FFT metadata. The descriptive preset label and version
+are independent of numerical method fingerprints. Earlier results keep the
+provenance recorded when they were generated.
+
 Opening requires an idle active project with no pending Settings or condition
 edits. Navigation edits only the draft. Save validates again and writes in a
 worker; Cancel and failed writes preserve the live project. Unrelated manifest

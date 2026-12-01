@@ -7,7 +7,7 @@ pipeline, removes results, or publishes unrelated application settings.
 from __future__ import annotations
 
 from collections.abc import Mapping
-from copy import deepcopy
+from copy import copy, deepcopy
 from dataclasses import dataclass
 import json
 import math
@@ -15,9 +15,7 @@ from pathlib import Path
 import sys
 from typing import Any, TYPE_CHECKING
 
-from Main_App.processing.pipeline_plan import (
-    PIPELINE_STEPS, get_pipeline_registry, resolve_pipeline_plan,
-)
+from Main_App.processing.pipeline_plan import PIPELINE_STEPS, default_pipeline_config, get_pipeline_registry, resolve_pipeline_plan
 from Main_App.processing.experimental_settings import ICA_KEY, MANUAL_REPAIR_KEY
 from Main_App.processing.ica_settings import ica_fit_settings, normalize_ica_settings
 from Main_App.processing.onset_epochs import ACQUIRED_REFERENCE, ONSET_KEY, ONSET_METHOD, validate_onset_settings, uses_onset_epochs
@@ -39,6 +37,10 @@ from .hardware import (
     require_hardware_ready, resolve_hardware, RECORDED_GEOMETRY_PLATFORMS, supported_electrode_montages,
 )
 from .manifest_store import manifest_file_path, project_manifest_transaction
+from .pipeline_presets import (
+    PRESET_KEY, UnsupportedPipelinePreset, apply_method_choices, get_preset, has_barnes_sources,
+    preset_settings_snapshot, run_preset_provenance,
+)
 from .preprocessing_settings import (
     confirm_removed_electrode_detection_choice, normalize_preprocessing_settings,
     require_removed_electrode_detection_choice_ready, RemovedElectrodeDetectionConfirmationRequired,
@@ -184,7 +186,9 @@ def _validate_kurtosis_threshold(value: float) -> None:
 
 
 def _namespace_snapshot(manifest: Mapping[str, Any] | None) -> dict[str, Any]:
-    return deepcopy({key: manifest[key] for key in _NAMESPACES if manifest is not None and key in manifest})
+    manifest = manifest or {}
+    return deepcopy({**{key: manifest[key] for key in _NAMESPACES if key in manifest},
+                     PRESET_KEY: (manifest.get("tools") or {}).get(PRESET_KEY)})
 
 
 def _live_state(project: Project) -> dict[str, Any]:
@@ -262,6 +266,9 @@ class PipelineSetupDraft:
             raise PipelineSetupConflict("Processing settings differ from the saved project. Reload the project before guided setup.")
         draft._context_manifest = deepcopy(project.manifest)
         draft._context_manifest["event_map"] = deepcopy(project.event_map)
+        draft._preset_receipt = deepcopy((project.manifest.get("tools") or {}).get(PRESET_KEY))
+        if draft._disk_baseline is not None and draft._preset_receipt != (draft._disk_baseline.get("tools") or {}).get(PRESET_KEY):
+            raise PipelineSetupConflict("The saved processing preset changed. Reload the project before guided setup.")
         draft.preprocessing = deepcopy(draft._live_baseline["preprocessing"])
         draft.frequency_protocol = normalize_frequency_protocol(project.frequency_protocol)
         draft.experimental_qc_settings = normalize_experimental_qc_settings(project.experimental_qc_settings)
@@ -314,6 +321,58 @@ class PipelineSetupDraft:
         self.frequency_protocol = normalize_frequency_protocol(value)
         return self.frequency_protocol
 
+    def _preset_manifest(self):
+        return {**self._context_manifest, "preprocessing": self.preprocessing,
+                "frequency_protocol": self.frequency_protocol.to_manifest(),
+                "experimental_qc": self.experimental_qc_settings.to_manifest(),
+                "tools": {**(self._context_manifest.get("tools") or {}), PRESET_KEY: self._preset_receipt}}
+
+    def preset_provenance(self):
+        if self._preset_receipt is None:
+            return None
+        try:
+            return run_preset_provenance(self._preset_manifest())
+        except UnsupportedPipelinePreset:
+            return {"id": None, "version": None, "name": "Unavailable saved preset", "unavailable": True,
+                    "label": "Saved preset unavailable · select a new starting point", "changes": {}}
+
+    def preset_unavailable_reason(self, preset_id: str) -> str:
+        """Explain applicability without modifying the selected hardware or current draft."""
+        get_preset(preset_id)
+        if preset_id == "vandenheever":
+            return "Reference data and preprocessing decisions are pending validation."
+        if preset_id == "barnes_archive":
+            if resolve_hardware(self.preprocessing).platform != "biosemi":
+                return "The original archive requires the BioSemi ActiveTwo recording profile."
+            if not has_barnes_sources(self._context_manifest):
+                return "Import the released Barnes BDF trials using File → Import trial recordings."
+            protocol = self.frequency_protocol
+            if (protocol.condition_trigger_maps or protocol.condition_oddball_marker_codes or protocol.recording_oddball_marker_codes
+                    or self._context_manifest.get("event_map") and not protocol.uses_trial_onsets):
+                return "The archive protocol would replace this project's existing trigger map."
+            if (self.preprocessing.get(ICA_KEY) or self.preprocessing.get(MANUAL_REPAIR_KEY)
+                    or self.preprocessing.get("manual_removed_electrodes_enabled")
+                    or self.preprocessing.get("kurtosis_review_decisions_by_recording")
+                    or self.preprocessing.get("interpolation_burden_review_decisions")):
+                return "Use the portable Barnes methods to retain this project's artifact or repair choices."
+        if preset_id == "barnes_methods" and self.preprocessing["downsample"] < 200:
+            return "The Barnes 100 Hz low-pass requires an output sampling rate of at least 200 Hz."
+        return ""
+
+    def apply_preset(self, preset_id: str) -> None:
+        problem = self.preset_unavailable_reason(preset_id)
+        if problem:
+            raise ValueError(problem)
+        # All setters replace their values. An error leaves the original draft intact.
+        candidate = copy(self)
+        apply_method_choices(candidate, preset_id)
+        preset = get_preset(preset_id)
+        receipt = {"id": preset.id, "version": preset.version, "baseline": preset_settings_snapshot(candidate._preset_manifest())}
+        self.preprocessing = candidate.preprocessing
+        self.frequency_protocol = candidate.frequency_protocol
+        self.experimental_qc_settings = candidate.experimental_qc_settings
+        self._preset_receipt = receipt
+
     def apply_barnes_preset(self) -> None:
         """Populate an editable draft with the Barnes archive's acquisition and FFT choices."""
         if resolve_hardware(self.preprocessing).platform != "biosemi":
@@ -325,14 +384,17 @@ class PipelineSetupDraft:
         self.confirm_removed_electrode_choice("off")
         self.set_optional_method(ICA_KEY, None)
         self.set_optional_method(MANUAL_REPAIR_KEY, None)
-        for stage, method in (
+        # Start with all the verified stage versions, including repetition and occurrence averaging.
+        plan = default_pipeline_config()
+        plan["methods"].update((
             ("initial_reference", ACQUIRED_REFERENCE), ("temporal_filter", FFT_HANN_METHOD),
             ("spectrum", UNDOUBLED_SPECTRUM_METHOD), ("target_metrics", "fpvs_neighbor_noise_v1"),
             ("epoching", ONSET_METHOD),
-        ):
-            self.select_method(stage, method)
+        ))
+        resolve_pipeline_plan({"processing_pipeline": plan}).validate_capabilities(self.capabilities)
         self.update_preprocessing(dict(
-            electrode_mapping_profile="biosemi64_1020_ab_v1", max_chan_idx_keep=64,
+            processing_pipeline=plan, electrode_montage="biosemi64", electrode_mapping_profile="biosemi64_1020_ab_v1",
+            max_chan_idx_keep=64, ref_chan1="EXG1", ref_chan2="EXG2", stim_channel="Status",
             high_pass=0.1, low_pass=100.0, downsample=250, line_noise_filter_enabled=False,
             manual_removed_electrodes_enabled=False, kurtosis_auto_interpolate_all=False,
             onset_epoch=dict(offset_seconds=2.0, source_sample_offset=1, sample_count=14999),
@@ -555,6 +617,16 @@ class PipelineSetupDraft:
         saved_repairs = baseline["preprocessing"].pop(MANUAL_REPAIR_KEY, {})
         draft_repairs = current["preprocessing"].pop(MANUAL_REPAIR_KEY, {})
         changes = []
+        previous = (self._context_manifest.get("tools") or {}).get(PRESET_KEY)
+        if previous != self._preset_receipt and self._preset_receipt:
+            prior_name = None
+            if previous is not None:
+                try:
+                    prior_name = get_preset(previous.get("id") if isinstance(previous, Mapping) else None).name
+                except ValueError:
+                    prior_name = "Unavailable saved preset"
+            changes.append(PipelineSettingChange("recording", PRESET_KEY, "Processing preset", prior_name,
+                                                 get_preset(self._preset_receipt["id"]).name))
         for recording in sorted(saved_repairs.keys() | draft_repairs.keys()):
             old, new = saved_repairs.get(recording, {}), draft_repairs.get(recording, {})
             if old != new:
@@ -594,6 +666,9 @@ class PipelineSetupDraft:
         self.validate()
         if _live_state(project) != self._live_baseline:
             raise PipelineSetupConflict("Processing settings changed while setup was open. Reopen guided setup before saving.")
+        live_receipt = (project.manifest.get("tools") or {}).get(PRESET_KEY)
+        if live_receipt != (self._context_manifest.get("tools") or {}).get(PRESET_KEY):
+            raise PipelineSetupConflict("The project's processing preset changed. Reopen Guided Setup before saving.")
         normalized = normalize_preprocessing_settings(self.preprocessing)
         protocol = normalize_frequency_protocol(self.frequency_protocol)
         qc = normalize_experimental_qc_settings(self.experimental_qc_settings)
@@ -607,6 +682,12 @@ class PipelineSetupDraft:
             if _namespace_snapshot(current) != _namespace_snapshot(self._disk_baseline):
                 raise PipelineSetupConflict("Processing settings changed in another window. Reopen guided setup before saving.")
             data = deepcopy(current if current is not None else project.manifest)
+            if self._preset_receipt and (self._context_manifest.get("tools") or {}).get(PRESET_KEY) != self._preset_receipt:
+                if (self._context_manifest.get("event_map") != project.event_map
+                        or self._context_manifest.get("event_map") != data.get("event_map", {})
+                        or (self._preset_receipt["id"] == "barnes_archive" and not has_barnes_sources(data))):
+                    raise PipelineSetupConflict("Project inputs changed. Reopen Guided Setup before applying the preset.")
+                data.setdefault("tools", {})[PRESET_KEY] = deepcopy(self._preset_receipt)
             self._validate_protocol(data, normalized)
             for namespace in _NAMESPACES:
                 if candidate_state[namespace] == baseline_state[namespace]:
@@ -626,6 +707,8 @@ class PipelineSetupDraft:
                     data[namespace] = deepcopy(candidate_state[namespace])
             freshness_changed = apply_pipeline_setup_freshness(data, current if current is not None else project.manifest)
             live_manifest = _live_manifest_after_save(project.manifest, data, freshness_changed=freshness_changed)
+            if self._preset_receipt:
+                live_manifest.setdefault("tools", {})[PRESET_KEY] = deepcopy(self._preset_receipt)
             written = transaction.write(data)
 
         # Mutate runtime state only after the complete atomic publication succeeds.

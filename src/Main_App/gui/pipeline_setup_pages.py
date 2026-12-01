@@ -6,6 +6,7 @@ from PySide6.QtWidgets import QHeaderView, QLabel, QTabWidget
 
 from Main_App.gui.components import StatusBanner, make_action_button
 from Main_App.gui.iclabel_thresholds import ICLabelThresholds
+from Main_App.gui.pipeline_setup_presets import PipelinePresetPicker
 from Main_App.processing.ica_settings import ICLABEL_METHOD
 from Main_App.gui.project_protocol import (
     ANALYSIS_WINDOW_MODE_CYCLES, ANALYSIS_WINDOW_MODE_DURATION, ANALYSIS_WINDOW_MODE_STUDIO,
@@ -18,11 +19,9 @@ from Main_App.projects.preprocessing_settings import SUPPORTED_ELECTRODE_MAPPING
 
 def build_recording(self, widget, layout):
     self._form("recording", layout)
-    preset = make_action_button("Apply Barnes et al. (2021) trial-file preset", parent=widget)
-    preset.setObjectName("pipeline_setup_barnes_preset")
-    preset.setToolTip("Load the published BioSemi setup into this draft. Review and edit each stage before saving.")
-    preset.clicked.connect(self._apply_barnes_preset)
-    self._forms["recording"].addRow("Study preset:", preset)
+    self.preset_picker = PipelinePresetPicker(self.draft, widget)
+    self.preset_picker.apply_requested.connect(self._apply_preset)
+    self._forms["recording"].addRow("Starting pipeline:", self.preset_picker)
     self.hardware_combo = self._combo("recording", "hardware_platform", "EEG hardware:", HARDWARE_LABELS.items())
     self.hardware_combo.activated.connect(self._choose_hardware)
     self._combo("recording", "electrode_montage", "Electrode montage:", SUPPORTED_ELECTRODE_MONTAGES).setToolTip(
@@ -170,6 +169,9 @@ def build_review(self, widget, layout):
     self.changes_table.setObjectName("pipeline_setup_review_changes")
     self.review_tabs.addTab(self.review_table, "Configuration")
     self.review_tabs.addTab(self.changes_table, "Changes")
+    self.preset_changes_table = self._table(("Setting", "Starting value", "This project"), self.review_tabs)
+    self.preset_changes_table.setObjectName("pipeline_setup_preset_changes")
+    self.review_tabs.addTab(self.preset_changes_table, "Preset changes")
     layout.addWidget(self.review_tabs, 1)
 
 

@@ -86,9 +86,54 @@ def test_expected_matrix_is_frozen_before_generated_outputs_are_changed() -> Non
     )
     assert callback_call < first_cleanup
     start = workflow_source.index("def start_processing(")
-    assert workflow_source.index("before_mutation=lambda:", start) > start
+    assert workflow_source.index("before_mutation=freeze_run", start) > start
     assert workflow_source.index("_freeze_expected_processing_matrix(", start) > start
     assert "save_expected_recording_condition_plan" in workflow_source
+
+
+@pytest.mark.parametrize("concurrent_change", [False, True])
+def test_start_rejects_unknown_or_concurrently_changed_preset_before_removing_outputs(
+    tmp_path, monkeypatch, concurrent_change,
+):
+    from Main_App.gui import processing_workflows as workflow
+    from Main_App.processing.processing_controller import RawFileInfo
+    from Main_App.processing.processing_ledger import ProcessingInputState, ProcessingPlan
+    from Main_App.projects.pipeline_presets import PRESET_KEY, preset_settings_snapshot
+    from Main_App.projects.project import Project
+
+    project = Project.load(tmp_path)
+    project.save()
+    prior_output = project.subfolders["excel"] / "Faces" / "P01_Faces_Results.fpvs"
+    prior_output.parent.mkdir(parents=True, exist_ok=True)
+    prior_output.write_bytes(b"previous complete result")
+    other = Project.load(tmp_path) if concurrent_change else project
+    other.manifest.setdefault("tools", {})[PRESET_KEY] = {
+        "id": "toolbox_defaults", "version": 1 if concurrent_change else 99,
+        "baseline": preset_settings_snapshot(other.manifest),
+    }
+    other.save(updated_tool_namespaces=(PRESET_KEY,))
+    info = RawFileInfo(tmp_path / "P01.bdf", "P01")
+    state = ProcessingInputState(info, "P01", "new", "", (prior_output,))
+    plan = ProcessingPlan((state,), "fingerprint", ("Faces",), choice="reprocess_all")
+    host = SimpleNamespace(_start_guard=Mock(), currentProject=project, parallel_mode="process",
+                           save_folder_path=Mock(get=lambda: str(project.subfolders["excel"])),
+                           _processing_timer=Mock(), _POLL_INTERVAL_MS=50, _validate_inputs=lambda: True,
+                           validated_params={"event_id_map": {"Faces": 1}}, log=Mock())
+    monkeypatch.setattr(workflow, "check_processing_inputs", lambda *_args, **_kwargs: plan)
+    monkeypatch.setattr(workflow, "_choose_processing_plan", lambda *_args, **_kwargs: plan)
+    monkeypatch.setattr(workflow, "additional_preflight_infos_for_chosen_scope", lambda *_args: [])
+    monkeypatch.setattr(workflow.QMessageBox, "warning", lambda *_args: workflow.QMessageBox.Yes)
+    error = Mock()
+    monkeypatch.setattr(workflow.QMessageBox, "critical", error)
+    freeze = Mock()
+    monkeypatch.setattr(workflow, "_freeze_expected_processing_matrix", freeze)
+
+    workflow.start_processing(host)
+
+    assert ("another window" if concurrent_change else "Unsupported saved preset") in error.call_args.args[-1]
+    freeze.assert_not_called()
+    assert prior_output.read_bytes() == b"previous complete result"
+    assert not host._run_active
 
 
 def test_qc_workflow_can_extend_previously_approved_marker_plans() -> None:

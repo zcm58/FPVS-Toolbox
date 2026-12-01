@@ -48,6 +48,31 @@ shares the current full-audit release. The upload preserves canonical ROI
 values, the processed scope, reviewed exclusions and visits awaiting EEG.
 Offline retries use the same revision. [Reporting ownership and verification](../../../src/Main_App/reporting/AGENTS.md)
 
+## Published pipeline presets in Guided Setup
+
+Experimental Guided Setup offers editable **Toolbox processing defaults** and
+published methods on **Recording setup**. Each published preset cites the paper,
+identifies compatible inputs, and states which stages Toolbox tested.
+Users should confirm their own marker codes, stimulation rates, electrode
+mapping and timing offsets, and make artifact decisions for their own recordings.
+After a method edit, the review shows **Customized from [preset]**. Newly
+processed results record the preset version and changed settings.
+[Preset choices](../guides/experimental-processing-choices.md#start-from-a-preset)
+
+- **Barnes** has end-to-end validation through ordinary Guided Setup on the
+  available raw recordings. Its one-source-sample timing correction belongs
+  to that acquisition and import convention. [Barnes validation](../../../scripts/replication/BARNES.md#normal-guided-setup)
+- **Rifon, Experiment 2** has a verified study replay using the authors’ saved
+  ICA and repair decisions. Validation through ordinary Guided Setup is pending.
+  [Rifon validation](../../../scripts/replication/RIFON_COHORT.md)
+- **Vandenheever et al. (2025)** is the next validation priority. For each
+  paper, process the original recordings through the GUI using the authors’
+  retained trials and review decisions, then compare participant-level outputs
+  with the authors’ results. If the preprocessing
+  matches, offer one facial-expression preset with a validation record for
+  each paper. Create separate presets if the preprocessing differs.
+  [Diverse-stimuli study](https://doi.org/10.1016/j.bandc.2025.106338) · [Anxiety study](https://doi.org/10.1016/j.ijpsycho.2025.113212)
+
 ## Current source and evidence
 
 - **Studio configuration import.** **Import FPVS Studio Config…** creates a

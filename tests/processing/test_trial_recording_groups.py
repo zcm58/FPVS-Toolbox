@@ -1,3 +1,4 @@
+import json
 from pathlib import Path
 
 import mne
@@ -9,7 +10,7 @@ from Main_App.io.condition_data import read_condition_sheet
 from Main_App.io.spectral_data import read_spectral_sheet
 from Main_App.processing import onset_epochs
 from Main_App.processing.pipeline_settings_freshness import RECEIPT_KEY, pipeline_settings_identity
-from Main_App.processing.trial_processing import run_trial_recordings
+from Main_App.processing.trial_processing import TrialStage, run_trial_recordings
 from Main_App.projects.frequency_protocol import FrequencyProtocol
 from Main_App.projects.project import Project
 from Main_App.projects.trial_recordings import read_trial_table, save_trial_recordings, trial_rows_for_project
@@ -70,6 +71,12 @@ def test_group_export_averages_repetitions_before_undoubled_fft(tmp_path, monkey
     project.frequency_protocol = settings["frequency_protocol"]
     project.preprocessing.update(processing_pipeline=pipeline, onset_epoch=spec)
     project.save()
+    if count == 1250:
+        from Main_App.projects.pipeline_presets import PRESET_KEY, preset_settings_snapshot
+
+        baseline = preset_settings_snapshot(project.manifest, {**settings, "low_pass": 75.})
+        project.manifest["tools"][PRESET_KEY] = {"id": "toolbox_defaults", "version": 1, "baseline": baseline}
+        project.save(updated_tool_namespaces=(PRESET_KEY,))
 
     def prepare(path, settings, code, log):
         data = values[code - 101][None]
@@ -84,12 +91,15 @@ def test_group_export_averages_repetitions_before_undoubled_fft(tmp_path, monkey
 
     monkeypatch.setattr(onset_epochs, "inspect_recording_epoch", inspect)
     monkeypatch.setattr(onset_epochs, "prepare_recording_epoch", prepare)
+    stages = []
     if different_notches:
         with pytest.raises(ValueError, match="notch centers differ"):
-            run_trial_recordings(project, settings)
+            run_trial_recordings(project, settings, stage_changed=stages.append)
+        assert stages == [TrialStage.CHECK, TrialStage.PROCESS]
         assert not (project.subfolders["excel"] / "trial_recording_run.json").exists()
         return
-    result = run_trial_recordings(project, settings)
+    result = run_trial_recordings(project, settings, stage_changed=stages.append)
+    assert stages == [TrialStage.CHECK, TrialStage.PROCESS, TrialStage.PUBLISH]
     path = project.subfolders["excel"] / result["outputs"][0]["path"]
     frame = read_spectral_sheet(path, sheet_name="FullFFT Amplitude (uV)")
     expected = abs(np.fft.fft(values.mean(axis=0) * 1e6, axis=1)[:, :count // 2 + 1]) / count
@@ -111,9 +121,32 @@ def test_group_export_averages_repetitions_before_undoubled_fft(tmp_path, monkey
         assert set(neighbors.f_bin_hz) == {16.}
         regions = [Region("Midpoint", ("Oz",), (16.1,)), Region("Above", ("Oz",), (16.1001,))]
         report = export_regional_snr(tmp_path, regions, Noise())
+        saved_preset = meta["pipeline_preset"]
+        assert saved_preset["changes"] == {"preprocessing.low_pass": {"from": 75., "to": 100.}}
+        assert result["pipeline_preset"] == result["outputs"][0]["pipeline_preset"] == saved_preset
+        settings_record = json.loads((report / "method.json").read_text())
+        assert settings_record["source_pipeline_presets"] == {path.relative_to(tmp_path).as_posix(): saved_preset}
         responses = pd.read_csv(report / "responses.csv").set_index("region")
         assert responses.loc["Midpoint", "fft_bin_labels_hz"] == 16.
         assert responses.loc["Above", "fft_bin_labels_hz"] == 16.2
+
+        # A concurrent metadata-only choice must leave all previously published outputs intact.
+        prior_native = path.read_bytes()
+        receipt_path = project.subfolders["excel"] / "trial_recording_run.json"
+        prior_receipt = receipt_path.read_bytes()
+
+        def switch_preset(stage):
+            if stage == TrialStage.PUBLISH:
+                other = Project.load(tmp_path)
+                other.manifest["tools"][PRESET_KEY]["id"] = "rifon_spectra"
+                other.save(updated_tool_namespaces=(PRESET_KEY,))
+
+        with pytest.raises(ValueError, match="preset changed during processing"):
+            run_trial_recordings(project, settings, stage_changed=switch_preset)
+        assert path.read_bytes() == prior_native
+        assert receipt_path.read_bytes() == prior_receipt
+        with pytest.raises(ValueError, match="preset changed in another window"):
+            run_trial_recordings(project, settings)
 
 
 def test_nearest_bin_decision_has_explicit_physical_frequency_and_separate_domain():

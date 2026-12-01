@@ -4610,17 +4610,11 @@ def run_preprocessing_qc_workflow(
     params.pop(PREPARED_RAW_QC_BY_FILE, None)
     group_labels = _project_group_labels(host)
 
-    _show_data_quality_notice(
-        host,
-        "Review recording quality before processing.",
-        "Required recording and timing checks run alongside any enabled experimental checks. "
-        "Confirm changes to which data enters processing.",
-    )
     _begin_preflight_page(
         host,
         step=None,
         title="Check Raw Files",
-        message=_DATA_QUALITY_SCAN_WAIT_MESSAGE,
+        message="Review any proposed exclusions before processing starts.",
         busy=True,
         review_visible=False,
     )

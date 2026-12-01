@@ -383,3 +383,74 @@ def test_nonfinite_source_blocks_current_export_and_preserves_prior_workbook(
     assert receipt["current_run_artifact"] is None
     assert receipt["prior_artifact"]["sha256"]
     assert receipt["integrity_failure"]["electrode"] == "Oz"
+
+
+def test_preset_run_exports_settings_delta_without_changing_fft_values(tmp_path):
+    import json
+    from Main_App.io.condition_data import read_condition_sheet
+    from Main_App.io.spectral_data import read_spectral_sheet
+    from Main_App.processing.pipeline_plan import fingerprint_settings
+    from Main_App.projects.pipeline_presets import PRESET_KEY, preset_settings_snapshot, run_preset_provenance
+
+    epochs = _epochs()
+    (tmp_path / "existing").mkdir()
+    (tmp_path / "preset").mkdir()
+    ordinary = _app(tmp_path / "existing", epochs)
+    guided = _app(tmp_path / "preset", epochs)
+    manifest = {"preprocessing": {"high_pass": .1, "low_pass": 8., "line_noise_filter_enabled": False},
+                "frequency_protocol": guided.settings["frequency_protocol"].to_manifest()}
+    manifest["tools"] = {PRESET_KEY: {"id": "toolbox_defaults", "version": 1,
+                                    "baseline": preset_settings_snapshot(manifest)}}
+    preset = run_preset_provenance(manifest, guided.settings)
+    assert preset["changes"]["preprocessing.low_pass"] == {"from": 8., "to": 9.}
+    guided.settings["_fpvs_run_pipeline_preset"] = preset
+    assert fingerprint_settings(ordinary.settings) == fingerprint_settings(guided.settings)
+    for app in (ordinary, guided):
+        post_process(app, ["Faces"])
+    previous = read_spectral_sheet(ordinary.export_receipts[0]["path"])
+    receipt = guided.export_receipts[0]
+    frame = read_spectral_sheet(receipt["path"])
+    assert "pipeline_preset" not in ordinary.export_receipts[0]
+    assert "pipeline_preset" not in previous.attrs["spectral_metadata"]
+    assert frame.iloc[:, 1:].to_numpy().tobytes() == previous.iloc[:, 1:].to_numpy().tobytes()
+    assert receipt["pipeline_preset"] == frame.attrs["spectral_metadata"]["pipeline_preset"] == preset
+    methods = read_condition_sheet(receipt["path"], sheet_name="FFT Metadata")
+    assert methods["Processing Preset"].tolist() == [preset["label"]]
+    assert methods["Preset Version"].tolist() == [1]
+    assert json.loads(methods["Preset Setting Changes"].iat[0]) == preset["changes"]
+
+
+def test_batch_retains_only_each_recordings_effective_preset_in_native_result(tmp_path):
+    from Main_App.io.spectral_data import read_spectral_sheet
+    from Main_App.processing.recording_job_settings import recording_job_settings, settings_for_file
+    from Main_App.projects.pipeline_presets import PRESET_KEY, preset_settings_snapshot, run_preset_provenance_by_recording
+
+    epochs = _epochs()
+    paths = {pid: tmp_path / f"{pid}_source.bdf" for pid in ("P01", "P02")}
+    settings = dict(_app(tmp_path, epochs).settings)
+    manifest = {"frequency_protocol": settings["frequency_protocol"].to_manifest()}
+    manifest["tools"] = {PRESET_KEY: {"id": "toolbox_defaults", "version": 1,
+                                      "baseline": preset_settings_snapshot(manifest, settings)}}
+    settings.update(manual_interpolation_by_recording={
+        "P01_visit": {"channels": ["P7"], "source_fingerprint": "a" * 64, "coordinates_fingerprint": "b" * 64}},
+        _fpvs_participant_id_by_file={str(path): pid for pid, path in paths.items()},
+        _fpvs_recording_id_by_file={str(path): pid + "_visit" for pid, path in paths.items()})
+    settings["_fpvs_run_presets_by_recording"] = run_preset_provenance_by_recording(
+        manifest, settings, {pid + "_visit": pid for pid in paths},
+    )
+    for pid, path in paths.items():
+        job = recording_job_settings(path, settings)
+        assert "_fpvs_run_presets_by_recording" not in job
+        local = settings_for_file(path, job)
+        expected = local["_fpvs_run_pipeline_preset"]
+        assert bool("manual_interpolation_by_recording" in local) == (pid == "P01")
+        assert bool(expected["changes"]) == (pid == "P01")
+        if pid == "P01":
+            assert expected["changes"]["recording.manual_electrode_repair.channels"]["to"] == ["P7"]
+        folder = tmp_path / pid
+        folder.mkdir()
+        app = _app(folder, epochs)
+        app.settings.update(local)
+        post_process(app, ["Faces"])
+        frame = read_spectral_sheet(app.export_receipts[0]["path"])
+        assert frame.attrs["spectral_metadata"]["pipeline_preset"] == expected

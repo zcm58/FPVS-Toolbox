@@ -2,12 +2,18 @@
 from concurrent.futures import CancelledError
 import logging
 
-from PySide6.QtCore import QObject, QThread, Qt, Signal, Slot
-from PySide6.QtWidgets import QMessageBox, QProgressDialog
+from PySide6.QtCore import QObject, QThread, Signal, Slot
+from PySide6.QtWidgets import QMessageBox
+
+from Main_App.processing.trial_processing import TrialStage
+from . import shell_status
+from .run_outcome import present_trial_outcome
+from .trial_progress_stages import TrialProgressStages
 
 
 class _TrialWorker(QThread):
     progress = Signal(int, int, str)
+    stage_changed = Signal(int)
     message = Signal(str)
 
     def __init__(self, host, project, settings):
@@ -23,29 +29,59 @@ class _TrialWorker(QThread):
         try:
             self.result = run_trial_recordings(
                 self.project, self.settings, progress=self.progress.emit,
+                stage_changed=self.stage_changed.emit,
                 cancelled=self.isInterruptionRequested, log=self.message.emit,
             )
         except CancelledError:
             self.cancelled = True
         except Exception as exc:
             logging.getLogger(__name__).exception("Trial recording processing failed")
-            self.failure = str(exc)
+            self.failure = str(exc) or type(exc).__name__
 
 
 class _TrialProgress(QObject):
-    def __init__(self, host, project, settings):
+    def __init__(self, host, project, settings, rows):
         super().__init__(host)
         self.host = host
         self.worker = _TrialWorker(self, project, settings)
-        self.dialog = QProgressDialog("Checking trial recordings…", "Cancel", 0, 0, host)
-        self.dialog.setWindowTitle("Processing trial recordings")
-        self.dialog.setWindowModality(Qt.WindowModality.WindowModal)
-        self.dialog.setAutoClose(False)
-        self.dialog.setAutoReset(False)
-        self.dialog.canceled.connect(self.worker.requestInterruption)
+        shell_status.prepare_processing_activity(host, [])
+        self.stages = TrialProgressStages(host.processing_page)
+        host.processing_page.layout().insertWidget(1, self.stages)
+        host.processing_title_label.setText("Processing trial recordings")
+        result_count = len({(r.participant, r.condition) for r in rows})
+        host.processing_message_label.setText(
+            f"{len(rows)} trial recording{'s' if len(rows) != 1 else ''}  ·  "
+            f"{result_count} participant-condition result{'s' if result_count != 1 else ''}"
+        )
+        host.processing_files_card.hide()
+        host.processing_status_title_label.setText("Overall progress")
+        host.processing_current_file_label.setText("Reading the trial roster…")
+        host.processing_current_file_label.show()
+        host.progress_bar.setAccessibleName("Overall trial processing progress")
+        host.last_run_panel.hide()
+        self.worker.stage_changed.connect(self.update_stage)
         self.worker.progress.connect(self.update_progress)
         self.worker.message.connect(self.log)
         self.worker.finished.connect(self.finish)
+
+    def start(self):
+        self.host._busy_start()
+        self.host.btn_start.setText("Stop Processing")
+        self.host.btn_start.setEnabled(True)
+        self.worker.start()
+
+    def cancel(self):
+        self.host._cancel_requested = True
+        self.host.btn_start.setText("Stopping…")
+        self.host.btn_start.setEnabled(False)
+        self.worker.requestInterruption()
+
+    @Slot(int)
+    def update_stage(self, value):
+        stage = TrialStage(value)
+        self.stages.set_stage(stage)
+        if stage == TrialStage.PUBLISH:
+            self.host.processing_current_file_label.setText("Saving the results and run record…")
 
     @Slot(str)
     def log(self, message):
@@ -53,27 +89,33 @@ class _TrialProgress(QObject):
 
     @Slot(int, int, str)
     def update_progress(self, current, total, label):
-        self.dialog.setMaximum(total)
-        self.dialog.setValue(current)
-        self.dialog.setLabelText(label)
+        self.host.progress_bar.setRange(0, total)
+        self.host.progress_bar.setValue(current)
+        self.host.processing_current_file_label.setText(label)
 
     @Slot()
     def finish(self):
         from .processing_workflows import _reset_failed_start
-        self.dialog.close()
-        self.dialog.deleteLater()
         host = self.host
         host._last_job_success = self.worker.result is not None
         host._run_had_successful_export = host._last_job_success
         host._trial_processing = None
+        self.stages.hide()
+        host.processing_page.layout().removeWidget(self.stages)
+        self.stages.deleteLater()
+        host.progress_bar.setAccessibleName("")
         _reset_failed_start(host)
         if self.worker.failure:
-            host.log(self.worker.failure, level=logging.ERROR)
-            QMessageBox.warning(host, "Trial processing failed", self.worker.failure)
+            message = f"Trial processing failed. {self.worker.failure}"
+            host.log(message, level=logging.ERROR)
         elif self.worker.cancelled:
-            host.log("Trial processing cancelled.")
+            message = "Trial processing cancelled."
+            host.log(message)
         else:
-            host.log(f"Exported {len(self.worker.result['outputs'])} participant-condition results.")
+            count = len(self.worker.result["outputs"])
+            message = f"Exported {count} participant-condition result{'s' if count != 1 else ''}."
+            host.log(message)
+        present_trial_outcome(host, message, self.worker.project, success=host._last_job_success)
         self.deleteLater()
 
 
@@ -97,11 +139,10 @@ def start_trial_processing(host):
             _reset_failed_start(host)
             return
         settings["_fpvs_project_root"] = str(project.project_root)
-        controller = _TrialProgress(host, project, settings)
+        controller = _TrialProgress(host, project, settings, rows)
         host._trial_processing = controller
         host._run_active = True
-        controller.dialog.show()
-        controller.worker.start()
+        controller.start()
     except (OSError, ValueError) as exc:
         _reset_failed_start(host)
         QMessageBox.warning(host, "Trial processing unavailable", str(exc))

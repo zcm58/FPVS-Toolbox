@@ -1,5 +1,6 @@
 from contextlib import contextmanager
 from fractions import Fraction
+import json
 import os
 from pathlib import Path
 import shutil
@@ -397,6 +398,14 @@ def write_results_workbook(
         frames["FFT and neighbors"] = fft_neighbors_df
         metadata_frame = build_fft_metadata_frame(fft_neighbors_df)
         if not metadata_frame.empty:
+            preset = (spectral_metadata or {}).get("pipeline_preset")
+            if preset is not None:
+                metadata_frame["Processing Preset"] = preset["label"]
+                metadata_frame["Preset ID"] = preset["id"]
+                metadata_frame["Preset Version"] = preset["version"]
+                metadata_frame["Preset Setting Changes"] = json.dumps(
+                    preset["changes"], ensure_ascii=False, sort_keys=True, allow_nan=False,
+                )
             frames[FFT_METADATA_SHEET_NAME] = metadata_frame
     for name, frame in (
         (SPECTRAL_ELIGIBILITY_SHEET_NAME, spectral_eligibility_df),

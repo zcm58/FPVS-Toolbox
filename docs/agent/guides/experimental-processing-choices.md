@@ -5,6 +5,33 @@ pages in order or return to a stage from the final review. Saving records the
 recipe and identifies results that need reprocessing. Start Processing runs it.
 Editing the recipe or reviewing components leaves the source EEG intact.
 
+### Start from a preset
+
+On **Recording setup**, choose a starting pipeline to see its input requirements,
+the stages it sets, and the evidence for those stages. **Apply to draft** fills
+in those choices. You can also continue with the project's current settings.
+
+| Starting point | What it sets |
+| --- | --- |
+| Toolbox processing defaults | Standard filter, target sampling rate and spectral measures for the selected hardware. Review the project's channel and timing settings before processing. |
+| Barnes · filter and spectrum | The 0.1–100 Hz Letswave filter and undoubled FFT. Use your project's markers, reference and analysis window. |
+| Barnes · original trial recordings | The source-specific recipe for the released BioSemi trial files. It includes the archive's one-native-sample timing correction. Import the Barnes trials before choosing this option. |
+| Rifon Experiment 2 · standard spectrum | The doubled FFT and standard neighboring-bin measures. The full study replay also uses each participant's saved ICA and electrode-repair decisions. |
+| Baker or De Rosa · target-frequency baseline | The named study's noise calculation at the project's target frequencies. Acquisition and epoch settings come from your project. |
+
+Vandenheever's two facial-expression papers appear as a candidate awaiting
+validation. See the [published study comparisons](published-study-replays.md) for
+the tested inputs and outputs. Applying a preset to a new dataset still requires
+checking its hardware, montage, markers, timing and artifact decisions.
+
+After editing a setting, go to **Review** to see what differs from the applied
+starting point. **Save pipeline** saves those choices. Newly processed results
+record the preset name, version and changes in **FFT Metadata**. The full-audit
+Excel workbook lists the settings by source in **Processing Presets** when its
+inputs include a recorded preset. Incremental processing keeps the original
+attribution for results it reuses. Choose **Reprocess** to generate new results
+with the saved preset.
+
 | Stage | What to decide for a recording |
 | --- | --- |
 | Recording and initial screening | Confirm the acquisition profile, channel roles, montage and trigger interpretation. Inspect raw signals and condition spectra where supported. An artifact flag is evidence for review. |

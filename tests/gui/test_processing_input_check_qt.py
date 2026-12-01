@@ -5,7 +5,7 @@ import pytest
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtGui import QCloseEvent
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QDialogButtonBox, QWidget
+from PySide6.QtWidgets import QApplication, QMainWindow, QStackedWidget, QWidget
 from shiboken6 import delete as delete_qobject
 
 from Main_App.gui import processing_input_check
@@ -14,11 +14,20 @@ from Main_App.gui.main_window import MainWindow
 from Main_App.gui.processing_workflows import _reset_failed_start, stop_processing
 
 
-@pytest.mark.parametrize("action", ["finish", "cancel", "escape", "dialog-close", "stop", "close", "switch", "reload", "error"])
+def _window():
+    host = QMainWindow()
+    host.workspace_stack = QStackedWidget(host)
+    host.setCentralWidget(host.workspace_stack)
+    host.workspace_stack.addWidget(QWidget())
+    return host
+
+
+@pytest.mark.parametrize("action", ["finish", "minimize", "cancel", "escape", "stop", "close", "switch", "reload", "error"])
 def test_input_check_delivers_only_current_results_after_worker_finishes(qtbot, monkeypatch, action):
-    host = QWidget()
+    host = _window()
     qtbot.addWidget(host)
     host.currentProject = SimpleNamespace(options={"tier": 16})
+    initial_page = host.workspace_stack.currentWidget()
     host.show()
     settings = {"review": ["before"]}
     expected = object()
@@ -46,19 +55,23 @@ def test_input_check_delivers_only_current_results_after_worker_finishes(qtbot, 
     monkeypatch.setattr(processing_input_check, "carry_forward_pre_qc_completed_states", carry)
 
     def on_timer():
-        dialog = host._processing_input_check
-        observations["visible"] = dialog.isVisible()
+        page = host._processing_input_check
+        observations["visible"] = page.isVisible() and host.workspace_stack.currentWidget() is page
+        assert not host.menuBar().isEnabled()
+        assert QApplication.activeModalWidget() is None
         observations["gui_thread"] = get_ident()
         host.currentProject.options["tier"] = 4
         settings["review"].append("after")
         pre_qc_plan["reviewed"].append("new")
         observations["reentry"] = processing_input_check.check_processing_inputs(host, [], {}, {})
         if action == "cancel":
-            dialog.buttons.button(QDialogButtonBox.StandardButton.Cancel).click()
+            qtbot.mouseClick(page.cancel_button, Qt.MouseButton.LeftButton)
+            assert not page.cancel_button.isEnabled()
         elif action == "escape":
-            QTest.keyClick(dialog, Qt.Key.Key_Escape)
-        elif action == "dialog-close":
-            dialog.close()
+            QTest.keyClick(page, Qt.Key.Key_Escape)
+        elif action == "minimize":
+            host.showMinimized()
+            assert host.isMinimized()
         elif action == "stop":
             stop_processing(host)
         elif action == "close":
@@ -85,20 +98,48 @@ def test_input_check_delivers_only_current_results_after_worker_finishes(qtbot, 
             processing_input_check.check_processing_inputs(host, [], settings, {"Faces": 1}, pre_qc_plan=pre_qc_plan)
     else:
         result = processing_input_check.check_processing_inputs(host, [], settings, {"Faces": 1}, pre_qc_plan=pre_qc_plan)
-        assert result is (expected if action == "finish" else None)
+        assert result is (expected if action in {"finish", "minimize"} else None)
         assert observations["carry"] == (observations["worker_thread"], {"reviewed": ["old"]}, expected)
     assert observations["snapshot"] == (16, ["before"], (), {"Faces": 1})
-    assert observations["cancelled"] == (action in {"cancel", "escape", "dialog-close", "stop", "close", "reload"})
+    assert observations["cancelled"] == (action in {"cancel", "escape", "stop", "close", "reload"})
     assert observations["worker_thread"] != gui_thread == observations["gui_thread"]
     assert observations["visible"] and stopped.is_set() and host._processing_input_check is None
+    assert host.menuBar().isEnabled() and host.workspace_stack.currentWidget() is initial_page
     assert observations["reentry"] is None
+    if action == "minimize":
+        assert host.isMinimized()
+        host.showNormal()
+        assert host.workspace_stack.currentWidget() is initial_page
     if action == "close":
         assert observations["close_ignored"]
 
 
+def test_input_check_preserves_prior_qc_navigation_lock(qtbot, monkeypatch):
+    from Main_App.gui.shell_status import _set_processing_navigation_locked
+
+    host = _window()
+    qtbot.addWidget(host)
+    host.currentProject = SimpleNamespace()
+    host.show()
+    qc_page = host.workspace_stack.currentWidget()
+    _set_processing_navigation_locked(host, True)
+    release = Event()
+    monkeypatch.setattr(processing_input_check, "_checked_plan", lambda *_: release.wait(5))
+
+    def inspected():
+        assert host.workspace_stack.currentWidget() is host._processing_input_check
+        release.set()
+
+    QTimer.singleShot(350, inspected)
+    assert processing_input_check.check_processing_inputs(host, [], {}, {})
+    assert host.workspace_stack.currentWidget() is qc_page
+    assert not host.menuBar().isEnabled()
+    _set_processing_navigation_locked(host, False)
+
+
 @pytest.mark.parametrize(("delay_ms", "destroy_host"), [(40, False), (350, False), (350, True)])
-def test_destroyed_progress_dialog_drains_checker(qtbot, monkeypatch, delay_ms, destroy_host):
-    host = QWidget()
+def test_destroyed_progress_page_drains_checker(qtbot, monkeypatch, delay_ms, destroy_host):
+    host = _window()
     if not destroy_host:
         qtbot.addWidget(host)
     host.currentProject = SimpleNamespace()

@@ -269,6 +269,9 @@ def recorded_pipeline_fingerprint_payload(provenance: Mapping[str, Any], *, plan
 
 def fingerprint_settings(settings: Mapping[str, Any]) -> dict[str, Any]:
     result = dict(settings)
+    # The numerical identity uses effective settings independently of their origin.
+    result.pop("_fpvs_run_pipeline_preset", None)
+    result.pop("_fpvs_run_presets_by_recording", None)
     result.pop(PIPELINE_SETTINGS_KEY, None)
     result.pop(PREPARED_RAW_QC_BY_FILE, None)
     # Admission hashes identify an individual recording, independent of its processing method.

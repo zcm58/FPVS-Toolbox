@@ -14,6 +14,16 @@ generation or Stats dependencies.
 
 ## Native Condition Results
 
+When processing starts with a Guided Setup preset, each new result records
+the preset ID, version and changes from its starting settings in spectral
+metadata, the FFT Metadata table and the condition export receipt. A grouped
+trial run also records this information in its run receipt. The full-audit
+Excel workbook lists the applicable settings per recording and condition in
+**Processing Presets**. Regional SNR collects the preset metadata from its
+input results in `method.json`. Both reports use the stored run receipts or
+spectra, so later edits to the open project preserve the original attribution.
+Numerical cache identities use the effective processing settings.
+
 New standard participant/recording-condition outputs use
 `<recording>_<condition>_Results.fpvs`: a small UTF-8 JSON declaration owned by
 `Main_App.io.result_manifest`. It replaces the former XLSX pointer workbook,

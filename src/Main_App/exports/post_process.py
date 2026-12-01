@@ -685,6 +685,8 @@ def post_process(app: Any, condition_labels_present: List[str]) -> None:
     # Resolve every slot before any output folder or artifact is published.
     pipeline_plan = resolve_pipeline_plan(getattr(app, "settings", None) or {})
     pipeline_identity = pipeline_fingerprint_payload(getattr(app, "settings", None), plan=pipeline_plan)
+    preset = (getattr(app, "settings", None) or {}).get("_fpvs_run_pipeline_preset")
+    preset_metadata = {"pipeline_preset": preset} if preset is not None else {}
     custom_occurrence_aggregation = any(
         method.stage_id == "occurrence_average" and method.implementation is not None
         for method in pipeline_plan.methods
@@ -1785,6 +1787,7 @@ def post_process(app: Any, condition_labels_present: List[str]) -> None:
                     timing_sink=export_timing_sink if isinstance(export_timing_sink, list) else None,
                     spectral_metadata={
                         **pipeline_identity,
+                        **preset_metadata,
                         **trigger_interpretation,
                         "sampling_frequency_hz": float(sfreq),
                         "fft_sample_count": int(num_times),
@@ -1803,6 +1806,7 @@ def post_process(app: Any, condition_labels_present: List[str]) -> None:
                         "version": RECORDING_CONDITION_EXPORT_RECEIPT_VERSION,
                         "status": "written",
                         **pipeline_identity,
+                        **preset_metadata,
                         **_run_identity_payload(
                             app,
                             fallback_recording_id=pid,
