@@ -166,6 +166,15 @@ def build_review(self, widget, layout):
 def build_spectra(self, widget, layout):
     from Main_App.gui.settings_harmonic_page import HARMONIC_METHOD_INFO
 
+    self._form("spectra", layout)
+    self._combo("spectra", "spectrum", "Amplitude normalization:",
+                self.draft.method_choices("spectrum")).setToolTip(
+        "Toolbox doubles the positive-frequency magnitude. De Rosa used |FFT|/N. "
+        "This choice scales amplitudes and baseline-corrected responses.")
+    self._combo("spectra", "target_metrics", "Target-frequency baseline:",
+                self.draft.method_choices("target_metrics")).setToolTip(
+        "Baker uses offsets 2–12 and drops all maxima on each side. De Rosa pools offsets 2–11 "
+        "and drops one minimum and one maximum. This setting applies to target metrics, including BCA and SNR.")
     self._methods("spectra", layout)
     profile = self.draft.preprocessing["harmonic_selection_profile"]
     profile_title = HARMONIC_METHOD_INFO[profile].title

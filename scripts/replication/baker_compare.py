@@ -6,9 +6,9 @@ import json
 from pathlib import Path
 
 import numpy as np
-from scipy import stats
 from scipy.io import loadmat
 
+from Main_App.validation.baker_results import effects
 from Tools.Stats.analysis.noise_utils import compute_qc14_standard_metrics_for_channels
 from baker_cohort import BASE_HZ, COHORT, CONDITIONS, ODD_HZ, REGIONS
 
@@ -18,14 +18,6 @@ def write_csv(path, rows):
         writer = csv.DictWriter(dst, fieldnames=list(rows[0]))
         writer.writeheader()
         writer.writerows(rows)
-
-
-def roi_f(values):
-    """Univariate repeated-measures F for an N x 3 region contrast (paper df=2,92)."""
-    n, k = values.shape
-    residual = values - values.mean(axis=1, keepdims=True)
-    col = residual.mean(axis=0)
-    return float(n * np.sum(col**2) * (n - 1) / np.sum((residual - col) ** 2))
 
 
 def standard_noise_control(amplitude, labels, hz):
@@ -43,38 +35,6 @@ def standard_noise_control(amplitude, labels, hz):
         raise ValueError("Incomplete standard-noise control")
     regional = np.array([bca[:, [labels.index(label) for label in names]].mean(axis=1) for names in REGIONS.values()])
     return np.stack((regional[:, : len(ODD_HZ)].sum(axis=1), regional[:, len(ODD_HZ) :].sum(axis=1)))
-
-
-def effects(rows):
-    odd, base = rows.reshape(len(COHORT), 2, 3, 4).transpose(1, 0, 2, 3)
-    result = {}
-    for label, values in (("odd", odd), ("base", base)):
-        across = values.mean(axis=1)
-        happy, angry = across[:, :2].mean(axis=1), across[:, 2:].mean(axis=1)
-        neutral, smile = across[:, ::2].mean(axis=1), across[:, 1::2].mean(axis=1)
-        result[label] = {
-            "happy_mean": float(happy.mean()),
-            "angry_mean": float(angry.mean()),
-            "neutral_mean": float(neutral.mean()),
-            "smile_mean": float(smile.mean()),
-            "emotion_F": float(stats.ttest_rel(happy, angry).statistic ** 2),
-            "pose_F": float(stats.ttest_rel(neutral, smile).statistic ** 2),
-            "roi_F": roi_f(values.mean(axis=2)),
-            "three_way_F": roi_f(values[:, :, 0] - values[:, :, 1] - values[:, :, 2] + values[:, :, 3]),
-        }
-    paired = stats.ttest_rel(odd[:, 0, 0], odd[:, 0, 1])
-    ci = paired.confidence_interval()
-    result["left_happy"] = {
-        "neutral_mean": float(odd[:, 0, 0].mean()),
-        "smile_mean": float(odd[:, 0, 1].mean()),
-        "difference": float((odd[:, 0, 0] - odd[:, 0, 1]).mean()),
-        "ci95": [float(ci.low), float(ci.high)],
-        "t": float(paired.statistic),
-        "df": int(paired.df),
-        "p_raw": float(paired.pvalue),
-        "p_bonferroni_six": min(1.0, float(paired.pvalue) * 6),
-    }
-    return result
 
 
 def compare(base):

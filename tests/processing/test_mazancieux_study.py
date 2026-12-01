@@ -1,0 +1,154 @@
+"""Exercise the production study recipe without running the authors' scripts or GUI."""
+from __future__ import annotations
+
+import json
+
+import mne
+import numpy as np
+import pandas as pd
+import pytest
+
+from Main_App.validation import mazancieux_models, mazancieux_receipts
+from Main_App.validation.mazancieux import PUBLISHED_MISSING_EEG, RECORDINGS, run_study
+from Main_App.validation.mazancieux_preprocessing import prepare_epochs
+from Main_App.validation.mazancieux_spectra import ROIS, condition_results, response_table, target_snr
+
+
+def test_welch_snr_matches_independent_hann_dft_and_rms_of_powers():
+    rng = np.random.default_rng(17)
+    values = rng.normal(size=(3, 10001))
+    bins, observed = target_snr(values, 250)
+    n = values.shape[1]
+    window = np.hanning(n + 1)[:-1]
+    power = np.abs(np.fft.rfft((values - values.mean(axis=1, keepdims=True)) * window, axis=1)) ** 2
+    indices = np.array([48, 240])
+    for i, k in enumerate(indices):
+        neighbors = [*range(k - 12, k - 2), *range(k + 3, k + 13)]
+        expected = power[:, k] / np.sqrt((power[:, neighbors] ** 2).mean(axis=1))
+        np.testing.assert_allclose(observed[:, i], expected, rtol=1e-13)
+    np.testing.assert_allclose(bins, indices * 250 / n, atol=1e-14)
+
+
+def test_behaviour_matches_blocks_conditions_and_roi_members(tmp_path):
+    p = tmp_path / "responses.csv"
+    cols = ["subject", "block_num", "contrast_type", "decision_resp", "correct_response", "pas_resp", "conf_resp"]
+    frame = pd.DataFrame([[3, 0, "Contrast_1_female", np.nan, 102, np.nan, np.nan],
+                          [3, 0, "Contrast_1_female", 102, 102, 50, 49],
+                          [3, 1, "Contrast_1.5_male", 102, 104, 51, 52]], columns=cols)
+    frame.to_csv(p, index=False)
+    trials = response_table(p, 3)
+    assert trials.accuracy.tolist() == ["Correct", "Incorrect"]
+    assert trials.PAS.tolist() == [2, 3] and trials.confidence.tolist() == [1, 4]
+    channels = list(dict.fromkeys(ch for names in ROIS.values() for ch in names))
+    epochs = np.random.default_rng(14).normal(size=(2, len(channels), 10001))
+    data = condition_results(epochs, channels, trials, "3", lambda: None)
+    assert len(data) == 2 * 4 * 3 * 2
+    actual = data.query("contrast == '1%' and dimension == 'accuracy' and roi == 'OT2' and nominal_hz == 1.2")
+    assert actual.level.item() == "Correct" and actual.trials.item() == 1
+    _, snr = target_snr(epochs[0], 250)
+    assert actual.snr.item() == pytest.approx(np.mean([snr[channels.index(ch), 0] for ch in ROIS["OT2"]]))
+    with pytest.raises(ValueError, match="one-to-one"):
+        condition_results(epochs[:1], channels, trials, 3, lambda: None)
+    frame.loc[2, "block_num"] = 0
+    frame.to_csv(p, index=False)
+    with pytest.raises(ValueError, match="ordered response"):
+        response_table(p, 3)
+
+
+@pytest.mark.parametrize("recipe,operations", [("released_code", ["resample", 30, "detect", "ICA"]),
+                                                ("paper_order_100hz", ["detect", 100, "resample", "ICA"])])
+def test_preprocessing_order_and_single_precision_epoch_grid(tmp_path, monkeypatch, recipe, operations):
+    from pyprep import find_noisy_channels
+
+    sf = 256
+    chs = mne.channels.make_standard_montage("biosemi64").ch_names
+    data = np.random.default_rng(21).normal(0, 1e-6, (65, 45 * sf))
+    data[-1] = 0
+    data[-1, sf:sf + 4] = 10
+    raw = mne.io.RawArray(data, mne.create_info([*chs, "Status"], sf, ["eeg"] * 64 + ["stim"]), verbose=False)
+    monkeypatch.setattr(mne.io, "read_raw_bdf", lambda *_, **__: raw)
+    calls = []
+    for name in ("filter", "resample"):
+        original = getattr(raw, name)
+        def wrapped(*args, operation=name, impl=original, **kwargs):
+            calls.append(args[1] if operation == "filter" else operation)
+            return impl(*args, **kwargs)
+        monkeypatch.setattr(raw, name, wrapped)
+
+    class Detector:
+        def __init__(self, data, random_state):
+            assert random_state == 21
+            calls.append("detect")
+        def find_all_bads(self):
+            pass
+        def get_bads(self):
+            return []
+    class ICA:
+        n_components_, n_iter_ = 64, 12
+        def __init__(self, method, random_state, max_iter):
+            assert (method, random_state, max_iter) == ("fastica", 21, "auto")
+        def fit(self, data):
+            calls.append("ICA")
+        def find_bads_eog(self, data, measure, threshold):
+            assert (measure, threshold) == ("correlation", 0.5)
+            assert [data.get_channel_types(picks=ch)[0] for ch in ("Fp1", "Fp2")] == ["eog", "eog"]
+            return [], [np.zeros(64), np.zeros(64)]
+    monkeypatch.setattr(find_noisy_channels, "NoisyChannels", Detector)
+    monkeypatch.setattr(mne.preprocessing, "ICA", ICA)
+    epochs, names, receipt = prepare_epochs("test.bdf", tmp_path, lambda _: None, recipe=recipe)
+    assert calls == operations
+    assert epochs.shape == (1, 64, 10001) and names == chs
+    assert receipt["source_code_10_samples"] == [256] and receipt["resampled_code_10_samples"] == [250]
+    assert receipt["epoch_start_offset_samples"] == 417
+
+
+def test_never_reuse_unfinished_other_recipe_or_changed_artifacts(tmp_path):
+    pid, recipe = "3", "released_code"
+    old = tmp_path / "mazancieux_2026-participant-test"
+    src = old / "sub-3"
+    src.mkdir(parents=True)
+    for name in mazancieux_receipts.ARTIFACTS:
+        (src / name).write_text(name)
+    expected = mazancieux_receipts.identity(pid, recipe, {"my.bdf": "recording", "my.csv": "behavior"})
+    mazancieux_receipts.write_receipt(src, expected, lambda: None)
+    dest = tmp_path / "new" / "sub-3"
+    dest.parent.mkdir()
+    def reuse(identity):
+        return mazancieux_receipts.copy_verified(tmp_path, dest, identity, lambda: None)
+    assert not reuse(expected)
+    (old / "report.json").write_text(json.dumps({"study": "mazancieux_2026", "recipe": recipe, "participants": [pid]}))
+    assert reuse(expected)
+    assert not reuse(dict(expected, recipe="paper_order_100hz"))
+    assert not reuse(dict(expected, source_sha256={"my.bdf": "changed"}))
+    (src / "roi_snr.csv").write_text("replaced")
+    assert not reuse(expected)
+
+
+def test_partial_cohort_and_participant_validation(tmp_path):
+    assert len(RECORDINGS) == 30 and set(PUBLISHED_MISSING_EEG) == {"27", "32"}
+    with pytest.raises(ValueError, match="No published"):
+        run_study(tmp_path, tmp_path, participant=27)
+    with pytest.raises(ValueError, match="Missing Mazancieux"):
+        run_study(tmp_path, tmp_path)
+    with pytest.raises(ValueError, match="Choose the released-code"):
+        run_study(tmp_path, tmp_path, recipe="other")
+
+
+def test_balanced_eeg_model_recovers_paired_contrasts(monkeypatch):
+    # With one random intercept and a fully balanced design, the interaction
+    # and the two accuracy effects equal the simple paired means.
+    monkeypatch.setattr(mazancieux_models, "PAPER", {("accuracy", 6.0): {
+        "interaction": (None, 2.35), "low": (None, 1.61), "high": (None, 4.57)}})
+    rng = np.random.default_rng(32)
+    rows = []
+    for pid in range(24):
+        intercept = rng.normal(4, 1)
+        for contrast in ("1%", "1.5%"):
+            for response in ("Correct", "Incorrect"):
+                y = intercept + ((1 if contrast == "1%" else 3) if response == "Correct" else 0) + rng.normal(0, 0.2)
+                rows.append([pid, contrast, "accuracy", "OCC", 6.0, response, y])
+    data = pd.DataFrame(rows, columns=["participant", "contrast", "dimension", "roi", "nominal_hz", "level", "snr"])
+    means = data.groupby(["contrast", "level"]).snr.mean().unstack()
+    diff = means.Correct - means.Incorrect
+    estimates = mazancieux_models.eeg_effects(data).set_index("effect")
+    np.testing.assert_allclose(estimates.toolbox_b, [diff["1.5%"] - diff["1%"], diff["1%"], diff["1.5%"]], atol=1e-9)

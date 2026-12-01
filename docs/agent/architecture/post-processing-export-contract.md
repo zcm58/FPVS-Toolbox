@@ -478,9 +478,14 @@ sole current technical-domain owner. For each realized FFT input it combines
 the exact protocol and grid with successfully applied nominal high-pass and
 low-pass edges, Nyquist, and the effective notch mask. The resolver enumerates
 project harmonics through filter/Nyquist support and marks standard metrics
-eligible only when the target and all required QC-14 +/-10-bin candidates are
+eligible only when the target and all candidates for the selected baseline are
 inside the applied passband, above DC, strictly below Nyquist, and outside
-effective notch support. The complete one-sided `FullFFT Amplitude (uV)` stays
+effective notch support. The default QC-14 baseline uses offsets 2–10 per
+side. The opt-in Baker baseline uses offsets 2–12 per side and removes all
+tied maxima on each side separately. Its channel-specific retained list is
+recorded in `Spectral Metric QC`. When no bins survive, that channel's BCA
+and SNR stay missing on the original grid and the finite-value receipt
+counts the skipped BCA cells. The complete one-sided `FullFFT Amplitude (uV)` stays
 available for audit; FullFFT column existence never grants standard-analysis
 eligibility.
 

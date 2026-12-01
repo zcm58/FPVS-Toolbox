@@ -125,6 +125,39 @@ same recordings.
 
 ## Where published FPVS methods differ
 
+### Target-frequency baseline
+
+In **Settings → Processing → Guided setup → Spectra & responses**, choose
+**Target-frequency baseline → Baker et al. · remove each side’s maximum**
+and save the pipeline before processing. The default is **FPVS neighboring-noise
+metrics**. The Baker option changes how each electrode's target BCA and SNR
+are calculated. Cohort harmonic selection and the FullSNR spectrum have
+separate methods. [Study](https://doi.org/10.1037/emo0001514) · [Authors’ analysis scripts](https://osf.io/pn245/)
+
+The Baker method takes bins 2 through 12 on each side, removes all occurrences
+of the maximum on each side, and averages the remaining bins together. BCA
+subtracts that mean from the target amplitude. SNR divides by the mean when
+it is nonzero. The authors’ first three spectrum bins use only the right side,
+and the last three use only the left. Elsewhere, the calculation uses the
+available finite neighbors. If all candidates tie, the exported metric stays
+unavailable at its original frequency. Toolbox also reports its descriptive
+local Z using the population standard deviation of these retained bins.
+Baker’s separate group harmonic-detection Z uses a different calculation.
+
+For **De Rosa et al.**, choose **Undoubled magnitude · |FFT|/N** and **De Rosa
+et al. · trim the pooled minimum and maximum**. Their baseline pools the ten
+frequency bins on each side at offsets 2–11 and drops the first minimum and
+maximum. On the same waveform, undoubled FFT amplitudes and their BCA are
+half the default amplitude scale. The paper's ROI analysis uses the first
+four oddball and first four base harmonics. The study replay uses these
+fixed lists and the authors’ deposited amplitude spectra. [Study](https://doi.org/10.1016/j.cortex.2022.01.005) · [Archive](https://osf.io/tcrq8/)
+
+Ordinary project processing checks each target and its actual noise bins
+against the project protocol, filters and notches. Inspect **Spectral
+Eligibility** and **Spectral Metric QC** for the exact candidate and retained
+bins, availability and rejection reasons. Rerun recordings with one baseline
+before combining their results.
+
 These are examples of methods used in primary studies. They do not establish
 an optimal recipe or the prevalence of a method across FPVS.
 

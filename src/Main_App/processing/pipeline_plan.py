@@ -142,10 +142,16 @@ BUILTIN_PIPELINE_REGISTRY = PipelineRegistry()
 @lru_cache(maxsize=1)
 def get_pipeline_registry() -> PipelineRegistry:
     """Load the application-owned catalog without initializing MNE or Qt."""
+    from Main_App.processing.baker_noise_domain import baker_target_method
+    from Main_App.processing.amplitude_spectrum import UNDOUBLED_SPECTRUM_METHOD, undoubled_spectrum
+    from Main_App.processing.trimmed_spectral_baseline import derosa_target_method
     from Main_App.processing.interpolation_methods import interpolation_methods
     from Main_App.processing.temporal_filters import temporal_filter_methods
 
-    return BUILTIN_PIPELINE_REGISTRY.with_methods(*temporal_filter_methods(), *interpolation_methods())
+    return BUILTIN_PIPELINE_REGISTRY.with_methods(
+        *temporal_filter_methods(), *interpolation_methods(), baker_target_method(), derosa_target_method(),
+        PipelineMethod("spectrum", UNDOUBLED_SPECTRUM_METHOD, "Undoubled magnitude · |FFT|/N", undoubled_spectrum),
+    )
 
 
 @dataclass(frozen=True)

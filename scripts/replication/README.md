@@ -22,7 +22,9 @@ The oddball frequencies are 1.2, 2.4, 3.6, 4.8, 7.2 and 8.4 Hz. The base is 6 Hz
 
 ## Desktop workflow
 
-The Rifon replay requires the [commands below](#reproduce). The desktop GUI runs an amplitude FFT for supported project recordings. The scripts here read the study's Letswave 5/6 header and MATLAB signal files, apply the saved ICA matrices and electrode repairs, reconstruct the early filters, and compare every released bin. These steps have no end-to-end desktop workflow in [v3.1.2](https://github.com/zcm58/FPVS-Toolbox/releases/tag/v3.1.2) or the experimental Guided Setup. Selecting components from a new ICA fit would not restore Rifon's original decomposition.
+In the current experimental build, choose **Tools → Reproduce Published Study → Rifon**, enter participant 301 and select condition 50 or 51. The production service reads the original Letswave files, applies the saved participant decisions and computes the spectrum. [Desktop and command-line instructions](../../docs/agent/guides/published-study-replays.md)
+
+The [v3.1.2 installer](https://github.com/zcm58/FPVS-Toolbox/releases/tag/v3.1.2) and experimental checkout `fb188d95` required the [commands below](#reproduce) for this study. Their standard GUI could run the amplitude FFT on eligible projects. Selecting components from a new ICA fit would not restore Rifon's original decomposition.
 
 The [Baker full-cohort report](BAKER.md#can-i-reproduce-this-from-the-desktop) identifies which of its steps use the same desktop processing code and which require the study replay.
 

@@ -63,6 +63,25 @@ overwriting another saved selection.
 | `spectrum` | `exports/post_process.py`; microvolt time-domain values and sampling frequency produce the established frequency/amplitude arrays. |
 | `full_snr`, `target_metrics`, `occurrence_average` | Existing neighboring-noise/SNR/Z/BCA calculations and aggregation, with unchanged reduction order. |
 
+The optional `target_metrics` method `baker_side_max_v1` applies Baker et al.'s
+published baseline to individual target bins. Its eligibility method
+`project_filter_baker_side_max_v1` checks the actual candidate bins against
+the applied filters, notches, FFT grid and other tagged harmonics. Candidate
+and retained bin identities travel with the condition result. Reconstruction
+from exported rows uses the recorded version. Cohort selection rejects
+mixed baselines and workbooks that differ from the current project setting.
+The default target method, independent FullSNR slot and cohort
+harmonic-selection calculations retain their existing definitions.
+[Setup and normalization rule](../guides/experimental-processing-choices.md#target-frequency-baseline)
+
+The optional `derosa_pooled_minmax_v1` target method takes ten neighbors per
+side at offsets 2–11 and removes the first minimum and maximum of the pooled
+samples. Both ordinary target export and the De Rosa validation use this
+calculation. The latter preserves the deposited single precision and original
+summation order. The optional `fft_amplitude_undoubled_v1` spectrum returns
+|FFT|/N. Eligibility fingerprints include the baseline and normalization so
+that a cohort cannot mix amplitudes from different scales.
+
 The registry order describes fixed slots and their phases. Review and admission
 are separate execution paths; optional review is not falsely reported as a
 mandatory numerical operation. The Raw preprocessing owner preserves its locked

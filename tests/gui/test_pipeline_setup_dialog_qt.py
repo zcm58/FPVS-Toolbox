@@ -101,6 +101,24 @@ def test_hardware_change_cancel_restores_previous_controls(qtbot, project, monke
     assert dialog._fields["max_chan_idx_keep"].isEnabled()
 
 
+def test_spectra_page_saves_and_reopens_baker_baseline(qtbot, project):
+    from Main_App.processing.baker_noise_domain import BAKER_TARGET_METRICS_METHOD
+
+    dialog = _dialog(qtbot, project)
+    dialog.show()
+    dialog._navigate(_page("spectra"))
+    selector = dialog._fields["target_metrics"]
+    assert selector.currentData() == "fpvs_neighbor_noise_v1"
+    selector.setCurrentIndex(selector.findData(BAKER_TARGET_METRICS_METHOD))
+    dialog._navigate(_page("review"))
+    assert dialog.pages.currentIndex() == _page("review")
+    qtbot.mouseClick(dialog.save_button, Qt.LeftButton)
+    qtbot.waitUntil(lambda: dialog._save_worker is None)
+    assert dialog.result() == QDialog.Accepted
+    reopened = _dialog(qtbot, Project.load(project.project_root))
+    assert reopened._fields["target_metrics"].currentData() == BAKER_TARGET_METRICS_METHOD
+
+
 def test_unicorn_locks_native_grid_and_disables_repairs(qtbot, project):
     project.update_preprocessing(confirm_hardware_selection(project.preprocessing, "unicorn", confirmed_change=True))
     project.save()

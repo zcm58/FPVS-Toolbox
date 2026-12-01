@@ -4,7 +4,9 @@ Baker, Van der Donck, Boets and Korb tested whether posing a smile changes the n
 
 ## Can I reproduce this from the desktop?
 
-The full Baker analysis requires the [replay commands below](#reproduce-the-two-implementations). This applies to the [v3.1.2 installer](https://github.com/zcm58/FPVS-Toolbox/releases/tag/v3.1.2) and to the experimental Guided Setup checked for this validation.
+The current experimental **Tools → Reproduce Published Study** action runs the Baker analysis from reviewed epochs and produces the participant responses and group contrasts. [Desktop and command-line instructions](../../docs/agent/guides/published-study-replays.md)
+
+The table below records the historical [v3.1.2 installer](https://github.com/zcm58/FPVS-Toolbox/releases/tag/v3.1.2) and experimental checkout `fb188d95`. For that version, the full comparison used the [replay commands below](#reproduce-the-two-implementations).
 
 | Step | What a Toolbox user can do |
 | --- | --- |

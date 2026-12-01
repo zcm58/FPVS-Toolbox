@@ -23,7 +23,7 @@ from Main_App.processing.ica_settings import (
     ICA_DEFAULTS, ICLABEL_DEFAULT_THRESHOLDS, ICLABEL_METHOD, iclabel_review_current,
 )
 from Main_App.gui.iclabel_thresholds import CLASS_LABELS
-from Main_App.processing.temporal_filters import BUTTERWORTH_ORDERS, FIR_METHOD
+from Main_App.processing.temporal_filters import BUTTERWORTH_ORDERS, FFT_HANN_METHOD, FIR_METHOD
 from Main_App.processing.pipeline_plan import resolve_pipeline_plan
 from Main_App.gui.project_protocol import (
     ANALYSIS_WINDOW_MODE_CYCLES, ANALYSIS_WINDOW_MODE_DURATION,
@@ -78,7 +78,7 @@ class PipelineSetupDialog(AppDialog):
                     "kurtosis_screening_enabled", "raw_spectral_screening_enabled",
                     "condition_specific_interpolation_enabled", "interpolation_burden_review_enabled"):
             self._fields[key].toggled.connect(self._update_method_preview)
-        for key in ("removed_electrode_detection_mode", "temporal_filter", "interpolation"):
+        for key in ("removed_electrode_detection_mode", "temporal_filter", "interpolation", "spectrum", "target_metrics"):
             self._fields[key].currentIndexChanged.connect(self._update_method_preview)
         self._show_page(0)
 
@@ -279,7 +279,7 @@ class PipelineSetupDialog(AppDialog):
             if key in settings:
                 self._set_value(key, settings[key])
         methods = resolve_pipeline_plan(settings).to_config()["methods"]
-        for key in ("temporal_filter", "interpolation"):
+        for key in ("temporal_filter", "interpolation", "spectrum", "target_metrics"):
             self._set_value(key, methods[key])
         ica = settings.get(ICA_KEY, ICA_DEFAULTS)
         self._set_value("ica_enabled", ICA_KEY in settings)
@@ -381,6 +381,8 @@ class PipelineSetupDialog(AppDialog):
                                      "the two-pass filter retains half the amplitude.")
         elif method == FIR_METHOD:
             self.filter_note.setText("The entered values mark the passband edges. Each transition spans 0.1 Hz.")
+        elif method == FFT_HANN_METHOD:
+            self.filter_note.setText("Filters each continuous segment on its FFT grid. Transition widths are 0.01 Hz at the lower edge and 1 Hz at the upper edge.")
         else:
             self.filter_note.clear()
         self.filter_note.setVisible(bool(self.filter_note.text()))
@@ -404,7 +406,7 @@ class PipelineSetupDialog(AppDialog):
         self.draft.update_preprocessing({
             "line_noise_filter_enabled": self._value("line_noise_filter_enabled"),
         })
-        for stage in ("temporal_filter", "interpolation"):
+        for stage in ("temporal_filter", "interpolation", "spectrum", "target_metrics"):
             self.draft.select_method(stage, self._value(stage))
         experimental = self.draft.experimental_qc_settings
         self.draft.update_experimental_qc_settings(replace(experimental,
@@ -489,6 +491,9 @@ class PipelineSetupDialog(AppDialog):
             self.draft.update_preprocessing({"manual_removed_electrodes_enabled": self._value("manual_removed_electrodes_enabled")})
             self.draft.update_experimental_qc_settings({key: self._value(key) for key in (
                 "condition_specific_interpolation_enabled", "interpolation_burden_review_enabled")})
+        elif page_id == "spectra":
+            self.draft.select_method("spectrum", self._value("spectrum"))
+            self.draft.select_method("target_metrics", self._value("target_metrics"))
         elif page_id == "epochs":
             current = editor_values_for_protocol(self.draft.frequency_protocol)
             unchanged = all(self._value(key) == getattr(current, key) for key in self._page_fields["epochs"])

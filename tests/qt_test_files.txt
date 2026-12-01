@@ -27,6 +27,7 @@ tests/gui/test_processing_history_label_qt.py
 tests/gui/test_processing_input_check_qt.py
 tests/gui/test_project_hardware_qt.py
 tests/gui/test_protocol_condition_markers.py
+tests/gui/test_published_study_dialog_qt.py
 tests/gui/test_qc_group_membership.py
 tests/gui/test_qc_signal_viewer_qt.py
 tests/gui/test_qc_source_prefetch_qt.py

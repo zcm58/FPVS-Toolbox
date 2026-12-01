@@ -25,6 +25,7 @@ from Tools.Stats.analysis.noise_utils import (
     compute_qc14_standard_metrics_for_channels,
 )
 from Main_App.processing.fft_crop_utils import compute_onbin_N, compute_onbin_step
+from Main_App.processing.baker_noise_domain import BAKER_TARGET_METRICS_METHOD
 from Main_App.processing.pipeline_plan import (
     PipelineExecutionError,
     pipeline_fingerprint_payload,
@@ -37,6 +38,7 @@ from Main_App.processing.fft_multinotch import (
     FFT_MULTINOTCH_METHOD_VERSION,
 )
 from Main_App.processing.spectral_eligibility import (
+    eligibility_version_for_plan,
     SpectralEligibilityError,
     SpectralEligibilityResult,
     resolve_spectral_eligibility,
@@ -240,11 +242,10 @@ def _amplitude_spectrum(
     averaged_microvolts: np.ndarray, sampling_rate_hz: float,
 ) -> tuple[np.ndarray, np.ndarray]:
     """Retain the established FFT, normalization and one-sided bin selection."""
-    sample_count = averaged_microvolts.shape[1]
-    frequencies = np.fft.rfftfreq(sample_count, d=1.0 / sampling_rate_hz)
-    full_spectrum = np.fft.fft(averaged_microvolts, axis=1)
-    amplitudes = np.abs(full_spectrum[:, :sample_count // 2 + 1]) / sample_count * 2
-    return frequencies, amplitudes
+    from Main_App.processing.amplitude_spectrum import undoubled_spectrum
+
+    frequencies, amplitudes = undoubled_spectrum(averaged_microvolts, sampling_rate_hz)
+    return frequencies, amplitudes * 2
 
 
 def _full_snr(
@@ -680,10 +681,10 @@ def post_process(app: Any, condition_labels_present: List[str]) -> None:
         method.stage_id == "occurrence_average" and method.implementation is not None
         for method in pipeline_plan.methods
     )
-    custom_target_metrics = any(
-        method.stage_id == "target_metrics" and method.implementation is not None
-        for method in pipeline_plan.methods
-    )
+    target_method = next(method for method in pipeline_plan.methods if method.stage_id == "target_metrics")
+    eligibility_version = eligibility_version_for_plan(pipeline_plan)
+    custom_target_metrics = target_method.implementation is not None
+    baker_baseline = target_method.method_id == BAKER_TARGET_METRICS_METHOD
     pipeline_plan.validate_capabilities(resolve_recording_contract(
         app.settings if isinstance(getattr(app, "settings", None), dict) else {}
     ))
@@ -893,6 +894,7 @@ def post_process(app: Any, condition_labels_present: List[str]) -> None:
         full_fft_accum = None
         fft_neighbors_rows: List[Dict[str, Any]] = []
         spectral_metric_qc_rows: List[Dict[str, Any]] = []
+        tied_noise_cells: set[tuple[int, int]] = set()
         condition_eligibility: SpectralEligibilityResult | None = None
         target_frequencies = np.asarray([], dtype=float)
         full_snr_max_frequency = 0.0
@@ -1235,6 +1237,7 @@ def post_process(app: Any, condition_labels_present: List[str]) -> None:
                     )
                 source_info = data_object.info if data_eeg is None else data_eeg.info
                 object_eligibility = resolve_spectral_eligibility(
+                    method_version=eligibility_version,
                     protocol=frequency_protocol,
                     sampling_rate_hz=sfreq,
                     analyzed_samples=num_times,
@@ -1457,6 +1460,8 @@ def post_process(app: Any, condition_labels_present: List[str]) -> None:
                             metrics_z[chan_idx, freq_idx] = metric_result.local_z
                         if metric_result.bca is not None:
                             metrics_bca[chan_idx, freq_idx] = metric_result.bca
+                        elif baker_baseline and "no_retained_noise_bins" in metric_result.reason_codes:
+                            tied_noise_cells.add((chan_idx, freq_idx))
                         frequency_label, candidate_bins_label = target_labels[freq_idx]
                         if custom_target_metrics:
                             # Equal bin indices from a registered method can have distinct text.
@@ -1594,6 +1599,7 @@ def post_process(app: Any, condition_labels_present: List[str]) -> None:
                     avg_metrics["bca"],
                     electrode_names=final_electrode_names_ordered,
                     target_availability=condition_eligibility.targets,
+                    unavailable_cells=tied_noise_cells,
                     recording_id=_run_identity_payload(
                         app,
                         fallback_recording_id=pid,
@@ -1729,6 +1735,8 @@ def post_process(app: Any, condition_labels_present: List[str]) -> None:
                 condition_eligibility.to_rows()
             )
             spectral_metric_qc_df = pd.DataFrame(spectral_metric_qc_rows)
+            if custom_target_metrics:
+                spectral_metric_qc_df["Target Metric Method"] = target_method.method_id
             _log_export_timing(
                 "dataframes_to_save",
                 dataframe_started,

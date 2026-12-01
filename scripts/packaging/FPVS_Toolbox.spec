@@ -41,6 +41,8 @@ datas += collect_data_files('mne')
 # The CPU classifier loads its trained network via importlib.resources.
 datas += collect_data_files('mne_icalabel', includes=['iclabel/network/assets/ICLabelNet.onnx'])
 datas += copy_metadata('mne-icalabel') + copy_metadata('onnxruntime')
+for distribution in ('mne', 'pyprep', 'scikit-learn', 'numpy', 'scipy', 'pandas', 'threadpoolctl', 'statsmodels'):
+    datas += copy_metadata(distribution)
 tmp_ret = collect_all('mne')
 datas += tmp_ret[0]; binaries += tmp_ret[1]; hiddenimports += tmp_ret[2]
 
