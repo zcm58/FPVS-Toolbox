@@ -31,6 +31,7 @@ tests/gui/test_published_study_dialog_qt.py
 tests/gui/test_qc_group_membership.py
 tests/gui/test_qc_signal_viewer_qt.py
 tests/gui/test_qc_source_prefetch_qt.py
+tests/gui/test_regional_snr_dialog_qt.py
 tests/gui/test_roi_electrode_selector_qt.py
 tests/gui/test_sensitivity_analysis_gui.py
 tests/gui/test_settings_and_status.py

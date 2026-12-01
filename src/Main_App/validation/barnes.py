@@ -10,53 +10,29 @@ from concurrent.futures import CancelledError
 import csv
 from hashlib import file_digest
 from pathlib import Path
-import re
 
 import mne
 import numpy as np
 from scipy.stats import wilcoxon
 
-from Main_App.exports.post_process import _amplitude_spectrum, _mean_epochs_float64
+from Main_App.exports.post_process import _mean_epochs_float64
+from Main_App.processing.amplitude_spectrum import UNDOUBLED_SPECTRUM_METHOD, undoubled_spectrum
 from Main_App.processing.pipeline_plan import resolve_pipeline_plan
 from Main_App.processing.fft_hann_filter import bandpass_mask, filter_segment
 from Tools.Stats.analysis.noise_utils import compute_qc14_standard_metrics_for_channels
-from .barnes_release import BDF_SHA256
+from .barnes_release import BDF_SHA256, COHORT, CONDITIONS, _input_trials
 
-COHORT = (2, 3, 4, 6, 7, 8, 9, 10, 11, 12)
-CONDITIONS = ("faces", "words_original", "words_large")
-FILE_CONDITIONS = {"facesscram": "faces", "facescram": "faces", "facesram": "faces",
-                   "wpwnormal": "words_original", "wpwlarge": "words_large"}
 SCALP = tuple(f"{letter}{i}" for letter in ("A", "B") for i in range(1, 33))
 REGIONS = {"left": ("A22", "A23", "A25", "A26", "A27"), "right": ("B27", "B28", "B30", "B31", "B32"), "Oz": ("A29",)}
 NOISE_OFFSETS = (*range(-10, -1), *range(2, 11))
 SAMPLE_COUNT = 14999
 
 
-def _input_trials(folder: Path, ids):
-    by_key = {}
-    for path in folder.rglob("*"):
-        if path.suffix.lower() != ".bdf" or path.name.startswith("._"):
-            continue
-        if path.name.lower() == "p07_trail02_wpwnormal.bdf":
-            # The source labels the replacement "02real"; the earlier 1-second BDF has no onset.
-            continue
-        match = re.fullmatch(r"p(\d+)_(?:trial|trail)(\d+)(?:real)?_(.+)", path.stem, re.I)
-        if not match:
-            continue
-        pid, repetition = map(int, match.groups()[:2])
-        condition = FILE_CONDITIONS.get(re.sub("[^a-z]", "", match[3].lower()))
-        if pid not in ids or condition is None:
-            continue
-        key = (pid, condition, repetition)
-        if key in by_key:
-            raise ValueError(f"Duplicate recording for Barnes participant {pid}, {condition}, trial {repetition}.")
-        by_key[key] = path
-    expected = {(p, c, r) for p in ids for c in CONDITIONS for r in (1, 2, 3)}
-    # The sole public version of eegdata.zip lacks all three sub02 face BDFs.
-    expected.difference_update((2, "faces", r) for r in (1, 2, 3))
-    if set(by_key) != expected:
-        raise ValueError(f"Unexpected Barnes trial coverage. Missing {sorted(expected - by_key.keys())}, extra {sorted(by_key.keys() - expected)}.")
-    return by_key
+def _letswave_spectrum(averaged_microvolts, sampling_rate):
+    """2017 LW_FFT defaults: divide by N and keep exactly fix(N/2) bins."""
+    frequency, amplitude = undoubled_spectrum(averaged_microvolts, sampling_rate)
+    count = averaged_microvolts.shape[-1] // 2
+    return frequency[:count], amplitude[:, :count]
 
 
 def _trial(path):
@@ -177,7 +153,7 @@ def run_study(input_dir, output_dir, *, participant=None, progress=None, cancell
                 receipts.append(dict(participant=pid, condition=condition, trial=repetition, file=path.name,
                                      sha256=digest, onset_zero_based=onset))
             average = plan.execute("repetition_average", _mean_epochs_float64, np.stack(signals))
-            frequency, amplitude = plan.execute("spectrum", _amplitude_spectrum, average, 250.)
+            frequency, amplitude = _letswave_spectrum(average, 250.)
             np.savez(out / f"sub{pid:02}-{condition}.npz", frequency_hz=frequency, channels=SCALP, amplitude_uV=amplitude)
             rows.extend({"participant": pid, "condition": condition, **r} for r in _summaries(amplitude, frequency))
             paper_rows.extend({"participant": pid, "condition": condition, **r}
@@ -191,9 +167,11 @@ def run_study(input_dir, output_dir, *, participant=None, progress=None, cancell
     return dict(participants=list(ids), conditions=list(CONDITIONS), raw_trial_count=len(receipts),
                 missing_published_cells=(["Participant 2, faces: no raw trials in archive"] if 2 in ids else []),
                 input_stage="Original BioSemi BDF", sampling_rate_hz=250, analyzed_samples=SAMPLE_COUNT,
+                spectrum_method=UNDOUBLED_SPECTRUM_METHOD, spectrum_normalization="abs(FFT)/N",
+                spectrum_bin_count=SAMPLE_COUNT // 2, spectrum_extent="LW6 half spectrum: first floor(N/2) bins",
                 crop_start_seconds=2, input_archive="https://osf.io/hkz75/", doi="10.3389/fnins.2021.602798",
                 methods=["LW6 FFT bandpass 0.1–100 Hz, widths 0.01 and 1 Hz", "linear resampling",
-                         "64-channel average reference", "repetition average", "amplitude FFT",
+                         "64-channel average reference", "repetition average", "LW6 normalized half-spectrum",
                          "local noise offsets ±2…10 with one minimum and maximum removed"],
                 individual_rank="The archive ranks contiguous 21-bin SNR profiles. The article_noise tables also rank z against 19 flanks after skipping adjacent bins and dropping the highest flank.")
 

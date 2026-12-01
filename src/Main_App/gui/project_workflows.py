@@ -507,6 +507,9 @@ def _raw_paths_for_project_open(project: Any) -> list[Path]:
     Opening existing analyses does not require balanced visits or revalidating
     a raw folder as a new processing batch. Processing keeps its strict scan.
     """
+    if (getattr(project, "manifest", {}).get("tools") or {}).get("trial_recordings"):
+        from Main_App.projects.trial_recordings import trial_rows_for_project
+        return [row.path for row in trial_rows_for_project(project)]
     if getattr(project, "groups_locked", False):
         context = project_recording_context(project)
         if context.is_repeated_session:

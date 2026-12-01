@@ -99,6 +99,18 @@ modal review has returned. [Persistence](project-io.md#project-open-and-settings
 · [Desktop workflow](../../../src/Main_App/gui/settings_post_processing.py)
 · [Lifetime tests](../../../tests/gui/test_settings_worker_lifetime_static.py)
 
+**Trial-file processing.** In a single-group BioSemi project, **File → Import trial recordings**
+previews participant, condition, repetition, onset code and source file before saving the assignments.
+The user can select a CSV or the extracted Barnes et al. archive. In **Settings → Guided Setup**,
+the Barnes preset fills an editable draft. **Reference & channels**, **Temporal & mains filters**,
+**Sampling rate**, **Epochs & timing** and **Spectra & responses** expose the acquisition reference,
+filter design, output rate, onset-relative window and FFT magnitude normalization. The epoch window
+combines a time offset with an optional native-sample adjustment and an output sample count.
+Save the pipeline and choose **Start Processing** in Batch mode. Each source contributes one repetition
+to its assigned participant and condition. [File import](../../../src/Main_App/gui/trial_recordings_dialog.py)
+· [Project settings](../../../src/Main_App/projects/pipeline_setup.py)
+· [Processing worker](../../../src/Main_App/gui/trial_processing.py)
+
 ## Verification for a port
 
 1. Start with the public entry point. For a Qt-free module, add its normal

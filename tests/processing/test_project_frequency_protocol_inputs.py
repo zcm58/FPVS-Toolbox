@@ -97,6 +97,28 @@ def test_processing_params_use_one_frozen_project_protocol_snapshot(tmp_path, co
     )
 
 
+def test_batch_trial_map_supplies_run_parameters_without_global_event_codes(tmp_path, condition_validation):
+    from Main_App.gui.home_input_summary import summarize_batch
+    from Main_App.projects.pipeline_setup import PipelineSetupDraft
+    from Main_App.projects.trial_recordings import TrialRecording, save_trial_recordings
+
+    project = _ready_project(tmp_path / "project")
+    project.save()
+    source = tmp_path / "01.bdf"
+    source.write_bytes(b"registered recording")
+    save_trial_recordings(project, [TrialRecording("P01", "Faces", 1, source, 255)])
+    draft = PipelineSetupDraft.from_project(project)
+    draft.apply_barnes_preset()
+    draft.save(project)
+    host = SimpleNamespace(currentProject=project, file_mode=SimpleNamespace(get=lambda: "Batch"))
+    params = processing_inputs.build_validated_params(host)
+    assert params["event_id_map"] == {} and condition_validation == []
+    assert params["frequency_protocol"].oddball_marker_code is None
+    assert params["onset_epoch"]["source_sample_offset"] == 1
+    assert params["downsample_rate"] == 250
+    assert summarize_batch(project) == ("1 trial file", "1 participant · 1 condition")
+
+
 @pytest.mark.parametrize("field", ["raw_signal_screening_enabled", "kurtosis_screening_enabled"])
 def test_experimental_preprocessing_switch_reaches_runtime_and_invalidates_cache(
     tmp_path, condition_validation, field,

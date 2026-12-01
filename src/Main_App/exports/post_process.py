@@ -175,7 +175,7 @@ def _retained_occurrence_receipts(data_object: Any, object_index: int) -> list[d
                 "span_status": (
                     "exact"
                     if row.get("approved_span_fingerprint")
-                    else "legacy_unknown"
+                    else ("onset_relative" if row.get("crop_mode") == "onset_relative_linear_v1" else "legacy_unknown")
                 ),
                 "approved_span_fingerprint": str(
                     row.get("approved_span_fingerprint") or ""
@@ -188,6 +188,14 @@ def _retained_occurrence_receipts(data_object: Any, object_index: int) -> list[d
                 "target_start_sample": _integer("target_start_sample"),
                 "target_stop_sample": _integer("target_stop_sample"),
                 "marker_disposition": str(row.get("marker_disposition") or ""),
+                **({
+                    "trial_source": str(row["trial_source"]), "trial_sha256": str(row["trial_sha256"]),
+                    "trial_scalp_banks": str(row["trial_scalp_banks"]),
+                    "trial_repetition": _integer("trial_repetition"), "trial_onset_code": _integer("trial_onset_code"),
+                    "source_onset_sample": _integer("source_onset_sample"), "analyzed_samples": _integer("N_used"),
+                    **{key: float(row[key]) for key in ("source_start_coordinate", "source_last_coordinate",
+                                                       "source_sfreq_hz", "output_rate_hz") if key in row},
+                } if "trial_repetition" in row else {}),
             }
         )
     return receipts
@@ -469,7 +477,7 @@ def _resolve_frequency_protocol(app: Any) -> FrequencyProtocol:
             "global 1.2-Hz and BCA-ceiling fallbacks are retired."
         )
     protocol = normalize_frequency_protocol(raw_protocol)
-    if not protocol.is_ready:
+    if not protocol.is_ready and protocol.status != "onset_only":
         raise SpectralEligibilityError(
             "Post-processing requires a ready project frequency protocol with an "
             "expected analyzed oddball-cycle count."
@@ -718,7 +726,8 @@ def post_process(app: Any, condition_labels_present: List[str]) -> None:
     if (
         frequency_protocol.oddball_rate_hz is None
         or frequency_protocol.presentation_rate_hz is None
-        or (frequency_protocol.oddball_marker_code is None and frequency_protocol.condition_trigger_maps is None)
+        or (frequency_protocol.status != "onset_only" and frequency_protocol.oddball_marker_code is None
+            and frequency_protocol.condition_trigger_maps is None)
     ):
         raise SpectralEligibilityError(
             "The project frequency protocol is missing canonical rate or marker identity."
@@ -736,6 +745,8 @@ def post_process(app: Any, condition_labels_present: List[str]) -> None:
     if hasattr(app, "pid_for_group") and app.pid_for_group:
         pid = app.pid_for_group  # This should be "P1", "P2", etc.
         app.log(f"Using PID from context: {pid}")
+    elif getattr(app, "settings", {}).get("_fpvs_trial_roster"):
+        pid = app.settings["_fpvs_participant_id"]
     elif app.data_paths:
         try:
             first_file_path = app.data_paths[0]
@@ -1125,6 +1136,12 @@ def post_process(app: Any, condition_labels_present: List[str]) -> None:
                         "55_onbin",
                         "project_marker_plan_target_grid_v2",
                     }
+                    if pipeline_plan.to_config()["methods"]["epoching"] == "onset_relative_linear_v1":
+                        if (frequency_protocol.status != "onset_only" or list(md["crop_mode"]) != ["onset_relative_linear_v1"] * len(md)
+                                or not (md["N_used"] == num_times).all()
+                                or num_times != app.settings["onset_epoch"]["sample_count"]):
+                            raise ValueError("Onset-relative crop metadata does not match the configured FFT grid.")
+                        supported_crop_modes.add("onset_relative_linear_v1")
                     unique_crop_modes = set(crop_modes)
                     if (
                         len(unique_crop_modes) == 1
@@ -1178,7 +1195,7 @@ def post_process(app: Any, condition_labels_present: List[str]) -> None:
                         raise ValueError(
                             f"55_onbin data is not divisible by N_step in post_process: N={num_times}, N_step={n_step}"
                         )
-                else:
+                elif crop_mode != "onset_relative_linear_v1":
                     raise ValueError(
                         "Locked FFT crop required before post-processing export: "
                         f"condition={cond_label_from_keys}, crop_mode={crop_mode}, "
@@ -1293,7 +1310,7 @@ def post_process(app: Any, condition_labels_present: List[str]) -> None:
                         freqs=fft_frequencies,
                         fs=sfreq,
                         n_samples=num_times,
-                        target_freq=float(frequency_protocol.oddball_rate_hz),
+                        target_freq=frequency_protocol.oddball_rate_hz,
                         crop_mode=crop_mode,
                         n55=n55,
                         first55_samp=first55_samp,

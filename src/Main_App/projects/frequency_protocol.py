@@ -25,6 +25,8 @@ CONDITION_MARKER_PROTOCOL_VERSION = "1.2.0"
 RECORDING_MARKER_PROTOCOL_VERSION = "1.3.0"
 ANALYSIS_WINDOW_PROTOCOL_VERSION = "1.4.0"
 CONDITION_TRIGGER_MAPS_PROTOCOL_VERSION = "1.5.0"
+ONSET_ONLY_PROTOCOL_VERSION = "1.6.0"
+ONSET_ONLY_STATUS = "onset_only"
 
 ODDBALL_INPUT_MODE_RECURRENCE = "oddball_every_n"
 ODDBALL_INPUT_MODE_DIRECT_HZ = "oddball_rate_hz"
@@ -243,13 +245,13 @@ class FrequencyProtocol:
         if self.version not in {
             FREQUENCY_PROTOCOL_VERSION, CONDITION_MARKER_PROTOCOL_VERSION,
             RECORDING_MARKER_PROTOCOL_VERSION, ANALYSIS_WINDOW_PROTOCOL_VERSION,
-            CONDITION_TRIGGER_MAPS_PROTOCOL_VERSION,
+            CONDITION_TRIGGER_MAPS_PROTOCOL_VERSION, ONSET_ONLY_PROTOCOL_VERSION,
         }:
             raise FrequencyProtocolError(
                 "Unsupported frequency protocol version "
                 f"{self.version!r}; expected {FREQUENCY_PROTOCOL_VERSION!r} or "
                 f"{CONDITION_MARKER_PROTOCOL_VERSION!r}, {RECORDING_MARKER_PROTOCOL_VERSION!r} "
-                f"or {ANALYSIS_WINDOW_PROTOCOL_VERSION!r}, {CONDITION_TRIGGER_MAPS_PROTOCOL_VERSION!r}."
+                f"or {ANALYSIS_WINDOW_PROTOCOL_VERSION!r}, {CONDITION_TRIGGER_MAPS_PROTOCOL_VERSION!r}, {ONSET_ONLY_PROTOCOL_VERSION!r}."
             )
         condition_markers = _condition_marker_codes(self.condition_oddball_marker_codes)
         recording_markers = _recording_marker_codes(self.recording_oddball_marker_codes)
@@ -269,7 +271,12 @@ class FrequencyProtocol:
             except AnalysisWindowError as exc:
                 raise FrequencyProtocolError(str(exc)) from exc
         object.__setattr__(self, "analysis_window", window)
-        expected_version = _protocol_version(condition_markers, recording_markers, window, maps)
+        onset_only = self.status == ONSET_ONLY_STATUS
+        if onset_only and (condition_markers or recording_markers or maps is not None or window is not None
+                           or self.oddball_marker_code is not None or self.oddball_marker_code_source is not None
+                           or self.expected_analyzed_oddball_cycles is not None):
+            raise FrequencyProtocolError("An onset-only protocol uses nominal rates and a separate fixed-sample epoch.")
+        expected_version = ONSET_ONLY_PROTOCOL_VERSION if onset_only else _protocol_version(condition_markers, recording_markers, window, maps)
         if self.version != expected_version:
             raise FrequencyProtocolError(
                 "The nonempty marker assignments and analysis-window policy require protocol version "
@@ -281,6 +288,7 @@ class FrequencyProtocol:
             FREQUENCY_PROTOCOL_STATUS_READY,
             FREQUENCY_PROTOCOL_STATUS_INCOMPLETE,
             FREQUENCY_PROTOCOL_STATUS_CONFIRMATION_REQUIRED,
+            ONSET_ONLY_STATUS,
         }
         if self.status not in valid_statuses:
             raise FrequencyProtocolError(f"Unsupported frequency protocol status {self.status!r}.")
@@ -387,7 +395,7 @@ class FrequencyProtocol:
 
         marker_code: int | None = None
         marker_source: str | None = None
-        if not marker_confirmation_required and maps is None:
+        if not onset_only and not marker_confirmation_required and maps is None:
             marker_code = _positive_integer(
                 self.oddball_marker_code,
                 field_name="oddball_marker_code",
@@ -422,7 +430,7 @@ class FrequencyProtocol:
                 raise FrequencyProtocolError(
                     "The analyzed cycle count/source does not match the saved analysis-window policy."
                 )
-        if not marker_confirmation_required and self.status != expected_status:
+        if not onset_only and not marker_confirmation_required and self.status != expected_status:
             raise FrequencyProtocolError(
                 f"Frequency protocol status must be {expected_status!r} for its cycle fields."
             )
@@ -438,6 +446,18 @@ class FrequencyProtocol:
         object.__setattr__(self, "expected_analyzed_oddball_cycles_source", source)
         object.__setattr__(self, "oddball_marker_code", marker_code)
         object.__setattr__(self, "oddball_marker_code_source", marker_source)
+
+    @classmethod
+    def onset_only(cls, presentation_rate_hz: RateValue, oddball_every_n: Any) -> "FrequencyProtocol":
+        """Nominal stimulus frequencies when only the trial onset was recorded."""
+        rate = _positive_fraction(presentation_rate_hz, field_name="presentation_rate_hz")
+        recurrence = _positive_integer(oddball_every_n, field_name="oddball_every_n", minimum=2)
+        return cls(version=ONSET_ONLY_PROTOCOL_VERSION, status=ONSET_ONLY_STATUS,
+                   presentation_rate_hz=rate, oddball_input_mode=ODDBALL_INPUT_MODE_RECURRENCE,
+                   oddball_every_n=recurrence, oddball_rate_hz=rate / recurrence,
+                   entered_oddball_rate_hz=None, expected_analyzed_oddball_cycles=None,
+                   expected_analyzed_oddball_cycles_source=None, oddball_marker_code=None,
+                   oddball_marker_code_source=None)
 
     @classmethod
     def confirmation_required(cls) -> "FrequencyProtocol":
@@ -655,6 +675,10 @@ class FrequencyProtocol:
     @property
     def is_ready(self) -> bool:
         return self.status == FREQUENCY_PROTOCOL_STATUS_READY
+
+    @property
+    def uses_trial_onsets(self) -> bool:
+        return self.status == ONSET_ONLY_STATUS
 
     @property
     def derived_analyzed_seconds(self) -> Fraction | None:

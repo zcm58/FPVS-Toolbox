@@ -1,5 +1,7 @@
 # Reproduce a published FPVS analysis
 
+Barnes also runs through ordinary **Guided setup → Start Processing**. Users can change the acquisition reference, filter, onset window, linear sampling grid and FFT normalization, then select regions, target frequencies and noise bins in the regional SNR export. [Walkthrough and comparison with independent Letswave and published results](../../../scripts/replication/BARNES.md#normal-guided-setup)
+
 In the experimental Toolbox, open a project, choose **Tools → Reproduce Published Study**, select the extracted study files and run a participant or cohort. **Open results folder** opens that run's spectra, participant responses or group tables. Completed runs have distinct folders under `Study Replications` inside the active project. Both entry points call the installed `Main_App.validation.published_replay.run_published_replay` service.
 
 | Study | Files used to generate the Toolbox result | What can be tested |
@@ -28,14 +30,14 @@ python -m Main_App.validation mazancieux_2026 ARCHIVE_FOLDER TOOLBOX_PROJECT --p
 | Study | Ordinary Toolbox calculation exercised | What the study recipe supplies |
 | --- | --- | --- |
 | Baker | The default time-domain repetition mean and doubled amplitude FFT, followed by the registered **Spectra & responses → Target-frequency baseline → Baker et al.** method (`baker_side_max_v1`). The comparison uses baseline-corrected amplitude (BCA). | Author-reviewed epochs, a 61-channel average reference, a 57-cycle crop, fixed oddball and base harmonics, regions and group contrasts. |
-| Barnes | The filter functions behind **Temporal & mains filters → Filter design → FFT bandpass · Letswave 6** (`fft_hann_lw6_v1`), the default repetition mean and amplitude FFT, and the standard per-channel SNR and local Z calculation. | The archive recipe supplies onset, crop, linear resampling, reference and noise-bin indices, then converts Z to the sample-SD convention. The article's alternate noise rule and the individual ranks are study-specific. |
+| Barnes | The Letswave 6 FFT bandpass, native onset-relative linear sampling, average scalp reference, repetition mean and undoubled amplitude FFT. The regular regional export supports the archive's individual SNR rank. | The dedicated study service also computes the article's alternate noise and Z-rank analyses and trims the final positive FFT bin to the historical Letswave extent. |
 | De Rosa | The pooled baseline function (`trimmed_neighbor_mean`) behind **Spectra & responses → Target-frequency baseline → De Rosa et al.**, and the Stats repeated-measures ANOVA. | The archive supplies amplitudes. The replay skips the FFT, preserves the deposited precision, and uses four fixed harmonics per response and the authors’ regions. The **Undoubled magnitude** choice has a separate waveform test. |
 | Rifon | The default doubled amplitude FFT and, for the standard baseline variant, the ordinary per-channel BCA calculation (`compute_qc14_standard_metrics`). | Letswave decimation before filtering, reconstructed filter widths, saved ICA matrices and component decisions, named repair donors, trial averaging and fixed response bins. The wider baseline variants are separate calculations. |
 | Mazancieux | Both recipes run in the installed study service. Neither calls a registered Guided setup processing method. | Frame-log alignment, PyPREP channel screening, FastICA with frontal-channel correlation, and Hann-windowed Welch **power** SNR at 1.2 and 6 Hz. |
 
 The default mean and FFT above use `float64_repetition_mean_v1` and `fft_amplitude_v1`. Headless tests separately follow saved Baker and De Rosa choices into ordinary condition exports and check the Barnes filter on a recording with a discontinuity. [Baker export test](../../../tests/processing/test_baker_target_metrics.py) · [De Rosa export and normalization tests](../../../tests/processing/test_derosa_replay.py) · [Barnes filter test](../../../tests/processing/test_barnes_published_methods.py)
 
-The full default route from recording admission to project export, Guided setup ICA fitting and review, automatic cohort harmonic selection, and arbitrary combinations of pipeline settings remain outside these five archive comparisons. [Project method definitions](../architecture/pipeline-methods.md)
+The Barnes Guided setup run covers raw recording admission, processing, project spectra and regional SNR. The other four archive comparisons cover the entry points and stages listed above. Guided ICA fitting, automatic cohort harmonic selection and other combinations of settings need their own validation. [Project method definitions](../architecture/pipeline-methods.md)
 
 ## Interpreting agreement
 

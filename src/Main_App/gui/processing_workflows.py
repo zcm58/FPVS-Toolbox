@@ -1026,6 +1026,12 @@ def _prepare_excel_outputs_for_plan(
 def stop_processing(host: Any) -> None:
     """Cooperatively request cancellation for a process-mode run."""
     input_check = getattr(host, "_processing_input_check", None)
+    trial = getattr(host, "_trial_processing", None)
+    if trial is not None:
+        host._cancel_requested = True
+        trial.worker.requestInterruption()
+        return
+
     if input_check is not None:
         input_check.reject()
         return
@@ -1168,6 +1174,12 @@ def start_processing(host: Any, *, log: logging.Logger = logger) -> None:
     """
     if not host._start_guard.start():
         QMessageBox.warning(host, "Busy", "Processing already started")
+        return
+
+    project = getattr(host, "currentProject", None)
+    if (getattr(project, "manifest", {}) or {}).get("tools", {}).get("trial_recordings"):
+        from .trial_processing import start_trial_processing
+        start_trial_processing(host)
         return
 
     host._last_job_success = False

@@ -1,5 +1,41 @@
 """Member SHA-256 values from the verified Barnes EEG archive (OSF hkz75)."""
 
+from pathlib import Path
+import re
+
+COHORT = (2, 3, 4, 6, 7, 8, 9, 10, 11, 12)
+CONDITIONS = ("faces", "words_original", "words_large")
+FILE_CONDITIONS = {"facesscram": "faces", "facescram": "faces", "facesram": "faces",
+                   "wpwnormal": "words_original", "wpwlarge": "words_large"}
+
+
+def _input_trials(folder: Path, ids):
+    by_key = {}
+    for path in folder.rglob("*"):
+        if path.suffix.lower() != ".bdf" or path.name.startswith("._"):
+            continue
+        if path.name.lower() == "p07_trail02_wpwnormal.bdf":
+            # The source labels the replacement "02real"; the earlier 1-second BDF has no onset.
+            continue
+        match = re.fullmatch(r"p(\d+)_(?:trial|trail)(\d+)(?:real)?_(.+)", path.stem, re.I)
+        if not match:
+            continue
+        pid, repetition = map(int, match.groups()[:2])
+        condition = FILE_CONDITIONS.get(re.sub("[^a-z]", "", match[3].lower()))
+        if pid not in ids or condition is None:
+            continue
+        key = (pid, condition, repetition)
+        if key in by_key:
+            raise ValueError(f"Duplicate recording for Barnes participant {pid}, {condition}, trial {repetition}.")
+        by_key[key] = path
+    expected = {(p, c, r) for p in ids for c in CONDITIONS for r in (1, 2, 3)}
+    # The sole public version of eegdata.zip lacks all three sub02 face BDFs.
+    expected.difference_update((2, "faces", r) for r in (1, 2, 3))
+    if set(by_key) != expected:
+        raise ValueError(f"Unexpected Barnes trial coverage. Missing {sorted(expected - by_key.keys())}, extra {sorted(by_key.keys() - expected)}.")
+    return by_key
+
+
 BDF_SHA256 = {
     "p02_trial01_wpwlarge.bdf": "5d7379e64a732c1bec4aafd00b7a5c3374b85b3957fe13dde7c6313bd455db40",
     "p02_trial02_wpwlarge.bdf": "a60a7b139d97e6bdbfc73de6e063fea0128a3d7c189e9a85159271fb81d54104",

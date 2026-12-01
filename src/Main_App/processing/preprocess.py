@@ -50,6 +50,7 @@ from Main_App.io.pipeline_events import canonical_recording_events
 from Main_App.processing.reference import apply_recorded_reference
 from Main_App.processing.preprocessing_context import PreprocessingContext, execute_preprocessing_stage
 from Main_App.processing.pipeline_plan import resolve_pipeline_plan, pipeline_fingerprint_payload
+from Main_App.processing.onset_epochs import ONSET_METHOD, uses_onset_epochs
 from Main_App.processing.fft_multinotch import (
     FFT_MULTINOTCH_COMPONENT_COUNT,
     FFT_MULTINOTCH_HALF_WIDTH_HZ,
@@ -311,7 +312,7 @@ def _kurtosis_downsample_identity(
 
     requested = params.get("downsample_rate", params.get("downsample"))
     return {
-        "method_version": "mne_raw_resample_hann_npad_auto_v1",
+        "method_version": ONSET_METHOD if uses_onset_epochs(params) else "mne_raw_resample_hann_npad_auto_v1",
         "source_sfreq_hz": float(source_sfreq_hz),
         "requested_sfreq_hz": requested,
         "realized_sfreq_hz": float(raw.info["sfreq"]),
@@ -950,7 +951,7 @@ def _finish_preprocessing_at_kurtosis(
     raw = context.raw
     average_reference_applied = context.average_reference_applied
 
-    if policy.strict_processing_errors and not average_reference_applied:
+    if (policy.strict_processing_errors or uses_onset_epochs(params)) and not average_reference_applied:
         raise RuntimeError(f"{policy.acquisition_label} processing requires a successful final average reference.")
     if condition_repairs is not None:
         if not average_reference_applied:
@@ -1523,6 +1524,9 @@ def _stage_line_noise_filter(
 
 
 def _stage_resample(context: PreprocessingContext) -> None:
+    if uses_onset_epochs(context.params):
+        context.log_func("Retained native-grid EEG for onset-relative epoch sampling.")
+        return
     raw, policy = context.raw, context.policy
     log_func, filename_for_log = context.log_func, context.filename_for_log
     debug_enabled = context.debug_enabled

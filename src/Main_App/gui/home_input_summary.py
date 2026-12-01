@@ -26,6 +26,14 @@ logger = logging.getLogger(__name__)
 
 def summarize_batch(project: Project) -> tuple[str, str]:
     """Count files from the same read-only discovery used at processing start."""
+    if (getattr(project, "manifest", {}).get("tools") or {}).get("trial_recordings"):
+        from Main_App.projects.trial_recordings import trial_rows_for_project
+        trials = trial_rows_for_project(project)
+        participants = len({row.participant for row in trials})
+        conditions = len({row.condition for row in trials})
+        def count(value, label):
+            return f"{value:,} {label}{'' if value == 1 else 's'}"
+        return count(len(trials), "trial file"), f"{count(participants, 'participant')} · {count(conditions, 'condition')}"
     if project.groups_locked or project.frequency_protocol.condition_trigger_maps is not None:
         files = prepare_raw_registration_review(project).files
     else:

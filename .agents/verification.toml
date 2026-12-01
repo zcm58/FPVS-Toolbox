@@ -367,6 +367,7 @@ tests = [
   "tests/processing/test_iclabel_inference.py",
   "tests/processing/test_brain_products_integration.py",
   "tests/processing/test_condition_electrode_interpolation.py",
+  "tests/processing/test_onset_epochs.py",
   "tests/processing/test_pipeline_plan.py",
   "tests/processing/test_pipeline_review_identity.py",
   "tests/processing/test_modular_preprocessing.py",
@@ -533,15 +534,21 @@ tests = [
   "tests/processing/test_published_replay_service.py",
   "tests/processing/test_baker_target_metrics.py",
   "tests/processing/test_barnes_published_methods.py",
+  "tests/processing/test_onset_epochs.py",
+  "tests/processing/test_trial_recording_groups.py",
+  "tests/processing/test_regional_snr_export.py",
   "tests/processing/test_derosa_replay.py",
   "tests/processing/test_mazancieux_study.py",
   "tests/processing/test_mazancieux_inference.py",
 ]
 include = ["src/Main_App/validation/**", "src/Main_App/gui/published_study_dialog.py",
+           "src/Main_App/exports/regional_snr.py", "src/Main_App/gui/regional_snr_dialog.py",
+           "src/Main_App/projects/trial_recordings.py", "src/Main_App/processing/trial_processing.py",
+           "src/Main_App/processing/onset_epochs.py", "src/Main_App/gui/trial*.py",
            "src/Main_App/processing/fft_hann_filter.py", "src/Main_App/processing/trimmed_spectral_baseline.py",
            "src/Main_App/processing/amplitude_spectrum.py", "src/Tools/Stats/analysis/baker_noise.py",
            "src/Tools/Stats/analysis/derosa_noise.py", "tests/processing/test_published_replay_service.py"]
-manual_smoke = ["With an active disposable project, choose Tools > Reproduce Published Study, select an archive and run one participant. Inspect the returned spectra or regional tables. Cancel another run and confirm no partial run is published."]
+manual_smoke = ["With an active disposable project, choose Tools > Reproduce Published Study, select an archive and run one participant. Inspect the returned spectra or regional tables. Cancel another run and confirm no partial run is published.", "In a fresh BioSemi project import the Barnes trial archive through File, inspect the coverage and source banks, apply the Barnes preset in Guided setup, save and click Start Processing. Open File > Export regional SNR, click Use Barnes regions and noise, export and compare ordinary spectra, SNR and highest_snr with the archive. Click Use article noise and rank, confirm the same targets, then export and compare SNR, local_z and highest_local_z under the article settings. Verify both presets and the export action fit the dialog in the 1200 x 800 and 1280 x 900 workspaces."]
 
 [scopes.loreta]
 audits = ["source-localization", "source-localization-refs", "gui", "paths"]

@@ -68,6 +68,53 @@ def test_next_rejects_invalid_filter_without_writing(qtbot, project):
     assert project.manifest_path.read_bytes() == original
 
 
+def test_barnes_trial_preset_exposes_offsets_and_hides_unrecorded_markers(qtbot, project):
+    from PySide6.QtWidgets import QPushButton
+    dialog = _dialog(qtbot, project)
+    dialog.show()
+    qtbot.waitExposed(dialog)
+    qtbot.mouseClick(dialog.findChild(QPushButton, "pipeline_setup_barnes_preset"), Qt.LeftButton)
+    dialog._navigate(_page("epochs"))
+    assert dialog._value("epoching") == "onset_relative_linear_v1"
+    assert not dialog._forms["epochs"].isRowVisible(dialog._fields["oddball_marker_code"])
+    assert dialog._value("source_sample_offset") == "1"
+    assert dialog._value("sample_count") == "14999"
+    dialog._fields["sample_count"].setText("14995")
+    dialog._navigate(_page("review"))
+    assert dialog.pages.currentIndex() == _page("review")
+    qtbot.mouseClick(dialog.save_button, Qt.LeftButton)
+    qtbot.waitUntil(lambda: dialog._save_worker is None)
+    assert dialog.result() == QDialog.Accepted
+    assert Project.load(project.project_root).preprocessing["onset_epoch"]["sample_count"] == 14995
+
+
+def test_trial_import_previews_rows_and_keeps_failed_retry_from_registering_previous_source(qtbot, project, monkeypatch):
+    from PySide6.QtWidgets import QFileDialog
+    from Main_App.gui.trial_recordings_dialog import TrialRecordingsDialog
+    from Main_App.projects.trial_recordings import trial_rows_for_project
+
+    data = project.project_root / "recording.bdf"
+    data.write_bytes(b"test header")
+    csv = data.with_suffix(".csv")
+    header = "source_file,participant,condition,repetition,onset_code\n"
+    csv.write_text(header + "recording.bdf,P01,faces,1,255\n")
+    monkeypatch.setattr(QFileDialog, "getOpenFileName", lambda *_: (str(csv), ""))
+    dialog = TrialRecordingsDialog(project)
+    qtbot.addWidget(dialog)
+    dialog.show()
+    qtbot.waitExposed(dialog)
+    qtbot.mouseClick(dialog.browse, Qt.LeftButton)
+    assert dialog.table.item(0, 3).text() == "255"
+    csv.write_text(header + "missing.bdf,P01,faces,2,255\n")
+    qtbot.mouseClick(dialog.browse, Qt.LeftButton)
+    assert not dialog.register.isEnabled() and dialog.table.rowCount() == 0
+    csv.write_text(header + "recording.bdf,P01,faces,1,255\n")
+    qtbot.mouseClick(dialog.browse, Qt.LeftButton)
+    qtbot.mouseClick(dialog.register, Qt.LeftButton)
+    assert dialog.result() == QDialog.Accepted
+    assert trial_rows_for_project(Project.load(project.project_root))[0].path == data
+
+
 def test_review_save_persists_once_and_reopens(qtbot, project, monkeypatch):
     dialog = _dialog(qtbot, project)
     original = project.manifest_path.read_bytes()

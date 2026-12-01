@@ -364,6 +364,7 @@ def validate_biosemi64_acquisition_channels(
     ref_pair: Sequence[str],
     stim_name: str,
     electrode_mapping_profile: Any = None,
+    source_ab_banks_only: bool = False,
 ) -> BioSemi64AcquisitionGeometry:
     """Validate the full acquisition header and resolve names explicitly."""
 
@@ -371,6 +372,21 @@ def validate_biosemi64_acquisition_channels(
     lookup = _unique_name_lookup(names)
     profile = _normalize_mapping_profile(electrode_mapping_profile)
     anatomical_profile, ab_1020_profile = _mapping_profile_contract()
+
+    if source_ab_banks_only:
+        # A fully banked file has labels such as C1 and F1 that are bank
+        # addresses, not anatomical locations. Accept this interpretation only
+        # for a deliberately selected A/B-wired cap and the exact bank layout.
+        banks = tuple(f"{bank}{index}" for bank in "ABCDEFGH" for index in range(1, 33))
+        if (profile != ab_1020_profile or names[:len(banks)] != banks
+                or any(n.upper() not in _BIOSEMI_AUXILIARY_LABELS and n.casefold() != str(stim_name).casefold()
+                       for n in names[len(banks):])):
+            raise BioSemi64GeometryError(
+                "Selecting A+B requires the standard BioSemi64 A/B mapping and an ordered A1–H32 banked header "
+                "with only external and Status channels after the banks."
+            )
+        names = names[:64] + names[len(banks):]
+        lookup = _unique_name_lookup(names)
 
     non_data_present = [name for name in names if name.upper() in _BIOSEMI_NON_DATA_ELECTRODES]
     if non_data_present:

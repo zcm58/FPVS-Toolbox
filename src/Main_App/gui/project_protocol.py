@@ -24,6 +24,8 @@ from Main_App.projects import (
 )
 from Main_App.projects.preprocessing_settings import PREPROCESSING_DEFAULTS
 from Main_App.projects.analysis_window import AnalysisWindowError
+from Main_App.processing.onset_epochs import uses_onset_epochs
+from Main_App.projects.frequency_protocol import ONSET_ONLY_STATUS
 
 
 ANALYSIS_WINDOW_MODE_CYCLES = "cycles"
@@ -407,10 +409,19 @@ def processing_protocol_snapshot(project: Any) -> FrequencyProtocol:
             "This project's FPVS protocol is invalid. Correct it in Settings > Protocol "
             f"before processing. Details: {exc}"
         ) from exc
+    has_trials = bool((getattr(project, "manifest", {}).get("tools") or {}).get("trial_recordings"))
+    if has_trials and protocol.status != ONSET_ONLY_STATUS:
+        raise ProjectProtocolRequiredError("Configure the registered trial files in Guided Setup → Epochs & timing.")
     if protocol.status == FREQUENCY_PROTOCOL_STATUS_CONFIRMATION_REQUIRED:
         raise ProjectProtocolRequiredError(
             "Confirm this project's FPVS protocol in Settings > Protocol before processing."
         )
+    if protocol.status == ONSET_ONLY_STATUS:
+        if not uses_onset_epochs(getattr(project, "preprocessing", {})):
+            raise ProjectProtocolRequiredError("Choose the onset-relative epoch method in Guided Setup.")
+        if not has_trials:
+            raise ProjectProtocolRequiredError("Use File → Import trial recordings before processing onset-relative epochs.")
+        return protocol
     if protocol.status == FREQUENCY_PROTOCOL_STATUS_INCOMPLETE or not protocol.is_ready:
         raise ProjectProtocolRequiredError(
             "Enter the intended analysis duration or advanced analyzed oddball cycles in Settings > Protocol "

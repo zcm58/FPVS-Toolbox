@@ -62,6 +62,45 @@ def test_all_steps_have_one_review_location_and_descriptive_methods(project):
     assert not draft.requires_reprocessing
 
 
+def test_barnes_preset_preserves_an_editable_markerless_protocol_across_reopen(project):
+    from Main_App.gui.project_protocol import ProjectProtocolRequiredError, processing_protocol_snapshot
+    from Main_App.projects.frequency_protocol import enumerate_protocol_harmonics
+
+    draft = PipelineSetupDraft.from_project(project)
+    draft.apply_barnes_preset()
+    draft.validate()
+    draft.update_preprocessing({"onset_epoch": dict(draft.preprocessing["onset_epoch"], sample_count=14997)})
+    assert draft.save(project)
+    saved = Project.load(project.project_root)
+    methods = saved.preprocessing["processing_pipeline"]["methods"]
+    assert methods["spectrum"] == "fft_amplitude_undoubled_v1"
+    assert methods["temporal_filter"] == "fft_hann_lw6_v1"
+    assert methods["initial_reference"] == "keep_acquired_reference_v1"
+    assert saved.preprocessing["onset_epoch"] == dict(offset_seconds=2., source_sample_offset=1, sample_count=14997)
+    assert saved.frequency_protocol.oddball_marker_code is None
+    assert saved.frequency_protocol.expected_analyzed_oddball_cycles is None
+    assert [target.frequency_hz for target in enumerate_protocol_harmonics(saved.frequency_protocol, 6)] == [2, 4, 6]
+    with pytest.raises(ProjectProtocolRequiredError, match="Import trial recordings"):
+        processing_protocol_snapshot(saved)
+    assert not PipelineSetupDraft.from_project(saved).review_changes()
+
+
+def test_onset_only_project_rejects_incompatible_review_at_setup(project):
+    draft = PipelineSetupDraft.from_project(project)
+    draft.apply_barnes_preset()
+    draft.update_experimental_qc_settings({"kurtosis_screening_enabled": True})
+    with pytest.raises(ValueError, match="kurtosis review"):
+        draft.validate()
+
+
+def test_changing_hardware_does_not_strand_ineligible_reference_on_recording_page(project):
+    draft = PipelineSetupDraft.from_project(project)
+    draft.select_method("initial_reference", "keep_acquired_reference_v1")
+    draft.confirm_hardware("unicorn", confirmed_change=True)
+    assert draft.preprocessing["processing_pipeline"]["methods"]["initial_reference"] == "resolved_reference_v1"
+    draft.validate_page("recording")
+
+
 def test_manual_repair_review_shows_one_row_per_recording_and_receipt_renewal(project):
     from Main_App.processing.experimental_settings import MANUAL_REPAIR_KEY
 

@@ -21,7 +21,8 @@ from .trigger_maps_model import trigger_maps_summary
 def refresh_home_trigger_maps(host):
     project = getattr(host, "currentProject", None)
     maps = getattr(getattr(project, "frequency_protocol", None), "condition_trigger_maps", None)
-    mapped = maps is not None
+    trials = (getattr(project, "manifest", {}).get("tools") or {}).get("trial_recordings", {}).get("rows", [])
+    mapped = maps is not None or bool(trials)
     refresh_condition_editor_toggle(host)
     layout = getattr(host, "event_layout", None)
     if layout is not None:
@@ -36,6 +37,7 @@ def refresh_home_trigger_maps(host):
             widget.setVisible(not mapped)
     button = getattr(host, "trigger_maps_button", None)
     if button is not None:
+        button.setVisible(not trials)
         button.setText("Trigger maps…" if mapped else "Use source maps…")
         button.setEnabled(project is not None)
         button.setToolTip(trigger_maps_summary(project.frequency_protocol) if project is not None else "Open a project first.")
@@ -47,6 +49,17 @@ def refresh_home_trigger_maps(host):
         if item.widget() is not None:
             item.widget().deleteLater()
     host.event_rows.clear()
+    if trials:
+        conditions = sorted({row["condition"] for row in trials})
+        for condition in conditions:
+            label = QLabel(condition, host.event_container)
+            label.setProperty("source_trigger_catalog", True)
+            layout.addWidget(label)
+        condition_summary = getattr(host, "condition_summary_label", None)
+        if condition_summary is not None:
+            condition_summary.setText(f"{len(conditions)} conditions · {len(trials)} trial files")
+        remember_saved_setup(host)
+        return
     summary = QLabel(trigger_maps_summary(project.frequency_protocol), host.event_container)
     summary.setObjectName("home_trigger_maps_summary")
     summary.setProperty("source_trigger_catalog", True)

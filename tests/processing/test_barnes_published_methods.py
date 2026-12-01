@@ -8,7 +8,7 @@ import pytest
 from Main_App.processing.fft_hann_filter import bandpass_mask, filter_segment
 from Main_App.processing.pipeline_plan import default_pipeline_config, resolve_pipeline_plan
 from Main_App.processing.temporal_filters import FFT_HANN_METHOD, filter_edge_version
-from Main_App.validation.barnes import SCALP, _article_rank_z, _input_trials, _summaries
+from Main_App.validation.barnes import SCALP, _article_rank_z, _input_trials, _letswave_spectrum, _summaries
 
 
 def test_opt_in_fft_filter_uses_the_same_kernel_and_respects_discontinuities():
@@ -69,3 +69,14 @@ def test_barnes_article_rank_skips_adjacent_and_removes_only_one_flank():
     assert _article_rank_z(z)
     z[0] = 22
     assert not _article_rank_z(z)
+
+
+@pytest.mark.parametrize("count", [17, 18, 14999])
+def test_barnes_uses_archived_normalized_half_spectrum(count):
+    # A sinusoid of peak amplitude 6 has two conjugate FFT components of 3.
+    x = 4 + 6 * np.cos(2 * np.pi * 3 * np.arange(count) / count)
+    hz, amplitude = _letswave_spectrum(x[None], 250.)
+    assert hz.shape == (count // 2,) and amplitude.shape == (1, count // 2)
+    assert hz[-1] == pytest.approx(250 * (count // 2 - 1) / count)
+    assert amplitude[0, 0] == pytest.approx(4)
+    assert amplitude[0, 3] == pytest.approx(3)

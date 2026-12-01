@@ -18,6 +18,11 @@ from Main_App.projects.preprocessing_settings import SUPPORTED_ELECTRODE_MAPPING
 
 def build_recording(self, widget, layout):
     self._form("recording", layout)
+    preset = make_action_button("Apply Barnes et al. (2021) trial-file preset", parent=widget)
+    preset.setObjectName("pipeline_setup_barnes_preset")
+    preset.setToolTip("Load the published BioSemi setup into this draft. Review and edit each stage before saving.")
+    preset.clicked.connect(self._apply_barnes_preset)
+    self._forms["recording"].addRow("Study preset:", preset)
     self.hardware_combo = self._combo("recording", "hardware_platform", "EEG hardware:", HARDWARE_LABELS.items())
     self.hardware_combo.activated.connect(self._choose_hardware)
     self._combo("recording", "electrode_montage", "Electrode montage:", SUPPORTED_ELECTRODE_MONTAGES).setToolTip(
@@ -36,6 +41,7 @@ def build_recording(self, widget, layout):
 
 def build_reference(self, widget, layout):
     self._form("reference", layout)
+    self._combo("reference", "initial_reference_method", "Reference method:", self.draft.method_choices("initial_reference")).currentIndexChanged.connect(self._refresh_capabilities)
     self._combo("reference", "initial_reference", "Initial reference:", (("recorded", "Keep recorded reference"), ("channels", "Selected channels"))).currentIndexChanged.connect(self._refresh_capabilities)
     self._edit("reference", "initial_reference_channels", "Reference channels:", tooltip="Comma-separated exact recorded names.")
     self._edit("reference", "ref_chan1", "Reference channel 1:")
@@ -131,6 +137,7 @@ def build_ica(self, widget, layout):
 
 def build_epochs(self, widget, layout):
     self._form("epochs", layout)
+    self._combo("epochs", "epoching", "Epoch method:", self.draft.method_choices("epoching")).currentIndexChanged.connect(self._refresh_protocol_controls)
     self._edit("epochs", "presentation_rate_hz", "Presentation rate (Hz):")
     self._combo("epochs", "oddball_input_mode", "Oddball specification:", ((ODDBALL_INPUT_MODE_RECURRENCE, "Every N stimuli"), (ODDBALL_INPUT_MODE_DIRECT_HZ, "Direct frequency"))).currentIndexChanged.connect(self._refresh_protocol_controls)
     self._edit("epochs", "oddball_every_n", "Oddball every N stimuli:")
@@ -143,6 +150,9 @@ def build_epochs(self, widget, layout):
     self._edit("epochs", "requested_duration_seconds", "Analysis duration (seconds):")
     self._edit("epochs", "expected_analyzed_oddball_cycles", "Analyzed oddball cycles:")
     self._edit("epochs", "oddball_marker_code", "Shared oddball marker:")
+    self._edit("epochs", "offset_seconds", "Start after onset (seconds):")
+    self._edit("epochs", "source_sample_offset", "Additional source samples:", tooltip="Use zero for a crop relative to the recorded sample. The Barnes archive adds one native sample.")
+    self._edit("epochs", "sample_count", "Output samples per trial:")
     self.marker_note = QLabel(widget)
     self.marker_note.setWordWrap(True)
     layout.addWidget(self.marker_note)
@@ -178,10 +188,11 @@ def build_spectra(self, widget, layout):
     self._methods("spectra", layout)
     profile = self.draft.preprocessing["harmonic_selection_profile"]
     profile_title = HARMONIC_METHOD_INFO[profile].title
-    note = QLabel(f"Cohort harmonic selection uses “{profile_title}”. "
-                  "To change which harmonics enter the sum across participants, open Settings → Harmonics.", widget)
-    note.setWordWrap(True)
-    layout.addWidget(note)
+    self.cohort_harmonic_guidance = (f"Cohort harmonic selection uses “{profile_title}”. "
+                                     "To change which harmonics enter the sum across participants, open Settings → Harmonics.")
+    self.spectra_note = QLabel(widget)
+    self.spectra_note.setWordWrap(True)
+    layout.addWidget(self.spectra_note)
 
 
 PAGE_BUILDERS = {

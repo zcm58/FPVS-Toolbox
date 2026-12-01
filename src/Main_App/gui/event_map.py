@@ -164,12 +164,15 @@ def refresh_condition_editor_toggle(owner: object) -> None:
     if toggle.isChecked():
         toggle.setText("Hide conditions")
     else:
-        toggle.setText("View conditions" if mapped else "Edit conditions")
+        trials = (getattr(project, "manifest", {}).get("tools") or {}).get("trial_recordings")
+        toggle.setText("View conditions" if mapped or trials else "Edit conditions")
 
 
 def validated_event_map(owner: object, *, focus_error: bool = False) -> dict[str, int] | None:
     """Present field errors and optionally focus the first invalid control."""
     project = getattr(owner, "currentProject", None)
+    if (getattr(project, "manifest", {}).get("tools") or {}).get("trial_recordings"):
+        return {}
     if getattr(getattr(project, "frequency_protocol", None), "condition_trigger_maps", None) is not None:
         # A source-mapped project deliberately has no global numeric onset map.
         return {}

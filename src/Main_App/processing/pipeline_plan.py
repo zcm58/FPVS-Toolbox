@@ -144,12 +144,16 @@ def get_pipeline_registry() -> PipelineRegistry:
     """Load the application-owned catalog without initializing MNE or Qt."""
     from Main_App.processing.baker_noise_domain import baker_target_method
     from Main_App.processing.amplitude_spectrum import UNDOUBLED_SPECTRUM_METHOD, undoubled_spectrum
+    from Main_App.processing.onset_epochs import ACQUIRED_REFERENCE, ONSET_METHOD, _sample_epoch, keep_acquired_reference
     from Main_App.processing.trimmed_spectral_baseline import derosa_target_method
     from Main_App.processing.interpolation_methods import interpolation_methods
     from Main_App.processing.temporal_filters import temporal_filter_methods
 
     return BUILTIN_PIPELINE_REGISTRY.with_methods(
         *temporal_filter_methods(), *interpolation_methods(), baker_target_method(), derosa_target_method(),
+        PipelineMethod("initial_reference", ACQUIRED_REFERENCE, "Keep acquired reference", keep_acquired_reference,
+                       ("allows_initial_pair_override",)),
+        PipelineMethod("epoching", ONSET_METHOD, "Onset-relative window · linear sampling", _sample_epoch),
         PipelineMethod("spectrum", UNDOUBLED_SPECTRUM_METHOD, "Undoubled magnitude · |FFT|/N", undoubled_spectrum),
     )
 

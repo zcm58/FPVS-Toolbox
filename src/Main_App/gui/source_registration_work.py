@@ -1,4 +1,4 @@
-"""Run source inspection and publication off the desktop thread while the review waits."""
+"""Run a bounded desktop operation while a modal progress dialog remains responsive."""
 
 import logging
 
@@ -9,29 +9,29 @@ logger = logging.getLogger(__name__)
 logger.addHandler(logging.NullHandler())
 
 
-class _SourceRegistrationSignals(QObject):
+class _WorkSignals(QObject):
     finished = Signal(object)
 
 
-class _SourceRegistrationJob(QRunnable):
+class _DialogJob(QRunnable):
     """Run filesystem inspection/publication without accessing widgets."""
 
     def __init__(self, operation):
         super().__init__()
         self.operation = operation
-        self.signals = _SourceRegistrationSignals()
+        self.signals = _WorkSignals()
 
     def run(self):
         try:
             result = self.operation()
         except Exception as exc:  # noqa: BLE001 - worker boundary must always release the progress dialog.
-            logger.exception("source_participant_registration_worker_failed")
+            logger.exception("modal_work_failed")
             self.signals.finished.emit((False, str(exc)))
         else:
             self.signals.finished.emit((True, result))
 
 
-class _SourceRegistrationProgress(QProgressDialog):
+class _WorkProgress(QProgressDialog):
     def reject(self):
         # Publication cannot be abandoned once the atomic append has started.
         return None
@@ -41,9 +41,13 @@ class _SourceRegistrationProgress(QProgressDialog):
 
 
 def run_source_registration_work(host, operation, label):
+    return run_dialog_work(host, operation, label, title="Source participants")
+
+
+def run_dialog_work(host, operation, label, *, title):
     """Keep the caller's review sequence while Qt continues handling events."""
-    progress = _SourceRegistrationProgress(label, "", 0, 0, host)
-    progress.setWindowTitle("Source participants")
+    progress = _WorkProgress(label, "", 0, 0, host)
+    progress.setWindowTitle(title)
     progress.setWindowFlag(Qt.WindowCloseButtonHint, False)
     progress.setCancelButton(None)
     progress.setWindowModality(Qt.WindowModal)
@@ -51,7 +55,7 @@ def run_source_registration_work(host, operation, label):
     progress.setAutoClose(False)
     progress.setAutoReset(False)
     outcome = []
-    job = _SourceRegistrationJob(operation)
+    job = _DialogJob(operation)
 
     def finished(value):
         outcome.append(value)
@@ -62,7 +66,7 @@ def run_source_registration_work(host, operation, label):
     progress.exec()
     progress.deleteLater()
     if not outcome:
-        raise RuntimeError("Source registration did not finish. Reopen the project before trying again.")
+        raise RuntimeError(f"{title} did not finish.")
     success, result = outcome[0]
     if not success:
         raise RuntimeError(result)

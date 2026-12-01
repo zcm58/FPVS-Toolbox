@@ -347,6 +347,7 @@ def _read_biosemi64_header_geometry(
     stim_name: str,
     ref_pair: Tuple[str, str],
     electrode_mapping_profile: Any,
+    source_ab_banks_only: bool = False,
 ) -> BioSemi64AcquisitionGeometry:
     """Open only the BDF header and validate all acquisition identities."""
 
@@ -368,6 +369,7 @@ def _read_biosemi64_header_geometry(
             ref_pair=ref_pair,
             stim_name=stim_name,
             electrode_mapping_profile=electrode_mapping_profile,
+            source_ab_banks_only=source_ab_banks_only,
         )
     finally:
         try:
@@ -634,9 +636,13 @@ def _open_biosemi64_raw(
     if _recording_not_started(app, filepath, base):
         return None
 
+    bank_selection = (settings or {}).get("_fpvs_source_ab_banks_only") is True
     geometry = _read_biosemi64_header_geometry(
         filepath, stim_name=stim_name, ref_pair=ref_pair, electrode_mapping_profile=profile,
+        **({"source_ab_banks_only": True} if bank_selection else {}),
     )
+    if bank_selection and first_n_channels is None:
+        first_n_channels = 64
     retained = geometry.retained_scalp_names(first_n_channels)
     include = geometry.included_source_names(first_n_channels)
     if include is not None:
@@ -712,12 +718,15 @@ def open_preflight_eeg_file(
     electrode_mapping_profile: Optional[str] = None,
     electrode_montage: Optional[str] = None,
     acquisition_settings: dict[str, Any] | None = None,
+    *,
+    raise_on_error: bool = False,
 ) -> Iterator[Optional[mne.io.BaseRaw]]:
     """Open a BDF lazily for preflight QC and always close it on context exit.
 
     Unlike :func:`load_eeg_file`, this opt-in reader never calls ``load_data``
     and never creates a full-recording memmap. Callers must keep all lazy reads
-    inside the returned context manager.
+    inside the returned context manager. Background callers may request the
+    original admission error in place of a user message.
     """
     from Main_App.io.hardware_loader import project_acquisition_settings, project_hardware_reader
 
@@ -740,6 +749,8 @@ def open_preflight_eeg_file(
                 raw.close()
             return
         if ext != ".bdf":
+            if raise_on_error:
+                raise ValueError(f"Unsupported trial recording format: {ext}.")
             _warn_unsupported_format(ext)
             yield None
             return
@@ -755,6 +766,8 @@ def open_preflight_eeg_file(
             raise
         except Exception as exc:
             app.log(f"!!! Load Error {base}: {exc}")
+            if raise_on_error:
+                raise
             try:
                 user_messages.show_error("Loading Error", f"Could not load: {base}\nError: {exc}")
             except (RuntimeError, TypeError):

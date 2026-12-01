@@ -674,6 +674,14 @@ original recordings, exports, or the repository's MNE/fsaverage cache.
   `biosemi64_1020_ab_v1` explicitly maps A1-A32/B1-B32 to the standard
   BioSemi 64-channel 10/20 wiring. It does not describe BioSemi ABC/equiradial
   layouts and must never be selected for those or for a custom ordinal layout.
+- A trial table may explicitly designate `scalp_banks=A+B` when a verified
+  64-channel 10/20 arrangement was recorded into the first two banks of a
+  256-input stream. The complete header must contain the ordered A1–H32
+  addresses followed only by external inputs and the marker channel. Preflight
+  and processing then select A/B and the reference and marker inputs by name.
+  The original BDF and its project BIDS copy retain every source channel.
+  This choice is recorded per trial. The Barnes import selects it only for
+  the nine participant 06 recordings identified in the release by SHA-256.
 - The same geometry function and identity are used by lazy preflight and full
   loading. Each returned Raw carries a runtime identity that preprocessing
   validates again after any intentional channel limit.

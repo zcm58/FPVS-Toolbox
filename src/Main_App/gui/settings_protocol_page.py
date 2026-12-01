@@ -41,6 +41,7 @@ from Main_App.projects import (
     ODDBALL_INPUT_MODE_DIRECT_HZ,
     ODDBALL_INPUT_MODE_RECURRENCE,
 )
+from Main_App.projects.frequency_protocol import ONSET_ONLY_STATUS
 
 
 def build_protocol_page(self, tabs: QTabWidget) -> QWidget:
@@ -52,6 +53,7 @@ def build_protocol_page(self, tabs: QTabWidget) -> QWidget:
 
     self.protocol_status = StatusBanner("", tab, variant="info")
     self.protocol_status.setObjectName("settings_protocol_status")
+    self._onset_trial_protocol = getattr(getattr(self.project, "frequency_protocol", None), "status", None) == ONSET_ONLY_STATUS
     self.protocol_status.label.setTextFormat(Qt.PlainText)
     layout.addWidget(self.protocol_status)
 

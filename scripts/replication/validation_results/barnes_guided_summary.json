@@ -1,0 +1,17 @@
+{
+  "shared_amplitudes": 13918144,
+  "max_abs_uv": 3.263721737312153e-09,
+  "rms_uv": 4.1556761853182495e-12,
+  "gui_only_last_bin_hz": 124.99166611107405,
+  "trials_with_shortened_padding": 13,
+  "unchanged_padding_cells": 21,
+  "region_comparisons": 87,
+  "max_snr_difference": 3.666933423573937e-11,
+  "rank_decisions_matched": 87,
+  "article_noise_and_rank": {
+    "region_comparisons": 87,
+    "max_snr_difference": 3.0896174507688556e-11,
+    "max_local_z_difference": 7.455014383594971e-11,
+    "rank_decisions_matched": 87
+  }
+}

@@ -189,6 +189,32 @@ To add a future method:
    scientific change. New steps or changed schema semantics need an explicit
    migration; never silently fill a malformed explicit project plan.
 
+## Single-onset trial recordings
+
+For studies with one onset-coded trial per source file, Guided Setup can select
+`onset_relative_linear_v1`. Preflight and processing read the admitted native
+event sample. They require exactly one occurrence of the selected code and a
+complete, continuous source interval from the marker through the requested
+crop. The output rate uses the existing project sampling-rate control.
+
+The first sample is at the marker plus the configured offset in seconds and
+the signed offset in **native samples**. Subsequent points are spaced by
+`native_rate / output_rate` native samples. Filtering, including the configured
+low-pass, operates before resampling. The normal final average reference must
+succeed. The extractor linearly interpolates the retained EEG once, on that
+marker-relative grid. Each epoch records its native onset, first and last
+coordinates, sample count and both rates. Downsampling requires a low-pass
+cutoff at or below the output Nyquist frequency. An acquisition gap, ambiguous
+onset or incomplete recording fails before a trial can contribute.
+
+For a BioSemi recording using the legacy initial EXG pair, the independent
+`keep_acquired_reference_v1` option can omit that initial subtraction while
+preserving the ordinary scalp-channel selection and final average reference.
+Barnes' archived Letswave crop uses a +1 native-sample offset, +2 seconds and
+14,999 samples at 250 Hz. Other protocols can use their own values, including a
+zero native-sample offset. This trial route requires the recording- and
+condition-review stages shown in Guided Setup to be disabled.
+
 ## Identity and reuse
 
 `processing.pipeline_settings_freshness` adds a per-recording settings receipt

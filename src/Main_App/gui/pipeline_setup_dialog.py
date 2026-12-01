@@ -25,11 +25,13 @@ from Main_App.processing.ica_settings import (
 from Main_App.gui.iclabel_thresholds import CLASS_LABELS
 from Main_App.processing.temporal_filters import BUTTERWORTH_ORDERS, FFT_HANN_METHOD, FIR_METHOD
 from Main_App.processing.pipeline_plan import resolve_pipeline_plan
+from Main_App.processing.onset_epochs import ACQUIRED_REFERENCE, ONSET_KEY, ONSET_METHOD
 from Main_App.gui.project_protocol import (
     ANALYSIS_WINDOW_MODE_CYCLES, ANALYSIS_WINDOW_MODE_DURATION,
     build_manual_protocol, editor_values_for_protocol,
 )
 from Main_App.projects import ODDBALL_INPUT_MODE_RECURRENCE
+from Main_App.projects.frequency_protocol import FrequencyProtocol
 from Main_App.projects.hardware import resolve_hardware
 from Main_App.projects.pipeline_setup import PIPELINE_SETUP_PAGES, PipelineSetupDraft
 
@@ -279,8 +281,12 @@ class PipelineSetupDialog(AppDialog):
             if key in settings:
                 self._set_value(key, settings[key])
         methods = resolve_pipeline_plan(settings).to_config()["methods"]
-        for key in ("temporal_filter", "interpolation", "spectrum", "target_metrics"):
+        for key in ("temporal_filter", "interpolation", "spectrum", "target_metrics", "epoching"):
             self._set_value(key, methods[key])
+        self._set_value("initial_reference_method", methods["initial_reference"])
+        epoch = settings.get(ONSET_KEY, {})
+        for key, default in (("offset_seconds", 0), ("source_sample_offset", 0), ("sample_count", None)):
+            self._set_value(key, epoch.get(key, default))
         ica = settings.get(ICA_KEY, ICA_DEFAULTS)
         self._set_value("ica_enabled", ICA_KEY in settings)
         self._set_value("ica_solver", ica["method"])
@@ -300,7 +306,8 @@ class PipelineSetupDialog(AppDialog):
         self._set_value("raw_spectral_screening_enabled", experimental.raw_spectral_screening.enabled)
         values = editor_values_for_protocol(self.draft.frequency_protocol)
         for key in self._page_fields["epochs"]:
-            self._set_value(key, getattr(values, key))
+            if hasattr(values, key):
+                self._set_value(key, getattr(values, key))
         schema_count = len(values.condition_oddball_marker_codes) + len(values.recording_oddball_marker_codes)
         mapped = self.draft.frequency_protocol.condition_trigger_maps is not None
         if mapped:
@@ -318,6 +325,14 @@ class PipelineSetupDialog(AppDialog):
     def _set_row_visible(self, page_id, key, visible):
         self._forms[page_id].setRowVisible(self._fields[key], visible)
 
+    def _apply_barnes_preset(self):
+        try:
+            self.draft.apply_barnes_preset()
+            self._load_values()
+            self.error_banner.hide()
+        except ValueError as exc:
+            self._error(str(exc))
+
     def _refresh_capabilities(self, *_):
         if self._loading or "raw_spectral_screening_enabled" not in self._fields:
             return
@@ -326,11 +341,15 @@ class PipelineSetupDialog(AppDialog):
         recorded = policy.initial_reference_editor == "selected_channels"
         fixed_reference = policy.initial_reference_editor == "fixed"
         selected = self._value("initial_reference") == "channels"
+        acquired = self._value("initial_reference_method") == ACQUIRED_REFERENCE
+        method_picker = self._fields["initial_reference_method"]
+        method_picker.model().item(method_picker.findData(ACQUIRED_REFERENCE)).setEnabled(
+            capabilities.supports_template_spatial_tools)
         for key in ("ref_chan1", "ref_chan2"):
-            self._set_row_visible("reference", key, not recorded and not fixed_reference)
-        self._set_row_visible("reference", "initial_reference", recorded and not fixed_reference)
-        self._set_row_visible("reference", "initial_reference_channels", recorded and not fixed_reference and selected)
-        self._set_row_visible("reference", "drop_reference_channels", recorded and not fixed_reference and selected)
+            self._set_row_visible("reference", key, not recorded and not fixed_reference and not acquired)
+        self._set_row_visible("reference", "initial_reference", recorded and not fixed_reference and not acquired)
+        self._set_row_visible("reference", "initial_reference_channels", recorded and not fixed_reference and selected and not acquired)
+        self._set_row_visible("reference", "drop_reference_channels", recorded and not fixed_reference and selected and not acquired)
         self.reference_note.setText("This montage uses a fixed reference and channel set." if fixed_reference else "")
         self.reference_note.setVisible(fixed_reference)
         self._fields["max_chan_idx_keep"].setEnabled(policy.channel_limit_editable)
@@ -365,12 +384,21 @@ class PipelineSetupDialog(AppDialog):
     def _refresh_protocol_controls(self, *_):
         if self._loading or "oddball_marker_code" not in self._fields:
             return
+        onset = self._value("epoching") == ONSET_METHOD
+        self.spectra_note.setText(
+            "After processing, use File → Export regional SNR to choose electrodes, target frequencies and noise bins."
+            if onset else self.cohort_harmonic_guidance)
+        for key in ("source_sample_offset", "offset_seconds", "sample_count"):
+            self._set_row_visible("epochs", key, onset)
+        for key in ("oddball_input_mode", "analysis_window_mode"):
+            self._set_row_visible("epochs", key, not onset)
+        self._set_row_visible("epochs", "oddball_marker_code", not onset and self.draft.frequency_protocol.condition_trigger_maps is None)
         recurrence = self._value("oddball_input_mode") == ODDBALL_INPUT_MODE_RECURRENCE
-        self._set_row_visible("epochs", "oddball_every_n", recurrence)
-        self._set_row_visible("epochs", "entered_oddball_rate_hz", not recurrence)
+        self._set_row_visible("epochs", "oddball_every_n", onset or recurrence)
+        self._set_row_visible("epochs", "entered_oddball_rate_hz", not onset and not recurrence)
         mode = self._value("analysis_window_mode")
-        self._set_row_visible("epochs", "requested_duration_seconds", mode == ANALYSIS_WINDOW_MODE_DURATION)
-        self._set_row_visible("epochs", "expected_analyzed_oddball_cycles", mode == ANALYSIS_WINDOW_MODE_CYCLES)
+        self._set_row_visible("epochs", "requested_duration_seconds", not onset and mode == ANALYSIS_WINDOW_MODE_DURATION)
+        self._set_row_visible("epochs", "expected_analyzed_oddball_cycles", not onset and mode == ANALYSIS_WINDOW_MODE_CYCLES)
 
     def _refresh_methods(self):
         method = self._value("temporal_filter")
@@ -456,6 +484,7 @@ class PipelineSetupDialog(AppDialog):
                 values["channel_types"] = self._value("channel_types")
             self.draft.update_preprocessing(values)
         elif page_id == "reference":
+            self.draft.select_method("initial_reference", self._value("initial_reference_method"))
             values = {"max_chan_idx_keep": self._value("max_chan_idx_keep") or None}
             if self.draft.control_policy.initial_reference_editor == "selected_channels":
                 selected = self._value("initial_reference") == "channels"
@@ -496,7 +525,27 @@ class PipelineSetupDialog(AppDialog):
             self.draft.select_method("target_metrics", self._value("target_metrics"))
         elif page_id == "epochs":
             current = editor_values_for_protocol(self.draft.frequency_protocol)
-            unchanged = all(self._value(key) == getattr(current, key) for key in self._page_fields["epochs"])
+            epoch_method = self._value("epoching")
+            if epoch_method == ONSET_METHOD:
+                existing = self.draft.frequency_protocol
+                if existing.condition_trigger_maps or existing.condition_oddball_marker_codes or existing.recording_oddball_marker_codes:
+                    raise ValueError("A trial-file onset window cannot replace project-specific trigger maps.")
+                try:
+                    epoch = dict(offset_seconds=float(self._value("offset_seconds")),
+                                 source_sample_offset=int(self._value("source_sample_offset")),
+                                 sample_count=int(self._value("sample_count")))
+                except ValueError as exc:
+                    raise ValueError("Enter a time offset and whole numbers for the source offset and output sample count.") from exc
+                protocol = FrequencyProtocol.onset_only(self._value("presentation_rate_hz"), self._value("oddball_every_n"))
+                self.draft.update_preprocessing({ONSET_KEY: epoch})
+                self.draft.select_method("epoching", epoch_method)
+                self.draft.update_frequency_protocol(protocol)
+                self.draft.validate_page(page_id)
+                return
+            self.draft.select_method("epoching", epoch_method)
+            if ONSET_KEY in self.draft.preprocessing:
+                self.draft.set_optional_method(ONSET_KEY, None)
+            unchanged = all(self._value(key) == getattr(current, key) for key in self._page_fields["epochs"] if hasattr(current, key))
             target = self.draft.preprocessing["downsample"]
             window = self.draft.frequency_protocol.analysis_window
             if (unchanged and self.draft.frequency_protocol.is_ready

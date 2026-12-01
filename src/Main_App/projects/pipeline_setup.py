@@ -20,7 +20,9 @@ from Main_App.processing.pipeline_plan import (
 )
 from Main_App.processing.experimental_settings import ICA_KEY, MANUAL_REPAIR_KEY
 from Main_App.processing.ica_settings import ica_fit_settings, normalize_ica_settings
-from Main_App.processing.temporal_filters import selected_temporal_filter, validate_filter_edges
+from Main_App.processing.onset_epochs import ACQUIRED_REFERENCE, ONSET_KEY, ONSET_METHOD, validate_onset_settings, uses_onset_epochs
+from Main_App.processing.amplitude_spectrum import UNDOUBLED_SPECTRUM_METHOD
+from Main_App.processing.temporal_filters import FFT_HANN_METHOD, selected_temporal_filter, validate_filter_edges
 from Main_App.processing.pipeline_settings_freshness import (
     apply_pipeline_setup_freshness, pipeline_settings_identity,
 )
@@ -28,7 +30,7 @@ from .experimental_qc_settings import (
     ExperimentalQcSettings, normalize_experimental_qc_settings, normalize_project_experimental_qc_settings,
 )
 from .frequency_protocol import (
-    FrequencyProtocol, FrequencyProtocolError, normalize_frequency_protocol,
+    FrequencyProtocol, FrequencyProtocolError, ONSET_ONLY_STATUS, normalize_frequency_protocol,
     validate_protocol_condition_codes,
 )
 from .hardware import (
@@ -83,7 +85,7 @@ PIPELINE_SETUP_PAGES = (
                       "Repair selected scalp electrodes before the final scalp-average reference. Condition-specific decisions apply only to their reviewed intervals.",
                       ("interpolation", "final_reference", "condition_repairs")),
     PipelineSetupPage("epochs", "Epochs & timing", "Per condition",
-                      "Use stimulus markers to select repetitions. The analysis window must contain a whole number of oddball cycles.",
+                      "Choose how recorded markers define each repetition and its analysis window.",
                       ("epoching",)),
     PipelineSetupPage("spectra", "Spectra & responses", "Per condition",
                       "Toolbox averages repetitions before the FFT, calculates frequency-domain measures and gives each occurrence equal weight.",
@@ -124,7 +126,7 @@ _FIELD_PAGES = {
     "initial_reference_channels": "reference", "drop_reference_channels": "reference",
     "max_chan_idx_keep": "reference", "low_pass": "filtering", "high_pass": "filtering",
     "line_noise_filter_enabled": "filtering", "line_noise_frequency_hz": "filtering",
-    "downsample": "resampling",
+    "downsample": "resampling", ONSET_KEY: "epochs",
     ICA_KEY: "ica",
     MANUAL_REPAIR_KEY: "repair", "manual_removed_electrodes_enabled": "repair",
     "removed_electrode_detection_mode": "screening", "auto_detect_removed_electrodes": "screening",
@@ -312,6 +314,36 @@ class PipelineSetupDraft:
         self.frequency_protocol = normalize_frequency_protocol(value)
         return self.frequency_protocol
 
+    def apply_barnes_preset(self) -> None:
+        """Populate an editable draft with the Barnes archive's acquisition and FFT choices."""
+        if resolve_hardware(self.preprocessing).platform != "biosemi":
+            raise ValueError("Select BioSemi hardware before applying the Barnes preset.")
+        protocol = self.frequency_protocol
+        if protocol.condition_trigger_maps or protocol.condition_oddball_marker_codes or protocol.recording_oddball_marker_codes:
+            raise ValueError("The Barnes trial-file preset cannot replace project-specific trigger maps.")
+        self.confirm_hardware("biosemi")
+        self.confirm_removed_electrode_choice("off")
+        self.set_optional_method(ICA_KEY, None)
+        self.set_optional_method(MANUAL_REPAIR_KEY, None)
+        for stage, method in (
+            ("initial_reference", ACQUIRED_REFERENCE), ("temporal_filter", FFT_HANN_METHOD),
+            ("spectrum", UNDOUBLED_SPECTRUM_METHOD), ("target_metrics", "fpvs_neighbor_noise_v1"),
+            ("epoching", ONSET_METHOD),
+        ):
+            self.select_method(stage, method)
+        self.update_preprocessing(dict(
+            electrode_mapping_profile="biosemi64_1020_ab_v1", max_chan_idx_keep=64,
+            high_pass=0.1, low_pass=100.0, downsample=250, line_noise_filter_enabled=False,
+            manual_removed_electrodes_enabled=False, kurtosis_auto_interpolate_all=False,
+            onset_epoch=dict(offset_seconds=2.0, source_sample_offset=1, sample_count=14999),
+        ))
+        self.update_experimental_qc_settings(dict(
+            raw_signal_screening_enabled=False, raw_spectral_screening={"enabled": False},
+            kurtosis_screening_enabled=False, condition_specific_interpolation_enabled=False,
+            interpolation_burden_review_enabled=False,
+        ))
+        self.update_frequency_protocol(FrequencyProtocol.onset_only(10, 5))
+
     def set_ica_fit_options(self, options: Mapping) -> None:
         """Keep same-fit reviews so threshold edits preserve recording-specific overrides."""
         candidate = normalize_ica_settings(options)
@@ -323,7 +355,7 @@ class PipelineSetupDraft:
         self.set_optional_method(ICA_KEY, candidate)
 
     def set_optional_method(self, key: str, value: Mapping | None) -> None:
-        if key not in (ICA_KEY, MANUAL_REPAIR_KEY):
+        if key not in (ICA_KEY, MANUAL_REPAIR_KEY, ONSET_KEY):
             raise ValueError(f"Unknown optional processing setting: {key}")
         candidate = dict(self.preprocessing)
         if value is None:
@@ -345,7 +377,18 @@ class PipelineSetupDraft:
         return self.experimental_qc_settings
 
     def confirm_hardware(self, platform: str, *, confirmed_change: bool = False) -> None:
+        if platform != "biosemi" and (self._context_manifest.get("tools") or {}).get("trial_recordings"):
+            raise ValueError("The registered trial files in this project require BioSemi hardware.")
+        if platform != "biosemi" and uses_onset_epochs(self.preprocessing):
+            raise ValueError("Switch from onset-relative epochs before changing the recording hardware.")
         candidate = confirm_hardware_selection(self.preprocessing, platform, confirmed_change=confirmed_change)
+        pipeline = candidate.get("processing_pipeline", {})
+        if pipeline.get("methods", {}).get("initial_reference") == ACQUIRED_REFERENCE:
+            from Main_App.io.acquisition_metadata import resolve_recording_contract
+            if not resolve_recording_contract(candidate).supports_template_spatial_tools:
+                pipeline = deepcopy(pipeline)
+                pipeline["methods"]["initial_reference"] = "resolved_reference_v1"
+                candidate["processing_pipeline"] = pipeline
         normalized = normalize_preprocessing_settings(candidate)
         qc = self.experimental_qc_settings
         if not hardware_supports_calibrated_qc(normalized):
@@ -392,6 +435,8 @@ class PipelineSetupDraft:
         for method in plan.methods:
             supported, enabled = applicability.get(method.stage_id, (True, True))
             label = _METHOD_LABELS.get(method.method_id, method.label)
+            if method.stage_id == "resample" and uses_onset_epochs(self.preprocessing):
+                label = "Preserve native samples until onset-relative interpolation"
             if not supported:
                 label += " (unavailable for this recording setup)"
             elif not enabled:
@@ -454,6 +499,13 @@ class PipelineSetupDraft:
 
     def _validate_protocol(self, manifest: Mapping[str, Any], settings: Mapping[str, Any]) -> None:
         protocol = normalize_frequency_protocol(self.frequency_protocol)
+        if uses_onset_epochs(settings):
+            if protocol.status != ONSET_ONLY_STATUS:
+                raise FrequencyProtocolError("Confirm nominal rates for the onset-relative epoch method.")
+            validate_onset_settings({**settings, **self.experimental_qc_settings.to_manifest()})
+            if resolve_hardware(settings).platform != "biosemi":
+                raise ValueError("Trial-file onset windows currently require BioSemi BDF recordings.")
+            return
         if not protocol.is_ready:
             raise FrequencyProtocolError("Confirm the project protocol and analysis duration before saving the pipeline.")
         validate_protocol_condition_codes(protocol, (manifest.get("event_map") or {}).values())

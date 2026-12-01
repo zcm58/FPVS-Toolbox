@@ -768,3 +768,10 @@ an intervening metadata write.
 - Do not change workbook formatting, freeze panes, writer engine behavior, or the rule that omits `FFT and neighbors` when no neighbor rows exist.
 - Do not change the 55-on-bin metadata handling; see `docs/agent/architecture/fft-crop-method.md`. Missing locked FFT crop metadata, `fixed_epoch_fallback`, or off-bin target frequencies must be hard failures, not warnings or nearest-bin fallbacks.
 - Legacy compatibility wrappers have been deleted; runtime callers should use the current shared owner.
+## Regional SNR from project spectra
+
+**File → Export regional SNR** reads original FullFFT amplitudes using the project dataset index. Users choose electrodes, target frequencies, inclusive noise offsets on each side, pooled minimum/maximum removal and the neighboring window for ranking. At each frequency the export divides each electrode's amplitude by its local mean noise before averaging ratios across electrodes and targets. A positive individual rank requires the target to exceed every comparison bin. Each visit, condition and group has its own summary and one-sided signed-rank test against one.
+
+Individual ranking can use local SNR or local Z with sample standard deviation. Users can omit adjacent ranking bins and discard the largest remaining competitor. Group summaries always use regional SNR. Native exports validate every requested target, noise and ranking bin against the realized passband and notches. Historical spreadsheets without usable filter provenance carry that limitation in each response.
+
+The export saves participant responses, group statistics and method settings under `Regional SNR` in the active project. Trial-mapped projects require a completed processing receipt with matching saved settings, native results and digests. Missing electrodes, incomplete windows, zero noise and ambiguous input spectra stop the export before publication.
