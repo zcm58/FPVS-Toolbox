@@ -118,9 +118,8 @@ class UpdateJob(QObject):
             # quit() is thread-safe. A direct connection lets it run even during shutdown;
             # the result still waits for the subsequent queued QThread.finished delivery.
             worker.finished.connect(thread.quit, Qt.ConnectionType.DirectConnection)
-            worker.finished.connect(worker.deleteLater)
-            thread.finished.connect(self._finish)
-            thread.finished.connect(thread.deleteLater)
+            thread.finished.connect(worker.deleteLater)
+            thread.finished.connect(self._thread_finished)
             self._thread = thread
             self._worker = worker
             thread.start()
@@ -148,6 +147,19 @@ class UpdateJob(QObject):
     @Slot()
     def cancel(self) -> None:
         self.cancel_event.set()
+
+    @Slot()
+    def _thread_finished(self) -> None:
+        thread = self._thread
+        if thread is None:
+            return
+        # Qt emits finished before deferred worker deletion and native thread-local
+        # teardown complete. Keep both wrappers alive through that final phase.
+        if not thread.wait(0):
+            QTimer.singleShot(1, self._thread_finished)
+            return
+        thread.deleteLater()
+        self._finish()
 
     @Slot()
     def _finish(self) -> None:

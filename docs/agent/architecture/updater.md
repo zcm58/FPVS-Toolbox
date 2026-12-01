@@ -41,7 +41,10 @@ Startup checks are registered before the one-second launch timer and run once
 per window, subject to the existing 24-hour successful-check debounce. A manual
 check cancels and supersedes a pending startup scan; late startup results never
 reopen a dismissed manual dialog. Cancellation still drains through the
-application-owned lifecycle before worker disposal.
+application-owned lifecycle before worker disposal. After Qt emits the thread's
+finished signal, the GUI checks for native thread exit without blocking and keeps
+the worker and thread alive until that check succeeds. The installer handoff and
+application quit then run on the GUI thread. [Qt thread completion](https://doc.qt.io/qt-6/qthread.html#isFinished)
 
 Separate startup housekeeping calls the existing guarded cache cleanup once per
 window even when the network check is debounced or superseded. It runs in a

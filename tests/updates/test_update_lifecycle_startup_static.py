@@ -77,6 +77,7 @@ def _job_double(*, fail_at=None, shutting_down=False, finishes_immediately=False
         thread = SimpleNamespace(
             setObjectName=Mock(), started=_Signal(), finished=_Signal(),
             start=start, quit=Mock(), deleteLater=Mock(),
+            wait=Mock(return_value=True),
             isRunning=lambda: state.running,
             isFinished=lambda: state.finished,
         )
@@ -94,6 +95,7 @@ def _job_double(*, fail_at=None, shutting_down=False, finishes_immediately=False
         return worker
 
     namespace = {
+        "QTimer": SimpleNamespace(singleShot=lambda _delay, callback: job.pending_timers.append(callback)),
         "QThread": make_thread, "_UpdateWorker": make_worker,
         "Qt": SimpleNamespace(ConnectionType=SimpleNamespace(DirectConnection=object())),
         "UpdateCancelled": UpdateCancelled, "UpdateTaskResult": _Result,
@@ -102,6 +104,7 @@ def _job_double(*, fail_at=None, shutting_down=False, finishes_immediately=False
         "delete_qobject": deleted_workers.append,
     }
     job = _Job()
+    job.pending_timers = []
     job._started = job._running = False
     job._thread = job._worker = None
     job._outcome = SimpleNamespace(value=None, error=None)
@@ -113,6 +116,7 @@ def _job_double(*, fail_at=None, shutting_down=False, finishes_immediately=False
     job.deleteLater = Mock()
     job.deleted_workers = deleted_workers
     _bind_method(job, "UpdateJob", "start", namespace)
+    _bind_method(job, "UpdateJob", "_thread_finished", namespace)
     _bind_method(job, "UpdateJob", "_finish", namespace)
 
     lifecycle = SimpleNamespace(
@@ -221,3 +225,23 @@ def test_exception_after_launch_waits_for_finished_delivery(finishes_immediately
     assert job.finished.values == [(_Result(error=failure),)]
     assert not lifecycle._jobs and not job._running
     assert not job.deleted_workers
+
+
+def test_native_teardown_holds_both_wrappers_and_delays_installer_handoff():
+    job, lifecycle, threads, workers, _ = _job_double()
+    committed = lifecycle._committed_callbacks[job]
+    job.start()
+    thread, worker = threads[0], workers[0]
+    thread.wait.side_effect = [False, True]
+    worker.finished.emit()
+    thread.finished.emit()
+    assert job._thread is thread and job._worker is worker
+    assert job._running and lifecycle._jobs == {job} and not job.finished.values
+    thread.deleteLater.assert_not_called()
+    assert len(job.pending_timers) == 1
+    job.pending_timers.pop()()
+    assert job._thread is job._worker is None and not job._running
+    assert not lifecycle._jobs and len(job.finished.values) == 1
+    thread.deleteLater.assert_called_once()
+    assert [args.args for args in thread.wait.call_args_list] == [(0,), (0,)]
+    assert job.pending_timers == [committed]
