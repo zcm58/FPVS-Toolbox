@@ -4,6 +4,8 @@ This is a headless replication of the released condition-50 amplitude spectrum. 
 
 ## Result
 
+OpenFPVS accepts the precision demonstrated below as numerical equivalence for participant 301's tested amplitude spectra. This decision covers the archived amplitude analysis at the specified frequencies and storage precision. [Public precision check and figure](https://openfpvs.com/software/toolbox/validation#rifon-spectrum-validation)
+
 The raw-amplitude comparison covers all 72 retained channels and all 15,360 released frequency bins, from DC to 255.983333 Hz in steps of 1/60 Hz. Letswave omits the 256 Hz Nyquist bin. The output retains that additional Toolbox bin separately. All differences use Toolbox minus archive in µV. No frequency-axis alignment, amplitude fitting or interpolation was applied to the output spectra. The reference was used to identify the undocumented **input filter settings** described below.
 
 | Condition 50 comparison | Result |
