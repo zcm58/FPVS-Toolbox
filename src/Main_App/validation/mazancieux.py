@@ -130,7 +130,9 @@ def run_study(input_dir, output_dir, *, participant=None, progress=None, cancell
         checks["EEG_models"] = {"available_n": len(included_ids), "published_n": 32,
                                "statsmodels_version": version("statsmodels"),
                                "paper_effects": len(eeg), "estimated": int(eeg.status.eq("estimated").sum()),
-                               "method": "REML mixed models. Reported t ratios divide each coefficient or contrast by its fixed-effect standard error. Published degrees of freedom and p values use lmerTest on 32 participants."}
+                               "df_and_p_estimated": int(eeg.inference_status.eq("estimated").sum()),
+                               "agree_at_alpha_05": int(eeg.same_decision_at_alpha_05.eq(True).sum()),
+                               "method": "Available-cohort REML models with one-df Satterthwaite tests and two-sided p values. The paper's lmerTest results refer to 32 participants. Singular or non-estimable contrast uncertainty is reported in the comparison table."}
 
         for field, published in (("interpolated_channels", 6.59), ("excluded_ica_components", 1.38)):
             checks[field] = {"available_cohort_mean": float(summary[field].mean()),
