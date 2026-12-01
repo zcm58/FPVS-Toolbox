@@ -87,7 +87,17 @@ def _trial(path):
     return out, int(onsets[0])
 
 
-def _summaries(amplitudes, frequency):
+def _paper_metrics(data, index):
+    """Article text: ten neighbors on each side after skipping adjacent bins; remove the single largest."""
+    neighbors = np.concatenate((data[:, index - 11:index - 1], data[:, index + 2:index + 12]), axis=1)
+    retained = np.sort(neighbors, axis=1)[:, :-1]
+    mean, sd = retained.mean(axis=1), retained.std(axis=1, ddof=1)
+    if np.any(mean <= 0) or np.any(sd <= 0):
+        raise ValueError("The article's local noise is unavailable.")
+    return [(data[:, index] / mean).mean(), ((data[:, index] - mean) / sd).mean()]
+
+
+def _summaries(amplitudes, frequency, *, paper_noise=False):
     rows = []
     for roi, labels in REGIONS.items():
         channels = [SCALP.index(label) for label in labels]
@@ -98,6 +108,9 @@ def _summaries(amplitudes, frequency):
             center = int(np.abs(frequency - target).argmin())
             values = []
             for index in range(center - 10, center + 11):
+                if paper_noise:
+                    values.append(_paper_metrics(data, index))
+                    continue
                 metrics = compute_qc14_standard_metrics_for_channels(
                     data, target_idx=index, candidate_bin_indices=[index + off for off in NOISE_OFFSETS],
                 )
@@ -130,7 +143,7 @@ def run_study(input_dir, output_dir, *, participant=None, progress=None, cancell
     trials = _input_trials(Path(input_dir), ids)
     out = Path(output_dir)
     plan = resolve_pipeline_plan()
-    rows, receipts = [], []
+    rows, paper_rows, receipts = [], [], []
     for pid in ids:
         for condition in CONDITIONS:
             if (pid, condition, 1) not in trials:
@@ -154,19 +167,14 @@ def run_study(input_dir, output_dir, *, participant=None, progress=None, cancell
             frequency, amplitude = plan.execute("spectrum", _amplitude_spectrum, average, 250.)
             np.savez(out / f"sub{pid:02}-{condition}.npz", frequency_hz=frequency, channels=SCALP, amplitude_uV=amplitude)
             rows.extend({"participant": pid, "condition": condition, **r} for r in _summaries(amplitude, frequency))
+            paper_rows.extend({"participant": pid, "condition": condition, **r}
+                              for r in _summaries(amplitude, frequency, paper_noise=True))
     _write(out / "responses.csv", rows)
+    _write(out / "article_noise_responses.csv", paper_rows)
     _write(out / "inputs.csv", receipts)
     if ids == COHORT:
-        groups = []
-        for condition in CONDITIONS:
-            for region in REGIONS:
-                cell = [r for r in rows if r["condition"] == condition and r["region"] == region]
-                snr = np.array([r["snr"] for r in cell])
-                test = wilcoxon(snr - 1, alternative="greater", method="exact")
-                groups.append(dict(condition=condition, region=region, n=len(snr), median=np.median(snr),
-                                   sd=snr.std(ddof=1), wilcoxon_v=test.statistic, p_greater=test.pvalue,
-                                   highest_snr=sum(r["highest_snr"] for r in cell), highest_z=sum(r["highest_z"] for r in cell)))
-        _write(out / "group.csv", groups)
+        _write(out / "group.csv", _group_results(rows))
+        _write(out / "article_noise_group.csv", _group_results(paper_rows))
     return dict(participants=list(ids), conditions=list(CONDITIONS), raw_trial_count=len(receipts),
                 missing_published_cells=(["Participant 2, faces: no raw trials in archive"] if 2 in ids else []),
                 input_stage="Original BioSemi BDF", sampling_rate_hz=250, analyzed_samples=SAMPLE_COUNT,
@@ -175,3 +183,16 @@ def run_study(input_dir, output_dir, *, participant=None, progress=None, cancell
                          "64-channel average reference", "repetition average", "amplitude FFT",
                          "local noise offsets ±2…10 with one minimum and maximum removed"],
                 individual_rank="Centered 21-bin profiles averaged over ROI and oddball harmonics; SNR and z exported separately.")
+
+
+def _group_results(rows):
+    groups = []
+    for condition in CONDITIONS:
+        for region in REGIONS:
+            cell = [r for r in rows if r["condition"] == condition and r["region"] == region]
+            snr = np.array([r["snr"] for r in cell])
+            test = wilcoxon(snr - 1, alternative="greater", method="exact")
+            groups.append(dict(condition=condition, region=region, n=len(snr), median=np.median(snr),
+                               sd=snr.std(ddof=1), wilcoxon_v=test.statistic, p_greater=test.pvalue,
+                               highest_snr=sum(r["highest_snr"] for r in cell), highest_z=sum(r["highest_z"] for r in cell)))
+    return groups

@@ -212,3 +212,21 @@ def test_known_unreadable_release_is_kept_out_of_native_results_and_labels_mixed
         rows = list(csv.DictReader(file))
     assert len(rows) == 80
     assert {r["participant"] for r in rows if r["spectrum_source"] == "deposited amplitude spectrum"} == {"307"}
+
+
+def test_letswave_mat_reader_checks_axis_order_and_archived_precision(tmp_path):
+    import h5py
+    from Main_App.validation.rifon import read_array
+
+    header = {"datasize": np.array([1, 3, 1, 1, 1, 5])}
+    signal = np.arange(15, dtype=np.float32).reshape(3, 5)
+    path = tmp_path / "published.mat"
+    with h5py.File(path, "w") as archive:
+        archive.create_dataset("data", data=signal.T.reshape(5, 1, 1, 1, 3, 1), compression="gzip")
+    np.testing.assert_array_equal(read_array(path, header), signal)
+    with pytest.raises(ValueError, match="axes or storage precision"):
+        read_array(path, {"datasize": np.array([1, 5, 1, 1, 1, 3])})
+    with h5py.File(path, "w") as archive:
+        archive.create_dataset("data", data=signal.T.astype(float).reshape(5, 1, 1, 1, 3, 1))
+    with pytest.raises(ValueError, match="axes or storage precision"):
+        read_array(path, header)
