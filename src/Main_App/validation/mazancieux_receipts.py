@@ -7,7 +7,8 @@ from pathlib import Path
 from .published_replay import _sha256
 
 
-ALGORITHM_VERSION = "mazancieux_bdf_to_roi_power_snr_v1"
+PREVIOUS_COMPLETE_VERSION = "mazancieux_bdf_to_roi_power_snr_v1"
+ALGORITHM_VERSION = "mazancieux_bdf_to_roi_power_snr_v2"
 ARTIFACTS = ("roi_snr.csv", "trial_alignment.csv", "preprocessing.json")
 
 

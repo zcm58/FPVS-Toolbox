@@ -44,21 +44,22 @@ def eeg_effects(measures: pd.DataFrame) -> pd.DataFrame:
                            else pd.to_numeric(use.level))
         fixed = "snr ~ contrast_c * response" + (" * roi_c" if face else "")
         random = "1 + response" if dimension == "PAS" or (face and dimension == "accuracy") else "1"
-        model = mixedlm(fixed, use, groups=use.participant, re_formula=random)
         fit = None
-        issue = ""
+        issue = "At least two participants and both contrast levels are required."
         with warnings.catch_warnings(record=True) as seen:
             warnings.simplefilter("always")
-            for method in ("lbfgs", "powell"):
-                try:
-                    candidate = model.fit(reml=True, method=method, disp=False)
-                    if candidate.converged:
-                        cov = _covariance(candidate)
-                        fit = candidate
-                        break
-                    issue = "Mixed model did not converge."
-                except (ValueError, np.linalg.LinAlgError) as exc:
-                    issue = str(exc)
+            if use.participant.nunique() >= 2 and use.contrast.nunique() >= 2:
+                for method in ("lbfgs", "powell"):
+                    try:
+                        model = mixedlm(fixed, use, groups=use.participant, re_formula=random)
+                        candidate = model.fit(reml=True, method=method, disp=False)
+                        if candidate.converged:
+                            cov = _covariance(candidate)
+                            fit = candidate
+                            break
+                        issue = "Mixed model did not converge."
+                    except (ValueError, np.linalg.LinAlgError) as exc:
+                        issue = str(exc)
             notes = " | ".join(dict.fromkeys(str(w.message) for w in seen))
         for effect, (paper_b, paper_t) in references.items():
             record = {"dimension": dimension, "nominal_hz": hz, "effect": effect, "available_n": use.participant.nunique(),
@@ -78,6 +79,9 @@ def eeg_effects(measures: pd.DataFrame) -> pd.DataFrame:
                     contrast["contrast_c:response"] = -0.5 if effect == "low" else 0.5
             estimate = float(contrast @ fit.fe_params)
             se = float(np.sqrt(contrast.to_numpy() @ cov @ contrast.to_numpy()))
+            if not np.isfinite(estimate) or not np.isfinite(se) or se <= 0:
+                rows.append(dict(record, status="unavailable", reason="The fitted contrast or its precision is undefined."))
+                continue
             rows.append(dict(record, status="estimated", toolbox_b=estimate, toolbox_se=se,
                              toolbox_t_ratio=estimate / se, t_ratio_difference=estimate / se - paper_t,
                              direction_matches_paper=bool(np.sign(estimate) == np.sign(paper_t))))

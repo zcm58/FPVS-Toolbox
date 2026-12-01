@@ -47,6 +47,8 @@ The largest original-precision difference occurred at P3, 0.08421 Hz, for partic
 
 The estimated paired reduction while smiling was **0.07745 µV**, with a 95% paired confidence interval of **0.02686 to 0.12804 µV**. The unadjusted two-sided p-value is 0.0034732. Applying a six-comparison Bonferroni multiplier reproduces the inference at .05. The exact published adjusted p-value remains unexplained. In a separate check of 24 article values, 18 agree at the nearest printed digit, five more agree by truncating the final digit, and the adjusted p-value differs under either convention.
 
+The authors’ methods text gives 47.998 seconds for the analysis interval. Their spectral code takes 57 complete oddball cycles, or 47.500 seconds at 512 Hz. The production replay and independent MATLAB calculation agree on the latter interval.
+
 ## Separate raw-waveform check
 
 The original CNT event samples and labels agreed for every one of the 752 onsets across two independent ANT readers. Forty-four participants supplied a usable saved ICA projection or needed no component removal. The original full-channel ICA fits for 002, 032 and 048 could not be recovered from their reviewed files. Those three participants remain in the published spectral comparison.

@@ -10,7 +10,7 @@ import numpy as np
 from threadpoolctl import threadpool_limits
 
 
-def prepare_epochs(bdf, scratch, notify, *, recipe="released_code"):
+def prepare_epochs(bdf, scratch, notify, *, recipe="released_code", retained_start_indices=None):
     """Return 64-channel trials and the interpolation/ICA decisions from one BDF."""
     from pyprep.find_noisy_channels import NoisyChannels
 
@@ -80,10 +80,13 @@ def prepare_epochs(bdf, scratch, notify, *, recipe="released_code"):
             starts = grid_events[grid_events[:, 2] == 10, 0]
             if len(starts) != len(evidence["source_code_10_samples"]):
                 raise ValueError("A sequence marker was lost while resampling.")
-            picked = mne.Epochs(saved, grid_events, event_id=10, tmin=1.667, tmax=41.667,
+            selected = grid_events[grid_events[:, 2] == 10]
+            if retained_start_indices is not None:
+                selected = selected[np.asarray(retained_start_indices, dtype=np.intp)]
+            picked = mne.Epochs(saved, selected, event_id=10, tmin=1.667, tmax=41.667,
                                 baseline=None, picks="eeg", preload=True)
             values = picked.get_data(copy=False)
-            if len(picked) != len(starts) or values.shape[1:] != (64, 10001):
+            if len(picked) != len(selected) or values.shape[1:] != (64, 10001):
                 raise ValueError("An incomplete 40-second sequence prevents alignment with behavioural responses.")
             evidence["resampled_code_10_samples"] = starts.tolist()
             evidence["epoch_start_offset_samples"] = int(round(picked.tmin * 250))

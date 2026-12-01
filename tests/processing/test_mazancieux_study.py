@@ -152,3 +152,64 @@ def test_balanced_eeg_model_recovers_paired_contrasts(monkeypatch):
     diff = means.Correct - means.Incorrect
     estimates = mazancieux_models.eeg_effects(data).set_index("effect")
     np.testing.assert_allclose(estimates.toolbox_b, [diff["1.5%"] - diff["1%"], diff["1%"], diff["1.5%"]], atol=1e-9)
+
+def _alignment_fixture(n=6):
+    from Main_App.validation.mazancieux_alignment import match_blocks
+
+    frame_ms = np.cumsum(np.arange(n) * 200 + 52000)
+    trials = pd.DataFrame({"block": range(n), "PAS": [i % 4 + 1 for i in range(n)],
+                           "accuracy": ["Correct" if i % 3 else "Incorrect" for i in range(n)]})
+    # At 1000 Hz these two clocks have different origins but equal intervals.
+    status = []
+    for i, t in enumerate(frame_ms):
+        status.extend([(t, 0, 10), (t + 45000, 0, 30 + trials.PAS[i]),
+                       (t + 46000, 0, 40 if trials.accuracy[i] == "Correct" else 41),
+                       (t + 47000, 0, 50 + trials.PAS[i])])
+    def align(events, eof=None, response_delta=None):
+        off = frame_ms + 45000
+        if response_delta:
+            idx, delay = response_delta
+            off[idx] += delay
+        return match_blocks(np.asarray(events), frame_ms[-1] + 51000 if eof is None else eof,
+                            1000, trials, frame_ms - 17000, off - 17000)
+    return status, frame_ms, align
+
+
+def test_alignment_keeps_clipped_prefix_and_reports_entire_behaviour_log():
+    status, starts, align = _alignment_fixture()
+    rows, evidence = align(status[:13], eof=starts[3] + 17000)
+    assert evidence["retained_start_indices"] == [0, 1, 2]
+    assert rows.disposition.tolist() == ["included"] * 3 + ["incomplete_eeg_epoch", "no_eeg_start", "no_eeg_start"]
+    assert evidence["missing_or_incomplete_blocks"] == [3, 4, 5]
+    assert evidence["unpaired_source_start_indices"] == []
+
+
+def test_alignment_recovers_leading_or_internal_absent_onset_without_moving_responses():
+    status, _, align = _alignment_fixture()
+    after_leading, leading = align(status[4:])
+    assert leading["retained_behavioural_blocks"] == [1, 2, 3, 4, 5]
+    assert after_leading.disposition[0] == "no_eeg_start"
+    missing_one = [row for i, row in enumerate(status) if i != 8]
+    rows, internal = align(missing_one)
+    assert internal["retained_behavioural_blocks"] == [0, 1, 3, 4, 5]
+    assert rows.disposition[2] == "no_eeg_start" and rows.recorded_pas_code[2] == 33
+    assert rows.loc[3, "source_start_index"] == 2
+
+
+def test_missing_decision_needs_independent_timing_and_contradictions_fail_closed():
+    from Main_App.validation.mazancieux_alignment import AlignmentError
+
+    status, _, align = _alignment_fixture()
+    missing_accuracy = [row for i, row in enumerate(status) if i != 6]
+    rows, _ = align(missing_accuracy)
+    assert rows.disposition[1] == "included" and pd.isna(rows.recorded_accuracy_code[1])
+    rows, audit = align(missing_accuracy, response_delta=(1, 6))
+    assert audit["retained_behavioural_blocks"] == [0, 2, 3, 4, 5]
+    assert rows.disposition[1] == "unconfirmed_missing_accuracy_marker"
+    contradicted = status.copy()
+    contradicted[6] = (status[6][0], 0, 41)
+    with pytest.raises(AlignmentError, match="0 contiguous"):
+        align(contradicted)
+    status, _, align = _alignment_fixture(n=14)
+    with pytest.raises(AlignmentError, match="2 contiguous"):
+        align(status[:4])

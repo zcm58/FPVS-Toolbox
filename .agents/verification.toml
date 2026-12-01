@@ -527,6 +527,21 @@ include = [
 ]
 manual_smoke = ["Open Free Harmonic Clustering from Tools in a visible 1200x800 Main App session. Confirm Setup, Results, and Cluster maps tabs fit without page-level scrolling. In a two-group/two-visit/four-condition project, verify default families contain 4 between-group, 8 within-group visit, and 4 group-change comparisons, with both groups sharing the visit-change family. Review comparisons and confirm exact directions use Visit 1 minus Visit 2 and canonical labels; participant counts are explicitly pending preparation. Enable between-condition comparisons, switch reference/all pairs, and confirm counts and directions. In flat single-group projects verify all condition pairs form one family by default; in single-group repeated projects verify visit changes run without a second group. Review recording exclusions, run a plan, reopen the project and verify plan preferences and exclusions both persist. Confirm Results shows each exact comparison, family Holm p, and interpretation; exploratory/global and full-plan p values remain in details. Filter exploratory findings and confirm the selected comparison opens its original cluster map. Start another plan, cancel during preparation or permutations, and confirm controls remain responsive until the worker exits. Verify new additive bundles include the frozen plan and that previous run files are unchanged. Open a project without a confirmed protocol: verify a specific explanation replaces Loading project design, family choices are hidden, and Open Protocol Settings opens the Protocol tab. Confirm and save the protocol, return to FHC, and verify inspection begins. Cancel inspection or use an unreadable workbook: verify the explanation replaces Loading, Retry loading appears after worker exit, and retry restores family choices after successful inspection. Switch projects and confirm no old family summary remains. Qt execution is CI-only unless a safe visible local session is explicitly approved."]
 
+[scopes.published-studies]
+audits = ["paths", "gui"]
+tests = [
+  "tests/processing/test_published_replay_service.py",
+  "tests/processing/test_baker_target_metrics.py",
+  "tests/processing/test_barnes_published_methods.py",
+  "tests/processing/test_derosa_replay.py",
+  "tests/processing/test_mazancieux_study.py",
+]
+include = ["src/Main_App/validation/**", "src/Main_App/gui/published_study_dialog.py",
+           "src/Main_App/processing/fft_hann_filter.py", "src/Main_App/processing/trimmed_spectral_baseline.py",
+           "src/Main_App/processing/amplitude_spectrum.py", "src/Tools/Stats/analysis/baker_noise.py",
+           "src/Tools/Stats/analysis/derosa_noise.py", "tests/processing/test_published_replay_service.py"]
+manual_smoke = ["With an active disposable project, choose Tools > Reproduce Published Study, select an archive and run one participant. Inspect the returned spectra or regional tables. Cancel another run and confirm no partial run is published."]
+
 [scopes.loreta]
 audits = ["source-localization", "source-localization-refs", "gui", "paths"]
 tests = ["tests/loreta"]

@@ -104,6 +104,11 @@ class PublishedStudyDialog(AppDialog):
         if key == "rifon_2026":
             self.participant.setText("301")
             self.participant.setPlaceholderText("301–320 or all")
+        participant_hints = {
+            "rifon_2026": "Enter 301–320 or all.",
+            "derosa_2022": "Enter an analyzed participant index (1–29), or leave blank for all.",
+        }
+        self.participant.setToolTip(participant_hints.get(key, "Enter a published ID or leave blank for all."))
         self.form.setRowVisible(self.condition, key == "rifon_2026")
         self.recipe.setCurrentIndex(0)
         self.form.setRowVisible(self.recipe, key == "mazancieux_2026")

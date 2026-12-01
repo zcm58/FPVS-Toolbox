@@ -26,7 +26,8 @@ RECIPES = {
 def run_study(input_dir, output_dir, *, participant=None, progress=None, cancelled=None,
               recipe="released_code", completed_runs_root=None) -> dict:
     from .mazancieux_preprocessing import prepare_epochs
-    from .mazancieux_receipts import ALGORITHM_VERSION, copy_verified, identity, write_receipt
+    from .mazancieux_alignment import AlignmentError, read_alignment
+    from .mazancieux_receipts import ALGORITHM_VERSION, PREVIOUS_COMPLETE_VERSION, copy_verified, identity, write_receipt
     from .mazancieux_spectra import condition_results, response_table
 
     source, output = Path(input_dir), Path(output_dir)
@@ -51,6 +52,8 @@ def run_study(input_dir, output_dir, *, participant=None, progress=None, cancell
     behaviour = []
     review_counts = []
     reused = []
+    included_ids = []
+    exclusions = {}
     for position, pid in enumerate(ids):
         def notify(label):
             check()
@@ -64,9 +67,24 @@ def run_study(input_dir, output_dir, *, participant=None, progress=None, cancell
                 raise ValueError(f"{name} differs from the published Mazancieux archive.")
         trials = response_table(source / csv, pid)
         behaviour.append(trials.assign(participant=pid))
+        notify("Match recorded PAS and accuracy markers to behavioural blocks")
+        try:
+            alignment, audit = read_alignment(source / bdf, source / csv, trials)
+        except AlignmentError as exc:
+            if participant is not None:
+                raise
+            exclusions[pid] = str(exc)
+            continue
+        chosen = alignment.loc[alignment.disposition == "included"].reset_index(drop=True)
         folder = output / f"sub-{pid}"
         expected = identity(pid, recipe, {bdf: inputs[bdf], csv: inputs[csv]})
-        if copy_verified(completed_runs_root, folder, expected, check):
+        cached = copy_verified(completed_runs_root, folder, expected, check)
+        if (not cached and audit["retained_behavioural_blocks"] == list(range(len(trials)))
+                and len(chosen) == len(trials) == len(audit["source_code_10_samples"])):
+            # V1 paired complete epochs positionally. Identical imported blocks,
+            # corroborated by both kinds of raw response markers, permit reuse.
+            cached = copy_verified(completed_runs_root, folder, dict(expected, algorithm=PREVIOUS_COMPLETE_VERSION), check)
+        if cached:
             notify("Reused verified EEG and ROI files")
             evidence = json.loads((folder / "preprocessing.json").read_text(encoding="utf-8"))
             measures = pd.read_csv(folder / "roi_snr.csv", dtype={"participant": str, "level": str},
@@ -74,19 +92,29 @@ def run_study(input_dir, output_dir, *, participant=None, progress=None, cancell
             reused.append(pid)
         else:
             with TemporaryDirectory(dir=output, prefix=f".prep-{pid}-") as temp:
-                epochs, channels, evidence = prepare_epochs(source / bdf, Path(temp), notify, recipe=recipe)
-            measures = condition_results(epochs, channels, trials, pid, check)
+                epochs, channels, evidence = prepare_epochs(source / bdf, Path(temp), notify, recipe=recipe,
+                                                           retained_start_indices=audit["retained_start_indices"])
+            measures = condition_results(epochs, channels, chosen, pid, check)
             del epochs
             folder.mkdir(exist_ok=True)
             measures.to_csv(folder / "roi_snr.csv", index=False)
-            trials.assign(event_sample_250hz=evidence["resampled_code_10_samples"]).to_csv(folder / "trial_alignment.csv", index=False)
-            (folder / "preprocessing.json").write_text(json.dumps(evidence, indent=2), encoding="utf-8")
-            write_receipt(folder, expected, check)
-        review_counts.append({"participant": pid, "sequences": len(trials),
+        if evidence["source_code_10_samples"] != audit["source_code_10_samples"]:
+            raise ValueError("Measured EEG epoch identity differs from the independent Status-channel evidence.")
+        indices = alignment["source_start_index"]
+        samples = dict(enumerate(evidence["resampled_code_10_samples"]))
+        alignment["event_sample_250hz"] = pd.array(indices.map(samples), dtype="Int64")
+        alignment.to_csv(folder / "trial_alignment.csv", index=False)
+        evidence["trial_alignment"] = audit
+        (folder / "preprocessing.json").write_text(json.dumps(evidence, indent=2), encoding="utf-8")
+        write_receipt(folder, expected, check)
+        included_ids.append(pid)
+        review_counts.append({"participant": pid, "sequences": len(chosen), "behaviour_blocks": len(trials),
                               "interpolated_channels": len(evidence["interpolated_channels"]),
                               "excluded_ica_components": len(evidence["ica_excluded_components_zero_based"])})
         results.append(measures)
     check()
+    if not results:
+        raise AlignmentError(f"No participant had a verifiable EEG/behaviour alignment: {exclusions}")
     combined = pd.concat(results, ignore_index=True)
     combined.to_csv(output / "roi_snr.csv", index=False)
     summary = pd.DataFrame(review_counts)
@@ -99,14 +127,14 @@ def run_study(input_dir, output_dir, *, participant=None, progress=None, cancell
         notify("Fit published EEG fixed and random effects on the available cohort")
         eeg = eeg_effects(combined)
         eeg.to_csv(output / "eeg_paper_comparison.csv", index=False)
-        checks["EEG_models"] = {"available_n": len(ids), "published_n": 32,
+        checks["EEG_models"] = {"available_n": len(included_ids), "published_n": 32,
                                "statsmodels_version": version("statsmodels"),
                                "paper_effects": len(eeg), "estimated": int(eeg.status.eq("estimated").sum()),
                                "method": "REML mixed models. Reported t ratios divide each coefficient or contrast by its fixed-effect standard error. Published degrees of freedom and p values use lmerTest on 32 participants."}
 
         for field, published in (("interpolated_channels", 6.59), ("excluded_ica_components", 1.38)):
             checks[field] = {"available_cohort_mean": float(summary[field].mean()),
-                             "available_cohort_sd": float(summary[field].std()), "available_n": len(ids),
+                             "available_cohort_sd": float(summary[field].std()) if len(summary) > 1 else None, "available_n": len(included_ids),
                              "published_mean": published, "published_n": 32}
         extra = [f"Behaviour/sub-{pid}/FreqTagStim_sub-{pid}.csv" for pid in PUBLISHED_MISSING_EEG]
         if all((source / name).is_file() for name in extra):
@@ -123,7 +151,7 @@ def run_study(input_dir, output_dir, *, participant=None, progress=None, cancell
             checks["behaviour"] = {"status": "Full behavioural comparison requires both sub-27 and sub-32 task logs."}
     if progress:
         progress(len(ids), len(ids), "Finished individual ROI spectra")
-    return {"participants": ids, "published_cohort_n": 32, "archive_available_n": 30,
+    return {"participants": included_ids, "alignment_exclusions": exclusions, "published_cohort_n": 32, "archive_available_n": 30,
             "published_participants_without_bdf": list(PUBLISHED_MISSING_EEG),
             "input_stage": "Raw BioSemi EEG and behavioural frame logs",
             "source_sha256": inputs, "n_roi_condition_rows": len(combined), "cohort_checks": checks,

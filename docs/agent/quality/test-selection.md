@@ -37,6 +37,7 @@ even when the Qt opt-in environment is set.
 | `updates` | Release selection, download/install backend, packaging syntax | Update dialog/manager and Windows installer smoke |
 | `project-io` | Settings, acquisition/BIDS, discovery, paths, manifests, exact XLSX reads | File dialogs/project workflows |
 | `processing` | MNE admission, order/fingerprints, QC, persistence, crop, runner/exports | Processing-window wiring and workers |
+| `published-studies` | Published-archive identity, numerical replay, alternative methods and missing-data handling | Native study selection, progress, output and cancellation |
 | `pipeline-methods` | Slot replacements, selections/default identity, review/checkpoint/repair, exports, synthetic hardware matrix | Settings save/cancel and worker snapshots |
 | `pipeline-setup` | Detached setup draft, project settings, freshness, protocol and static launch workflow | Guided dialog navigation, save/cancel, guards and fit |
 | `plot-generator` | Config/data helpers, aggregation, FFT/SNR, rendering/exports | Plot Generator page/workflow |

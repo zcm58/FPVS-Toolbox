@@ -2,6 +2,8 @@
 
 This is a headless replication of the released condition-50 amplitude spectrum. It starts from the published continuous recording, uses the participant's saved decisions, and calls the experimental Toolbox exporter's production `fft_amplitude_v1` method. The study-specific Letswave operations run in the adapter in this directory. Normal interactive processing and marker admission retain their own contracts. [Rifon et al.](https://doi.org/10.1016/j.cortex.2026.01.011) · [Archive](https://osf.io/jxezd/) · [Participant 301 condition-50 processing history](https://osf.io/jxezd/files/osfstorage/68c199c3eeac9d40b35d844e) · [Released amplitudes](https://osf.io/jxezd/files/osfstorage/68c199c3738fb9ab8503554f)
 
+The [Experiment 2 cohort record](RIFON_COHORT.md) covers both conditions in 19 raw recordings, participant 307’s damaged release, and the separate 20-person group comparison.
+
 ## Result
 
 OpenFPVS accepts the precision demonstrated below as numerical equivalence for participant 301's tested amplitude spectra. This decision covers the archived amplitude analysis at the specified frequencies and storage precision. [Public precision check and figure](https://openfpvs.com/software/toolbox/validation#rifon-spectrum-validation)
