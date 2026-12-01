@@ -1,0 +1,305 @@
+{
+  "published_match_candidate": {
+    "method": "five_terms_20_after_trimming_post_hoc",
+    "evidence": "reference-informed sensitivity",
+    "interpretation": "First six harmonic orders excluding base, offsets 2\u201312 per side, remove one pooled minimum and maximum."
+  },
+  "primary_method": "toolbox_16_retained",
+  "primary_harmonics_hz": [
+    1.2,
+    2.4,
+    3.6,
+    4.8,
+    7.2,
+    8.4
+  ],
+  "five_term_sensitivity_hz": [
+    1.2,
+    2.4,
+    3.6,
+    4.8,
+    7.2
+  ],
+  "participants": [
+    "301",
+    "302",
+    "303",
+    "304",
+    "305",
+    "306",
+    "308",
+    "309",
+    "310",
+    "311",
+    "312",
+    "313",
+    "314",
+    "315",
+    "316",
+    "317",
+    "318",
+    "319",
+    "320"
+  ],
+  "participants_using_deposited_spectra": [],
+  "baseline_interpretations": {
+    "five_terms_toolbox_16_retained": {
+      "means_uV": {
+        "left": 0.14114679966259888,
+        "right": 0.3512577571715145,
+        "letters": 0.16300731183010678,
+        "digits": 0.3293972450040064
+      },
+      "standard_errors_uV": {
+        "left": 0.030621659627545265,
+        "right": 0.050061700726201905,
+        "letters": 0.0467033470029145,
+        "digits": 0.05103046244748932
+      },
+      "effects": {
+        "hemisphere": {
+          "F": 36.08986767883748,
+          "df": [
+            1,
+            18
+          ],
+          "p": 1.1098581340862355e-05,
+          "partial_eta_squared": 0.6672204837535135
+        },
+        "condition": {
+          "F": 7.087710559349703,
+          "df": [
+            1,
+            18
+          ],
+          "p": 0.01587149433958006,
+          "partial_eta_squared": 0.2825172325941177
+        },
+        "interaction": {
+          "F": 2.1882172919857847,
+          "df": [
+            1,
+            18
+          ],
+          "p": 0.15635862659283714,
+          "partial_eta_squared": 0.10839081333122226
+        }
+      }
+    },
+    "five_terms_20_candidates_18_retained": {
+      "means_uV": {
+        "left": 0.14012311603744115,
+        "right": 0.3484923693280891,
+        "letters": 0.1613838862035432,
+        "digits": 0.327231599161987
+      },
+      "standard_errors_uV": {
+        "left": 0.030889506043312687,
+        "right": 0.0497299012867967,
+        "letters": 0.046424095451028734,
+        "digits": 0.05131997897089939
+      },
+      "effects": {
+        "hemisphere": {
+          "F": 35.667429733776366,
+          "df": [
+            1,
+            18
+          ],
+          "p": 1.1930316537210103e-05,
+          "partial_eta_squared": 0.664601042209565
+        },
+        "condition": {
+          "F": 6.979809615454708,
+          "df": [
+            1,
+            18
+          ],
+          "p": 0.016568845993335496,
+          "partial_eta_squared": 0.27941804693084543
+        },
+        "interaction": {
+          "F": 2.3275048776036615,
+          "df": [
+            1,
+            18
+          ],
+          "p": 0.14448441645809346,
+          "partial_eta_squared": 0.11450027396958337
+        }
+      }
+    },
+    "five_terms_20_after_trimming_post_hoc": {
+      "means_uV": {
+        "left": 0.14335640912226955,
+        "right": 0.34872791416844556,
+        "letters": 0.16175285862343097,
+        "digits": 0.3303314646672841
+      },
+      "standard_errors_uV": {
+        "left": 0.030742371045799164,
+        "right": 0.04959905709588125,
+        "letters": 0.046350803632074854,
+        "digits": 0.05111763772876266
+      },
+      "effects": {
+        "hemisphere": {
+          "F": 34.967686124305686,
+          "df": [
+            1,
+            18
+          ],
+          "p": 1.3464959082276671e-05,
+          "partial_eta_squared": 0.6601701656788024
+        },
+        "condition": {
+          "F": 7.252115137652491,
+          "df": [
+            1,
+            18
+          ],
+          "p": 0.014871815066690447,
+          "partial_eta_squared": 0.2871884235486924
+        },
+        "interaction": {
+          "F": 2.2067333192673866,
+          "df": [
+            1,
+            18
+          ],
+          "p": 0.15471335578703152,
+          "partial_eta_squared": 0.10920782119508834
+        }
+      }
+    },
+    "toolbox_16_retained": {
+      "means_uV": {
+        "left": 0.1627465464663739,
+        "right": 0.37080894536442527,
+        "letters": 0.1938118842472356,
+        "digits": 0.33974360758356353
+      },
+      "standard_errors_uV": {
+        "left": 0.03362420163642753,
+        "right": 0.04954141751183415,
+        "letters": 0.04732608072071884,
+        "digits": 0.05095268729839604
+      },
+      "effects": {
+        "hemisphere": {
+          "F": 30.53979465351863,
+          "df": [
+            1,
+            18
+          ],
+          "p": 3.0159024049045087e-05,
+          "partial_eta_squared": 0.6291702482780243
+        },
+        "condition": {
+          "F": 5.43338545485176,
+          "df": [
+            1,
+            18
+          ],
+          "p": 0.03158104465297398,
+          "partial_eta_squared": 0.2318651509112955
+        },
+        "interaction": {
+          "F": 3.889411661306856,
+          "df": [
+            1,
+            18
+          ],
+          "p": 0.06415665238507501,
+          "partial_eta_squared": 0.17768461398083313
+        }
+      }
+    },
+    "20_candidates_18_retained": {
+      "means_uV": {
+        "left": 0.1617891843621834,
+        "right": 0.3675618044039142,
+        "letters": 0.19169783894768713,
+        "digits": 0.3376531498184104
+      },
+      "standard_errors_uV": {
+        "left": 0.03389694714831829,
+        "right": 0.049390332576588675,
+        "letters": 0.04718968458162601,
+        "digits": 0.051236927947791375
+      },
+      "effects": {
+        "hemisphere": {
+          "F": 29.682293197471406,
+          "df": [
+            1,
+            18
+          ],
+          "p": 3.556891153716206e-05,
+          "partial_eta_squared": 0.6225013774934268
+        },
+        "condition": {
+          "F": 5.387857749021087,
+          "df": [
+            1,
+            18
+          ],
+          "p": 0.0322152207864872,
+          "partial_eta_squared": 0.2303698699914745
+        },
+        "interaction": {
+          "F": 4.125277952861966,
+          "df": [
+            1,
+            18
+          ],
+          "p": 0.0572831549105694,
+          "partial_eta_squared": 0.1864508984542881
+        }
+      }
+    },
+    "six_terms_20_after_trimming_post_hoc": {
+      "means_uV": {
+        "left": 0.16532927914329273,
+        "right": 0.3678313511702311,
+        "letters": 0.19249455619707806,
+        "digits": 0.34066607411644584
+      },
+      "standard_errors_uV": {
+        "left": 0.0337416432029291,
+        "right": 0.04913474135069407,
+        "letters": 0.047184500825575466,
+        "digits": 0.05095414083012433
+      },
+      "effects": {
+        "hemisphere": {
+          "F": 29.433317812221503,
+          "df": [
+            1,
+            18
+          ],
+          "p": 3.7335930706766505e-05,
+          "partial_eta_squared": 0.6205199039363385
+        },
+        "condition": {
+          "F": 5.5819451576747845,
+          "df": [
+            1,
+            18
+          ],
+          "p": 0.029608583910424993,
+          "partial_eta_squared": 0.23670418705295526
+        },
+        "interaction": {
+          "F": 3.9558055097059905,
+          "df": [
+            1,
+            18
+          ],
+          "p": 0.06212960679764222,
+          "partial_eta_squared": 0.18017127670206634
+        }
+      }
+    }
+  }
+}

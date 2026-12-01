@@ -535,6 +535,7 @@ tests = [
   "tests/processing/test_barnes_published_methods.py",
   "tests/processing/test_derosa_replay.py",
   "tests/processing/test_mazancieux_study.py",
+  "tests/processing/test_mazancieux_inference.py",
 ]
 include = ["src/Main_App/validation/**", "src/Main_App/gui/published_study_dialog.py",
            "src/Main_App/processing/fft_hann_filter.py", "src/Main_App/processing/trimmed_spectral_baseline.py",

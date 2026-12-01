@@ -45,7 +45,7 @@ The largest original-precision difference occurred at P3, 0.08421 Hz, for partic
 | Paired test of this pose contrast | t(46) = 3.08148 | 3.08 |
 | Two-sided post hoc p, Bonferroni across six pose contrasts | 0.02084 | 0.018 |
 
-The estimated paired reduction while smiling was **0.07745 µV**, with a 95% paired confidence interval of **0.02686 to 0.12804 µV**. The unadjusted two-sided p-value is 0.0034732. Applying a six-comparison Bonferroni multiplier reproduces the inference at .05. The exact published adjusted p-value remains unexplained. In a separate check of 24 article values, 18 agree at the nearest printed digit, five more agree by truncating the final digit, and the adjusted p-value differs under either convention.
+The estimated paired reduction while smiling was **0.07745 µV**, with a 95% paired confidence interval of **0.02686 to 0.12804 µV**. Applying the six-comparison Bonferroni adjustment to the full two-sided p-value of 0.0034732 gives 0.02084. Both that result and the published 0.018 are significant at .05. Rounding the unadjusted value to .003 before multiplying by six would give .018. The public materials do not establish whether that happened. In a separate check of 24 article values, 18 agree at the nearest printed digit, five more agree by truncating the final digit, and the adjusted p-value differs under either convention applied at the end of the calculation.
 
 The authors’ methods text gives 47.998 seconds for the analysis interval. Their spectral code takes 57 complete oddball cycles, or 47.500 seconds at 512 Hz. The production replay and independent MATLAB calculation agree on the latter interval.
 

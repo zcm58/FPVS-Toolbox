@@ -21,10 +21,26 @@ python -m Main_App.validation barnes_2021 EXTRACTED_EEG_FOLDER TOOLBOX_PROJECT
 python -m Main_App.validation mazancieux_2026 ARCHIVE_FOLDER TOOLBOX_PROJECT --participant 3 --recipe paper_order_100hz
 ```
 
+## Which ordinary project methods do the studies exercise?
+
+**Reproduce Published Study** uses a fixed study recipe. The active project supplies the results folder. To configure an ordinary recording, open **Settings → Processing → Guided setup**. The table identifies the calculations the two routes share.
+
+| Study | Ordinary Toolbox calculation exercised | What the study recipe supplies |
+| --- | --- | --- |
+| Baker | The default time-domain repetition mean and doubled amplitude FFT, followed by the registered **Spectra & responses → Target-frequency baseline → Baker et al.** method (`baker_side_max_v1`). The comparison uses baseline-corrected amplitude (BCA). | Author-reviewed epochs, a 61-channel average reference, a 57-cycle crop, fixed oddball and base harmonics, regions and group contrasts. |
+| Barnes | The filter functions behind **Temporal & mains filters → Filter design → FFT bandpass · Letswave 6** (`fft_hann_lw6_v1`), the default repetition mean and amplitude FFT, and the standard per-channel SNR and local Z calculation. | The archive recipe supplies onset, crop, linear resampling, reference and noise-bin indices, then converts Z to the sample-SD convention. The article's alternate noise rule and the individual ranks are study-specific. |
+| De Rosa | The pooled baseline function (`trimmed_neighbor_mean`) behind **Spectra & responses → Target-frequency baseline → De Rosa et al.**, and the Stats repeated-measures ANOVA. | The archive supplies amplitudes. The replay skips the FFT, preserves the deposited precision, and uses four fixed harmonics per response and the authors’ regions. The **Undoubled magnitude** choice has a separate waveform test. |
+| Rifon | The default doubled amplitude FFT and, for the standard baseline variant, the ordinary per-channel BCA calculation (`compute_qc14_standard_metrics`). | Letswave decimation before filtering, reconstructed filter widths, saved ICA matrices and component decisions, named repair donors, trial averaging and fixed response bins. The wider baseline variants are separate calculations. |
+| Mazancieux | Both recipes run in the installed study service. Neither calls a registered Guided setup processing method. | Frame-log alignment, PyPREP channel screening, FastICA with frontal-channel correlation, and Hann-windowed Welch **power** SNR at 1.2 and 6 Hz. |
+
+The default mean and FFT above use `float64_repetition_mean_v1` and `fft_amplitude_v1`. Headless tests separately follow saved Baker and De Rosa choices into ordinary condition exports and check the Barnes filter on a recording with a discontinuity. [Baker export test](../../../tests/processing/test_baker_target_metrics.py) · [De Rosa export and normalization tests](../../../tests/processing/test_derosa_replay.py) · [Barnes filter test](../../../tests/processing/test_barnes_published_methods.py)
+
+The full default route from recording admission to project export, Guided setup ICA fitting and review, automatic cohort harmonic selection, and arbitrary combinations of pipeline settings remain outside these five archive comparisons. [Project method definitions](../architecture/pipeline-methods.md)
+
 ## Interpreting agreement
 
 Report the starting signal, retained participants and trials, source and Toolbox precision, frequency grid, maximum absolute difference and denominator. Compare the measured differences with the storage precision or the number of printed digits. Assess the effect estimate and statistical conclusion separately. A matching conclusion alone cannot establish matching amplitudes. SNR, F statistics and p-values each have their own scale. No universal microvolt threshold applies to them.
 
 An amplitude-spectrum comparison begins after any repairs already present in the input. A separate raw-waveform comparison is needed to validate ICA, channel interpolation or the treatment of a boundary sample. An unreleased recording or review decision remains missing. Descriptive agreement on the available subset cannot certify a published full-cohort result.
 
-The production desktop and command line generate the scientific outputs. The historical [Baker MATLAB comparison](../../../scripts/replication/BAKER.md) and [Rifon Letswave comparison](../../../scripts/replication/README.md) describe independent reference audits.
+The production desktop and command line generate the scientific outputs. The [independent study comparisons](../../../scripts/replication/INDEPENDENT.md) include downloadable group tables, the available-data denominators and the effects that differed. The historical [Baker MATLAB comparison](../../../scripts/replication/BAKER.md) and [Rifon Letswave comparison](../../../scripts/replication/README.md) document the reference calculations.
