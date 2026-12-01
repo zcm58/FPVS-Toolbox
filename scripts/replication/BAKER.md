@@ -2,6 +2,19 @@
 
 Baker, Van der Donck, Boets and Korb tested whether posing a smile changes the neural response to emotional faces in a 6 Hz stream. This validation compares the experimental Toolbox repetition average and amplitude FFT to the authors' MATLAB analysis, starting from the reviewed EEG epochs named in the study's reproduction instructions. [Paper](https://doi.org/10.1037/emo0001514) · [Open-access article](https://repository.essex.ac.uk/40033/1/2025-94988-001.pdf) · [Raw recordings](https://osf.io/z3qf4/) · [Reviewed epochs](https://osf.io/syp3d/) · [Author scripts](https://osf.io/pn245/)
 
+## Can I reproduce this from the desktop?
+
+The full Baker analysis requires the [replay commands below](#reproduce-the-two-implementations). This applies to the [v3.1.2 installer](https://github.com/zcm58/FPVS-Toolbox/releases/tag/v3.1.2) and to the experimental Guided Setup checked for this validation.
+
+| Step | What a Toolbox user can do |
+| --- | --- |
+| Open the published data | The authors supply reviewed, epoched EEGLAB `.set` files, including one with a separate `.fdt`. They are outside the desktop project's supported inputs. The [Baker replay](baker_cohort.py) reads those reviewed trials, preserving the researchers' artifact decisions. The later [ANT marker diagnostic](../../src/Main_App/io/verify_ant_ttl.py) reads event codes from the original `.cnt` recordings through a separate command-line workflow. |
+| Compute spectra | **Start Processing** runs repetition averaging and the amplitude FFT on eligible Toolbox projects. The Baker replay calls the same functions after reproducing the study's common-average reference and 57-cycle crop. [Released averaging and FFT code](https://github.com/zcm58/FPVS-Toolbox/blob/v3.1.2/src/Main_App/exports/post_process.py#L223-L245) |
+| Select harmonics and estimate responses | On eligible projects, **Settings → Harmonic Selection and Summation → Fixed / preregistered harmonic domain → Exact frequency list** can specify Baker's five oddball frequencies. The replay also reproduces Baker's separate base-frequency sum and noise calculation. Applying the desktop's standard baseline instead changed an individual summed response by as much as **0.11505 µV** in this cohort. |
+| Obtain the published group tests | Toolbox provides region-of-interest summaries and exports for statistical analysis. The [comparison script](baker_compare.py) calculates the paper's repeated-measures ANOVA, planned paired contrast, and six-comparison Bonferroni adjustment from the study-specific participant values. |
+
+For the corresponding Letswave workflow, see the [participant-level Rifon validation](README.md#desktop-workflow). The [OpenFPVS Toolbox guide](https://openfpvs.com/docs/toolbox#published-study-checks) summarizes both studies.
+
 ## Data and measurement
 
 The raw archive contains 53 ANT recordings. We kept the 47 IDs in the authors' analysis and preserved their electrode repairs, component exclusions and trial rejections through their saved EEG. The six exclusions were 003, 015 and 023 for EEG quality and 027, 035 and 040 for task performance. Four conditions crossed an angry or happy oddball with a neutral or smiling pose. All 47 participants contribute to each condition and all three regions. The archive provides the data and scripts needed to regenerate its individual endpoints. The numerical MATLAB arrays used here were regenerated independently. Published values in the comparison come from the article.

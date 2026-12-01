@@ -20,6 +20,12 @@ The raw-amplitude comparison covers all 72 retained channels and all 15,360 rele
 
 The oddball frequencies are 1.2, 2.4, 3.6, 4.8, 7.2 and 8.4 Hz. The base is 6 Hz. Of the 79,067 unequal rounded amplitudes, 78,090 are at or above 105 Hz. The largest error in that range is 2.33 × 10⁻¹⁰ µV. There are 5,541 frequency bins with exact agreement across every channel. These results apply to this participant's uncorrected amplitudes. The paper's group-level baseline-corrected sums require additional participants and analysis steps.
 
+## Desktop workflow
+
+The Rifon replay requires the [commands below](#reproduce). The desktop GUI runs an amplitude FFT for supported project recordings. The scripts here read the study's Letswave 5/6 header and MATLAB signal files, apply the saved ICA matrices and electrode repairs, reconstruct the early filters, and compare every released bin. These steps have no end-to-end desktop workflow in [v3.1.2](https://github.com/zcm58/FPVS-Toolbox/releases/tag/v3.1.2) or the experimental Guided Setup. Selecting components from a new ICA fit would not restore Rifon's original decomposition.
+
+The [Baker full-cohort report](BAKER.md#can-i-reproduce-this-from-the-desktop) identifies which of its steps use the same desktop processing code and which require the study replay.
+
 ## Decisions and filter evidence
 
 1. The raw header reports 2,048 Hz. The initial Letswave 6 import filename identifies a preceding Letswave 5 downsample to 512 Hz, band-pass and notch. Experiment 1 describes 0.1–100 Hz FFT filtering. Experiment 2 section 3.3 gives 6/1.2 Hz stimulation, while the release provides no settings file for its initial filters. The reconstruction uses whole-record FFT filtering after factor-four stride decimation. [Paper, §§2.4 and 3.3](https://research.dial.uclouvain.be/server/api/core/bitstreams/9fe56a91-8b85-47d1-8a48-ad759f65918e/content)
