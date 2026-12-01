@@ -1,6 +1,7 @@
 """Zero-phase FFT bandpass with the Letswave 6 frequency grid and Hann ramps."""
 from __future__ import annotations
 
+
 def bandpass_mask(n, rate, high_pass, low_pass):
     """Return real-FFT gains for an unpadded contiguous signal segment."""
     import numpy as np

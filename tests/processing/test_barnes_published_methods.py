@@ -8,7 +8,7 @@ import pytest
 from Main_App.processing.fft_hann_filter import bandpass_mask, filter_segment
 from Main_App.processing.pipeline_plan import default_pipeline_config, resolve_pipeline_plan
 from Main_App.processing.temporal_filters import FFT_HANN_METHOD, filter_edge_version
-from Main_App.validation.barnes import SCALP, _input_trials, _summaries
+from Main_App.validation.barnes import SCALP, _article_rank_z, _input_trials, _summaries
 
 
 def test_opt_in_fft_filter_uses_the_same_kernel_and_respects_discontinuities():
@@ -61,3 +61,11 @@ def test_barnes_rejects_incomplete_or_duplicate_trials(tmp_path):
     (tmp_path / "copy/p02_trial01_facesScram.bdf").touch()
     with pytest.raises(ValueError, match="Duplicate"):
         _input_trials(tmp_path, [2])
+
+
+def test_barnes_article_rank_skips_adjacent_and_removes_only_one_flank():
+    z = np.arange(23, dtype=float)
+    z[10:13] = (90, 21.5, 95)
+    assert _article_rank_z(z)
+    z[0] = 22
+    assert not _article_rank_z(z)

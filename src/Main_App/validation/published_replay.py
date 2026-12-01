@@ -52,8 +52,8 @@ def run_published_replay(
 ) -> Path:
     """Run one supported published study and return the completed directory.
 
-    Baker takes the extracted reviewed EEGLAB folder; Rifon takes an extracted folder
-    containing its four published input files. No network or MATLAB process is used.
+    Input folders contain the original archive files for the selected participants.
+    Study methods execute locally inside the installed Toolbox package.
     Cancellation raises concurrent.futures.CancelledError and discards the unfinished run.
     """
     def checkpoint():
@@ -78,8 +78,6 @@ def run_published_replay(
         raise ValueError("Select an extracted archive folder and a project containing project.json.")
     if study_id == "baker_2025":
         ids = _baker_ids(participant)
-        if str(condition) != "50":
-            raise ValueError("Baker always replays the four published conditions together.")
         names = [name for name in BAKER_FILES if name[:3] in ids]
         missing = [name for name in names if not (source / name).is_file()]
         if missing:

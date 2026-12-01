@@ -97,8 +97,17 @@ def _paper_metrics(data, index):
     return [(data[:, index] / mean).mean(), ((data[:, index] - mean) / sd).mean()]
 
 
+def _article_rank_z(z_profile):
+    """Compare the center with 19 flank z-scores after the article's exclusions."""
+    # Input positions span offsets -11..11. Omit the two adjacent bins and the
+    # largest of the remaining 20 flanks. A tie for the retained maximum fails.
+    flanks = np.r_[z_profile[:10], z_profile[13:]]
+    return bool(z_profile[11] > np.partition(flanks, -2)[-2])
+
+
 def _summaries(amplitudes, frequency, *, paper_noise=False):
     rows = []
+    extent = 11 if paper_noise else 10
     for roi, labels in REGIONS.items():
         channels = [SCALP.index(label) for label in labels]
         data = amplitudes[channels]
@@ -107,7 +116,7 @@ def _summaries(amplitudes, frequency, *, paper_noise=False):
         for target in targets:
             center = int(np.abs(frequency - target).argmin())
             values = []
-            for index in range(center - 10, center + 11):
+            for index in range(center - extent, center + extent + 1):
                 if paper_noise:
                     values.append(_paper_metrics(data, index))
                     continue
@@ -122,9 +131,13 @@ def _summaries(amplitudes, frequency, *, paper_noise=False):
                                np.mean([m.local_z for m in metrics]) * np.sqrt(15 / 16)])
             windows.append(values)
         profile = np.mean(windows, axis=0)
-        flags = (profile[10] > np.max(np.delete(profile, 10, axis=0), axis=0)).tolist()
-        rows.append({"region": roi, "snr": float(profile[10, 0]), "z_score": float(profile[10, 1]),
-                     "highest_snr": flags[0], "highest_z": flags[1]})
+        window = profile[extent-10:extent+11]
+        flags = (window[10] > np.max(np.delete(window, 10, axis=0), axis=0)).tolist()
+        row = {"region": roi, "snr": float(window[10, 0]), "z_score": float(window[10, 1]),
+               "highest_snr": flags[0], "highest_z": flags[1]}
+        if paper_noise:
+            row["article_rank_z"] = _article_rank_z(profile[:, 1])
+        rows.append(row)
     return rows
 
 
@@ -182,7 +195,7 @@ def run_study(input_dir, output_dir, *, participant=None, progress=None, cancell
                 methods=["LW6 FFT bandpass 0.1–100 Hz, widths 0.01 and 1 Hz", "linear resampling",
                          "64-channel average reference", "repetition average", "amplitude FFT",
                          "local noise offsets ±2…10 with one minimum and maximum removed"],
-                individual_rank="Centered 21-bin profiles averaged over ROI and oddball harmonics; SNR and z exported separately.")
+                individual_rank="The archive ranks contiguous 21-bin SNR profiles. The article_noise tables also rank z against 19 flanks after skipping adjacent bins and dropping the highest flank.")
 
 
 def _group_results(rows):
@@ -192,7 +205,10 @@ def _group_results(rows):
             cell = [r for r in rows if r["condition"] == condition and r["region"] == region]
             snr = np.array([r["snr"] for r in cell])
             test = wilcoxon(snr - 1, alternative="greater", method="exact")
-            groups.append(dict(condition=condition, region=region, n=len(snr), median=np.median(snr),
-                               sd=snr.std(ddof=1), wilcoxon_v=test.statistic, p_greater=test.pvalue,
-                               highest_snr=sum(r["highest_snr"] for r in cell), highest_z=sum(r["highest_z"] for r in cell)))
+            summary = dict(condition=condition, region=region, n=len(snr), median=np.median(snr),
+                           sd=snr.std(ddof=1), wilcoxon_v=test.statistic, p_greater=test.pvalue,
+                           highest_snr=sum(r["highest_snr"] for r in cell), highest_z=sum(r["highest_z"] for r in cell))
+            if "article_rank_z" in cell[0]:
+                summary["article_rank_z"] = sum(r["article_rank_z"] for r in cell)
+            groups.append(summary)
     return groups

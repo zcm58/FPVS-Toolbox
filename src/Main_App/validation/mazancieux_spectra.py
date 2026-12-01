@@ -24,6 +24,8 @@ def response_table(path, participant):
     if contrast.isna().any():
         raise ValueError("Unexpected stimulus contrast in the behavioural log.")
     return pd.DataFrame({"block": answers["block_num"], "contrast": contrast + "%",
+                         "correct_response": answers["correct_response"].astype(int),
+                         "decision_response": answers["decision_resp"].astype(int),
                          "PAS": answers["pas_resp"].astype(int) - 48,
                          "accuracy": np.where(answers["decision_resp"] == answers["correct_response"], "Correct", "Incorrect"),
                          "confidence": answers["conf_resp"].astype(int) - 48})

@@ -10,8 +10,27 @@ import pytest
 
 from Main_App.validation import mazancieux_models, mazancieux_receipts
 from Main_App.validation.mazancieux import PUBLISHED_MISSING_EEG, RECORDINGS, run_study
+from Main_App.validation.mazancieux_behavior import discrimination_sensitivity
 from Main_App.validation.mazancieux_preprocessing import prepare_epochs
 from Main_App.validation.mazancieux_spectra import ROIS, condition_results, response_table, target_snr
+
+
+def test_discrimination_uses_decision_classes_and_tests_participants():
+    from statistics import NormalDist
+
+    rows = []
+    for i in range(3):
+        for high, contrast in enumerate(("1%", "1.5%")):
+            for stimulus, count in ((102, i + 1), (104, i + 3 + high)):
+                rows.extend((i, contrast, stimulus, 104 if trial < count else 102, 4) for trial in range(7))
+            rows.append((i, contrast, 104, 104, 5))
+    trials = pd.DataFrame(rows, columns=["participant", "contrast", "correct_response", "decision_response", "confidence"])
+    subjects, tests = discrimination_sensitivity(trials)
+    expected = np.array([NormalDist().inv_cdf((i + 3.5) / 8) - NormalDist().inv_cdf((i + 1.5) / 8)
+                         for i in range(3)])
+    np.testing.assert_allclose(subjects.loc[subjects.contrast == "1%", "d_prime"], expected)
+    assert subjects.omitted_ratings.eq(1).all()
+    assert tests.iloc[0].toolbox_t == pytest.approx(expected.mean() * np.sqrt(3) / expected.std(ddof=1))
 
 
 def test_welch_snr_matches_independent_hann_dft_and_rms_of_powers():
@@ -65,6 +84,7 @@ def test_preprocessing_order_and_single_precision_epoch_grid(tmp_path, monkeypat
     data = np.random.default_rng(21).normal(0, 1e-6, (65, 45 * sf))
     data[-1] = 0
     data[-1, sf:sf + 4] = 10
+    data[-1, 43 * sf:43 * sf + 4] = 10
     raw = mne.io.RawArray(data, mne.create_info([*chs, "Status"], sf, ["eeg"] * 64 + ["stim"]), verbose=False)
     monkeypatch.setattr(mne.io, "read_raw_bdf", lambda *_, **__: raw)
     calls = []
@@ -95,10 +115,12 @@ def test_preprocessing_order_and_single_precision_epoch_grid(tmp_path, monkeypat
             return [], [np.zeros(64), np.zeros(64)]
     monkeypatch.setattr(find_noisy_channels, "NoisyChannels", Detector)
     monkeypatch.setattr(mne.preprocessing, "ICA", ICA)
-    epochs, names, receipt = prepare_epochs("test.bdf", tmp_path, lambda _: None, recipe=recipe)
+    epochs, names, receipt = prepare_epochs("test.bdf", tmp_path, lambda _: None, recipe=recipe,
+                                             retained_start_indices=[0])
     assert calls == operations
     assert epochs.shape == (1, 64, 10001) and names == chs
-    assert receipt["source_code_10_samples"] == [256] and receipt["resampled_code_10_samples"] == [250]
+    assert receipt["source_code_10_samples"] == [256, 43 * 256]
+    assert receipt["resampled_code_10_samples"] == [250, 43 * 250]
     assert receipt["epoch_start_offset_samples"] == 417
 
 
@@ -213,3 +235,46 @@ def test_missing_decision_needs_independent_timing_and_contradictions_fail_close
     status, _, align = _alignment_fixture(n=14)
     with pytest.raises(AlignmentError, match="2 contiguous"):
         align(status[:4])
+
+def test_cohort_retains_other_participant_after_unresolvable_alignment_and_selects_labels(tmp_path, monkeypatch):
+    import hashlib
+    from Main_App.validation import mazancieux, mazancieux_alignment, mazancieux_preprocessing, mazancieux_spectra
+
+    records = {"3": "EEG/3.test.bdf", "14": "EEG/14.test.bdf"}
+    inputs = {}
+    for pid, name in records.items():
+        for rel in (name, f"Behaviour/sub-{pid}/FreqTagStim_sub-{pid}.csv"):
+            dest = tmp_path / rel
+            dest.parent.mkdir(exist_ok=True, parents=True)
+            dest.write_text(rel)
+            inputs[rel] = hashlib.sha256(dest.read_bytes()).hexdigest()
+    monkeypatch.setattr(mazancieux, "FILES", inputs)
+    monkeypatch.setattr(mazancieux, "RECORDINGS", records)
+    status, _, align = _alignment_fixture()
+    rows, audit = align([row for i, row in enumerate(status) if i != 8])
+    monkeypatch.setattr(mazancieux_spectra, "response_table", lambda *_: rows[["block", "PAS", "accuracy"]])
+    def read(bdf, *_):
+        if bdf.name.startswith("3."):
+            raise mazancieux_alignment.AlignmentError("Ambiguous")
+        return rows, audit
+    monkeypatch.setattr(mazancieux_alignment, "read_alignment", read)
+    def preprocess(*_, recipe, retained_start_indices):
+        assert retained_start_indices == [0, 1, 2, 3, 4]
+        samples = audit["source_code_10_samples"]
+        return None, None, {"source_code_10_samples": samples, "resampled_code_10_samples": [s // 4 for s in samples],
+                            "interpolated_channels": [], "ica_excluded_components_zero_based": []}
+    monkeypatch.setattr(mazancieux_preprocessing, "prepare_epochs", preprocess)
+    def measure(epochs, channels, selected, pid, check):
+        assert selected.block.tolist() == [0, 1, 3, 4, 5] and selected.index.tolist() == [0, 1, 2, 3, 4]
+        return pd.DataFrame([{"participant": pid, "contrast": "1%", "dimension": "accuracy", "nominal_hz": 6.0,
+                              "roi": "OCC", "level": "Correct", "snr": 3.0}])
+    monkeypatch.setattr(mazancieux_spectra, "condition_results", measure)
+    out = tmp_path / "results"
+    out.mkdir()
+    report = run_study(tmp_path, out)
+    assert report["participants"] == ["14"] and report["alignment_exclusions"] == {"3": "Ambiguous"}
+    assert report["cohort_checks"]["EEG_models"]["estimated"] == 0
+    assert report["cohort_checks"]["interpolated_channels"]["available_cohort_sd"] is None
+    assert pd.read_csv(out / "sub-14" / "trial_alignment.csv").disposition[2] == "no_eeg_start"
+    assert pd.read_csv(out / "preprocessing_counts.csv").sequences.tolist() == [5]
+    json.dumps(report, allow_nan=False)

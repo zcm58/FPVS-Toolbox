@@ -121,7 +121,7 @@ def run_study(input_dir, output_dir, *, participant=None, progress=None, cancell
     summary.to_csv(output / "preprocessing_counts.csv", index=False)
     checks = {}
     if participant is None:
-        from .mazancieux_behavior import behavioural_contrasts
+        from .mazancieux_behavior import behavioural_contrasts, discrimination_sensitivity
         from .mazancieux_models import eeg_effects
 
         notify("Fit published EEG fixed and random effects on the available cohort")
@@ -143,8 +143,12 @@ def run_study(input_dir, output_dir, *, participant=None, progress=None, cancell
                     raise ValueError(f"{name} differs from the published Mazancieux archive.")
                 inputs[name] = FILES[name]
                 behaviour.append(response_table(source / name, pid).assign(participant=pid))
-            audit = behavioural_contrasts(pd.concat(behaviour, ignore_index=True))
+            all_trials = pd.concat(behaviour, ignore_index=True)
+            audit = behavioural_contrasts(all_trials)
             audit.to_csv(output / "behaviour_paper_comparison.csv", index=False)
+            subjects, sensitivity = discrimination_sensitivity(all_trials)
+            subjects.to_csv(output / "participant_d_prime.csv", index=False)
+            sensitivity.to_csv(output / "d_prime_paper_comparison.csv", index=False)
             checks["behaviour"] = {"participants": 32, "effects": len(audit),
                                    "agree_at_published_precision": int(audit["agrees_at_published_precision"].sum())}
         else:
