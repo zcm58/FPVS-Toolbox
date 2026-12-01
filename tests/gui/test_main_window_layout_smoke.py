@@ -381,11 +381,13 @@ def test_main_window_layout_smoke(tmp_path: Path, qtbot, monkeypatch) -> None:
     file_actions = _menu(win, "fileMenu").actions()
     assert [None if action.isSeparator() else action.text() for action in file_actions] == [
         "Import FPVS Studio Config…",
+        "Import trial recordings…",
         "Review Studio Cohort…",
         "Share study results…",
         "Open Existing Project…",
         "Create Project Manually…",
         "Save Project Settings",
+        "Export regional SNR…",
         None,
         "Settings",
         "Reset Project Processing Cache...",
@@ -395,11 +397,12 @@ def test_main_window_layout_smoke(tmp_path: Path, qtbot, monkeypatch) -> None:
         None,
         "Exit",
     ]
-    assert file_actions[0] is win.actionImportFpvsConfigProject
-    assert file_actions[4] is win.actionCreateNewProject
-    assert file_actions[3] is win.actionOpenExistingProject
-    assert file_actions[8] is win.actionResetProjectProcessingCache
-    assert file_actions[-1] is win.exit_action
+    actions_by_label = {action.text(): action for action in file_actions if not action.isSeparator()}
+    assert actions_by_label["Import FPVS Studio Config…"] is win.actionImportFpvsConfigProject
+    assert actions_by_label["Create Project Manually…"] is win.actionCreateNewProject
+    assert actions_by_label["Open Existing Project…"] is win.actionOpenExistingProject
+    assert actions_by_label["Reset Project Processing Cache..."] is win.actionResetProjectProcessingCache
+    assert actions_by_label["Exit"] is win.exit_action
     assert [action.text() for action in _menu(win, "viewMenu").actions()] == ["Home", "Experiment Library…"]
 
 
