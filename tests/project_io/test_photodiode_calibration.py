@@ -1,9 +1,11 @@
 """Check native sensor calibration against independently encoded physical values."""
+import json
+
 import pytest
 
 from Main_App.io.photodiode_recording import inspect_photodiode_source, review_photodiode
 from tests.bdf_factory import write_bdf
-from tests.test_brain_products_reader import _write_bvcdf
+from tests.test_brain_products_reader import _write_bvcdf, _write_bvrf
 
 
 pytestmark = [pytest.mark.processing, pytest.mark.project_io]
@@ -48,3 +50,25 @@ def test_brainvision_microvolt_symbol_must_have_native_voltage_calibration(tmp_p
         assert result.maximum_uv == pytest.approx(9)
         match, = result.matches
         assert (match.edge_sample, match.latency_ms) == (2, 2)
+
+
+@pytest.mark.parametrize("unit", ["uV", "uv", "UV", "Uv"])
+def test_bvrf_aux_microvolt_aliases_preserve_amplitude_and_latency(tmp_path, unit):
+    path, _ = _write_bvrf(tmp_path)
+    header = json.loads(path.read_text(encoding="utf-8"))
+    sensor, other = header["EEGModality"]["Channels"]
+    sensor.update(Name="Photo", Type="AUX", Unit=unit)
+    # MNE relabels this spelling as µV, but the BVRF reader has no scale for it.
+    other.update(Name="Other", Type="AUX", Unit="μv")
+    path.write_text(json.dumps(header), encoding="utf-8")
+
+    source = inspect_photodiode_source(path)
+    assert source.channels == ("Photo",)
+    result = review_photodiode(
+        path, expected_source=source, channel="Photo", marker_code=1,
+        low_uv=0.25, high_uv=1.5, polarity="rising", min_delay_ms=0, max_delay_ms=3,
+    )
+    # Native counts 0, 2, ..., 18 at 0.5 microvolts/count and 1 kHz.
+    assert (result.minimum_uv, result.maximum_uv) == pytest.approx((0, 9))
+    match, = result.matches
+    assert (match.status, match.marker_sample, match.edge_sample, match.latency_ms) == ("matched", 0, 2, 2)

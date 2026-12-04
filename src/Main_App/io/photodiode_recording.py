@@ -143,10 +143,10 @@ def _source(path, *, channel=None):
             identity = _identity(path.parent, members)
             raw = stack.enter_context(open_brain_products_recording(path, preload=False, synthesize_status=False))
             _require_continuous_source(raw, path)
+            if declared is None:
+                declared = raw.calibrated_voltage_channels
             channels = tuple(name for name, kind in zip(raw.ch_names, raw.get_channel_types(), strict=True)
-                             if name.casefold() != "status" and kind != "stim"
-                             and (name in declared if declared is not None
-                                  else raw._orig_units.get(name) in _VOLT_UNITS | {"μV"}))
+                             if name.casefold() != "status" and kind != "stim" and name in declared)
             width, sfreq, n_samples = len(raw.ch_names), float(raw.info["sfreq"]), int(raw.n_times)
         if initial_header != identity[0]:
             raise OSError("The recording header changed during inspection. Open the source again.")

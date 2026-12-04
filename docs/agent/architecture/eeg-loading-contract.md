@@ -8,6 +8,10 @@ It runs independently of project admission, filtering and epoch creation.
 The source adapter owns marker decoding and unit conversion. The detector
 owns hysteresis and one-to-one matching within the requested delay window.
 
+For BVRF (`.bvrh`), the sensor picker uses the same declared-unit table as
+the sample reader. ASCII `uV`, `uv`, `UV`, and `Uv` all scale by 10⁻⁶ to volts.
+The original unit spelling stays in the source metadata.
+
 The desktop offers marker suggestions from BrainVision stimulus annotations
 or a bounded preview of the beginning of a BioSemi Status channel. Later codes
 can be entered directly. Automatic thresholds use samples from up to sixteen
