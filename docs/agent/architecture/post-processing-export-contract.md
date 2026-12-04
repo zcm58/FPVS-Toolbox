@@ -14,6 +14,16 @@ generation or Stats dependencies.
 
 ## Native Condition Results
 
+When processing starts with a Guided Setup preset, each new result records
+the preset ID, version and changes from its starting settings in spectral
+metadata, the FFT Metadata table and the condition export receipt. A grouped
+trial run also records this information in its run receipt. The full-audit
+Excel workbook lists the applicable settings per recording and condition in
+**Processing Presets**. Regional SNR collects the preset metadata from its
+input results in `method.json`. Both reports use the stored run receipts or
+spectra, so later edits to the open project preserve the original attribution.
+Numerical cache identities use the effective processing settings.
+
 New standard participant/recording-condition outputs use
 `<recording>_<condition>_Results.fpvs`: a small UTF-8 JSON declaration owned by
 `Main_App.io.result_manifest`. It replaces the former XLSX pointer workbook,
@@ -478,9 +488,14 @@ sole current technical-domain owner. For each realized FFT input it combines
 the exact protocol and grid with successfully applied nominal high-pass and
 low-pass edges, Nyquist, and the effective notch mask. The resolver enumerates
 project harmonics through filter/Nyquist support and marks standard metrics
-eligible only when the target and all required QC-14 +/-10-bin candidates are
+eligible only when the target and all candidates for the selected baseline are
 inside the applied passband, above DC, strictly below Nyquist, and outside
-effective notch support. The complete one-sided `FullFFT Amplitude (uV)` stays
+effective notch support. The default QC-14 baseline uses offsets 2–10 per
+side. The opt-in Baker baseline uses offsets 2–12 per side and removes all
+tied maxima on each side separately. Its channel-specific retained list is
+recorded in `Spectral Metric QC`. When no bins survive, that channel's BCA
+and SNR stay missing on the original grid and the finite-value receipt
+counts the skipped BCA cells. The complete one-sided `FullFFT Amplitude (uV)` stays
 available for audit; FullFFT column existence never grants standard-analysis
 eligibility.
 
@@ -763,3 +778,10 @@ an intervening metadata write.
 - Do not change workbook formatting, freeze panes, writer engine behavior, or the rule that omits `FFT and neighbors` when no neighbor rows exist.
 - Do not change the 55-on-bin metadata handling; see `docs/agent/architecture/fft-crop-method.md`. Missing locked FFT crop metadata, `fixed_epoch_fallback`, or off-bin target frequencies must be hard failures, not warnings or nearest-bin fallbacks.
 - Legacy compatibility wrappers have been deleted; runtime callers should use the current shared owner.
+## Regional SNR from project spectra
+
+**File → Export regional SNR** reads original FullFFT amplitudes using the project dataset index. Users choose electrodes, target frequencies, inclusive noise offsets on each side, pooled minimum/maximum removal and the neighboring window for ranking. At each frequency the export divides each electrode's amplitude by its local mean noise before averaging ratios across electrodes and targets. A positive individual rank requires the target to exceed every comparison bin. Each visit, condition and group has its own summary and one-sided signed-rank test against one.
+
+Individual ranking can use local SNR or local Z with sample standard deviation. Users can omit adjacent ranking bins and discard the largest remaining competitor. Group summaries always use regional SNR. Native exports validate every requested target, noise and ranking bin against the realized passband and notches. Historical spreadsheets without usable filter provenance carry that limitation in each response.
+
+The export saves participant responses, group statistics and method settings under `Regional SNR` in the active project. Trial-mapped projects require a completed processing receipt with matching saved settings, native results and digests. Missing electrodes, incomplete windows, zero noise and ambiguous input spectra stop the export before publication.

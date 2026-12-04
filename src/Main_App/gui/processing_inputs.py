@@ -66,6 +66,7 @@ from Main_App.projects.preprocessing_settings import (
 )
 from Main_App.projects.hardware import HARDWARE_SETTINGS_KEYS
 from Main_App.projects import FrequencyProtocolError, validate_protocol_condition_codes
+from Main_App.projects.frequency_protocol import ONSET_ONLY_STATUS
 from Main_App.projects.project_publication import staged_project_edit
 from Main_App.projects.recordings import project_recording_context
 from Main_App.processing.removed_electrode_detection import (
@@ -707,15 +708,20 @@ def build_validated_params(host: Any) -> dict | None:
         normalized.get("line_noise_frequency_hz"),
     )
 
-    event_map = validated_event_map(host, focus_error=True)
+    onset = frequency_protocol.uses_trial_onsets
+    if onset and host.file_mode.get().lower() != "batch":
+        QMessageBox.warning(host, "Batch processing required", "Choose Batch to average the registered trial recordings.")
+        return None
+    event_map = {} if onset else validated_event_map(host, focus_error=True)
     if event_map is None:
         return None
     mapped = frequency_protocol.condition_trigger_maps is not None
-    if not event_map and not mapped:
+    if not event_map and not mapped and not onset:
         QMessageBox.warning(host, "No Events", "Please add at least one event map entry.")
         return None
     try:
-        validate_protocol_condition_codes(frequency_protocol, event_map.values())
+        if not onset:
+            validate_protocol_condition_codes(frequency_protocol, event_map.values())
         if mapped:
             from Main_App.projects.condition_trigger_maps import validate_project_trigger_maps
             validate_project_trigger_maps(host.currentProject)
@@ -953,7 +959,7 @@ def set_controls_enabled(host: Any, enabled: bool) -> None:
 
 
 def update_start_enabled(host: Any) -> None:
-    """Enable Start only when inputs include a complete event-map entry."""
+    """Require one complete source of condition assignments for the selected run scope."""
     btn = getattr(host, "btn_start", None)
     if not btn:
         return
@@ -963,7 +969,14 @@ def update_start_enabled(host: Any) -> None:
     event_map_ready = bool(mapping)
     map_error = ""
     project = getattr(host, "currentProject", None)
-    if getattr(getattr(project, "frequency_protocol", None), "condition_trigger_maps", None) is not None:
+    trials = (getattr(project, "manifest", {}).get("tools") or {}).get("trial_recordings")
+    onset = getattr(getattr(project, "frequency_protocol", None), "status", None) == ONSET_ONLY_STATUS
+    if trials or onset:
+        event_map_ready = bool(trials and onset)
+        if not event_map_ready:
+            map_error = ("Select onset-relative epochs in Guided Setup." if trials
+                         else "Use File → Import trial recordings to register the source files.")
+    elif getattr(getattr(project, "frequency_protocol", None), "condition_trigger_maps", None) is not None:
         from Main_App.projects.condition_trigger_maps import validate_project_trigger_maps
         try:
             validate_project_trigger_maps(project)
@@ -978,13 +991,15 @@ def update_start_enabled(host: Any) -> None:
     if mode == "Single":
         txt = selected_single_file(host)
         ok = (
-            event_map_ready
+            event_map_ready and not trials
             and bool(txt)
             and is_eeg_recording_file(txt)
             and Path(txt).is_file()
         )
         btn.setEnabled(ok)
         reason = "Select an available EEG recording." if event_map_ready and not ok else ""
+        if trials:
+            reason = "Choose Batch to average registered trial recordings."
     else:
         btn.setEnabled(event_map_ready)
         reason = ""

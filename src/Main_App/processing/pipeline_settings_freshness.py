@@ -49,6 +49,21 @@ class PipelineSettingsChangedError(ValueError):
     """A contributing recording predates the selected processing settings."""
 
 
+def saved_run_preset_manifest(project) -> Mapping:
+    """Bind the run to the visible, saved declaration, including a metadata-only preset change."""
+    from Main_App.projects.manifest_store import manifest_file_path
+    from Main_App.projects.pipeline_presets import PRESET_KEY
+
+    live = getattr(project, "manifest", {}) or {}
+    path = getattr(project, "manifest_path", None)
+    if path is None:
+        return live
+    saved = json.loads(manifest_file_path(path, require_existing=True).read_text(encoding="utf-8"))
+    if (saved.get("tools") or {}).get(PRESET_KEY) != (live.get("tools") or {}).get(PRESET_KEY):
+        raise PipelineSettingsChangedError("The processing preset changed in another window. Reopen the project and try again.")
+    return saved
+
+
 def pipeline_settings_identity(manifest: Mapping) -> str:
     """Canonical identity of setup-owned scientific choices, not confirmation."""
     preprocessing = fingerprint_settings(normalize_preprocessing_settings(manifest.get("preprocessing")))

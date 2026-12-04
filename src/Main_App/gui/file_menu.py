@@ -24,6 +24,11 @@ def init_file_menu(self) -> None:
     action_import.triggered.connect(lambda: import_fpvs_config_project(self))
     self.actionImportFpvsConfigProject = action_import
     file_menu.addAction(action_import)
+    from Main_App.gui.trial_recordings_dialog import open_trial_recordings
+    trials = QAction("Import trial recordings…", self)
+    trials.setObjectName("actionImportTrialRecordings")
+    trials.triggered.connect(lambda: open_trial_recordings(self))
+    file_menu.addAction(trials)
     from Main_App.gui.studio_cohort_review import reopen_study_review
     review = QAction("Review Studio Cohort…", self)
     review.triggered.connect(lambda: reopen_study_review(self))
@@ -53,6 +58,15 @@ def init_file_menu(self) -> None:
     action_save = QAction("Save Project Settings", self)
     action_save.triggered.connect(self.saveProjectSettings)
     file_menu.addAction(action_save)
+
+    def export_regional_snr():
+        from Main_App.gui.regional_snr_dialog import open_regional_snr
+        open_regional_snr(self)
+
+    regional_snr = QAction("Export regional SNR…", self)
+    regional_snr.setObjectName("actionExportRegionalSNR")
+    regional_snr.triggered.connect(export_regional_snr)
+    file_menu.addAction(regional_snr)
 
     file_menu.addSeparator()
 

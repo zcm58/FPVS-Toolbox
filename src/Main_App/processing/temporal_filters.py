@@ -12,6 +12,7 @@ if TYPE_CHECKING:
 
 
 FIR_METHOD = "fir_hamming_zero_double_v1"
+FFT_HANN_METHOD = "fft_hann_lw6_v1"
 FIR_EDGE_VERSION = "mne_fir_nominal_edges_v1"
 FIR_TRANSITION_HZ = 0.1
 BUTTERWORTH_ORDERS = {f"butterworth_order{order}_zero_phase_v1": order for order in (2, 4, 6)}
@@ -19,12 +20,13 @@ BUTTERWORTH_ORDERS = {f"butterworth_order{order}_zero_phase_v1": order for order
 
 def temporal_filter_methods() -> tuple[PipelineMethod, ...]:
     from Main_App.processing.pipeline_plan import PipelineMethod
+    from Main_App.processing.fft_hann_filter import apply_to_recording
 
     return tuple(
         PipelineMethod("temporal_filter", method_id, f"Butterworth IIR · order {order} · zero phase",
                        partial(_apply_butterworth, order=order))
         for method_id, order in BUTTERWORTH_ORDERS.items()
-    )
+    ) + (PipelineMethod("temporal_filter", FFT_HANN_METHOD, "FFT bandpass · Letswave 6", apply_to_recording),)
 
 
 def selected_temporal_filter(settings: Mapping[str, Any]) -> str:
@@ -84,7 +86,7 @@ def validate_recording_filter(settings: Mapping[str, Any], source_rate: float | 
     if high is None and low is None:
         return
     method = selected_temporal_filter(settings)
-    if method != FIR_METHOD and method not in BUTTERWORTH_ORDERS:
+    if method not in (FIR_METHOD, FFT_HANN_METHOD) and method not in BUTTERWORTH_ORDERS:
         return
     target = settings.get("downsample_rate", settings.get("downsample"))
     if source_rate is None and settings.get("hardware_platform") == "unicorn":

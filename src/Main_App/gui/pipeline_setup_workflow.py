@@ -85,5 +85,8 @@ def show_pipeline_setup(settings) -> None:
             _set_resume_post_processing_pending(owner, False)
         # Retire the cached Settings controls so they cannot overwrite the saved draft.
         settings.accept()
+        refresh_start = getattr(owner, "_update_start_enabled", None)
+        if callable(refresh_start):
+            refresh_start()
     else:
         refresh_guided_setup_availability(settings)

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QLabel, QHBoxLayout, QVBoxLayout, QWidget
 
 from Main_App.gui.components import make_action_button
@@ -17,6 +18,7 @@ def build_last_run_panel(host, parent: QWidget) -> QWidget:
     layout.setContentsMargins(0, 0, 0, 0)
     layout.setSpacing(4)
     host.last_run_label = QLabel(panel)
+    host.last_run_label.setTextFormat(Qt.PlainText)
     host.last_run_label.setWordWrap(True)
     host.last_run_label.setAccessibleName("Last processing outcome")
     layout.addWidget(host.last_run_label)
@@ -78,6 +80,19 @@ def present_last_run(host, *, success: bool, cancelled: bool = False) -> None:
         str(path) if has_workbook else "Available when the full-audit workbook is generated."
     )
     panel.show()
+
+
+def present_trial_outcome(host, message: str, project, *, success: bool) -> None:
+    """Show a grouped trial result on Home, including when processing finished minimized."""
+    host._last_run_output_folder = str(project.subfolders["excel"])
+    host._last_run_failure_reason = "" if success else message
+    host.last_run_label.setText(message)
+    host.last_run_label.setToolTip(message)
+    host.last_run_results_row.hide()
+    host.last_run_output_button.setEnabled(success)
+    host.last_run_issues_button.setText("View Processing Log")
+    host.last_run_issues_button.setVisible(not success)
+    host.last_run_panel.show()
 
 
 def _share_batch_results(host) -> None:

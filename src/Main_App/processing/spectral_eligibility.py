@@ -18,7 +18,14 @@ from fractions import Fraction
 from functools import lru_cache
 from typing import Any, Iterable, Mapping, Sequence, TypeAlias
 
-from Main_App.processing.temporal_filters import BUTTERWORTH_ORDERS, FIR_EDGE_VERSION
+from Main_App.processing.amplitude_spectrum import UNDOUBLED_SPECTRUM_METHOD
+from Main_App.processing.trimmed_spectral_baseline import (
+    DEROSA_ELIGIBILITY_VERSION, DEROSA_TARGET_METRICS_METHOD, DEROSA_OFFSETS,
+)
+from Main_App.processing.baker_noise_domain import (
+    BAKER_ELIGIBILITY_VERSION, BAKER_TARGET_METRICS_METHOD, baker_candidate_bins,
+)
+from Main_App.processing.temporal_filters import BUTTERWORTH_ORDERS, FFT_HANN_METHOD, FIR_EDGE_VERSION
 from Main_App.projects.frequency_protocol import (
     FrequencyProtocol,
     HarmonicTarget,
@@ -27,6 +34,30 @@ from Main_App.projects.frequency_protocol import (
 )
 
 SPECTRAL_ELIGIBILITY_METHOD_VERSION = "project_filter_qc14_v1"
+_OPT_IN_DOMAINS = {
+    BAKER_TARGET_METRICS_METHOD: BAKER_ELIGIBILITY_VERSION,
+    DEROSA_TARGET_METRICS_METHOD: DEROSA_ELIGIBILITY_VERSION,
+}
+_UNDOUBLED_SUFFIX = "_undoubled"
+_BASELINE_DOMAINS = (SPECTRAL_ELIGIBILITY_METHOD_VERSION, *_OPT_IN_DOMAINS.values())
+_NEAREST_SUFFIX = "_nearest_bin_v1"
+_EXACT_DOMAINS = (*_BASELINE_DOMAINS, *(domain + _UNDOUBLED_SUFFIX for domain in _BASELINE_DOMAINS))
+_SUPPORTED_DOMAINS = (*_EXACT_DOMAINS, *(v + _NEAREST_SUFFIX for v in _EXACT_DOMAINS))
+
+
+def eligibility_version_for_target_method(method_id: str) -> str:
+    return _OPT_IN_DOMAINS.get(method_id, SPECTRAL_ELIGIBILITY_METHOD_VERSION)
+
+
+def eligibility_version_for_plan(plan) -> str:
+    """Keep amplitude units and target baselines comparable across participants."""
+    methods = plan.to_config()["methods"]
+    version = eligibility_version_for_target_method(methods["target_metrics"])
+    if methods["spectrum"] == UNDOUBLED_SPECTRUM_METHOD:
+        version += _UNDOUBLED_SUFFIX
+    return version + _NEAREST_SUFFIX if methods["epoching"] == "onset_relative_linear_v1" else version
+
+
 _MAX_CACHED_ELIGIBILITY_HARMONICS = 256
 FILTER_EDGE_REPRESENTATION_TOLERANCE_HZ = Fraction(1, 1_000_000_000)
 QC14_NOISE_WINDOW_BINS = 10
@@ -213,7 +244,7 @@ class SpectralEligibilityResult:
     protocol: FrequencyProtocol
     sampling_rate_hz: Fraction
     analyzed_samples: int
-    realized_oddball_cycles: int
+    realized_oddball_cycles: int | float
     bin_width_hz: Fraction
     nyquist_hz: Fraction
     applied_filter: AppliedFilterSnapshot
@@ -308,11 +339,13 @@ class SpectralEligibilityResult:
             ),
             "Applied Notch Method Version": self.applied_notch.method_version,
         }
-        return _target_export_rows(self.targets, common)
+        nearest_width = self.bin_width_hz if self.method_version.endswith(_NEAREST_SUFFIX) else None
+        return _target_export_rows(self.targets, common, nearest_width=nearest_width)
 
 
 def _target_export_rows(
     targets: Sequence[SpectralTargetAvailability], common: Mapping[str, object],
+    *, nearest_width: Fraction | None = None,
 ) -> list[dict[str, object]]:
     return [
         {
@@ -326,6 +359,8 @@ def _target_export_rows(
             "Target Frequency Exact (Hz)": _fraction_text(item.target.frequency_hz),
             "Target Frequency (Hz)": float(item.target.frequency_hz),
             "Target FFT Bin": item.target_bin_index,
+            **({"Measured FFT Frequency Exact (Hz)": _fraction_text(item.target_bin_index * nearest_width)}
+               if nearest_width is not None else {}),
             "Noise Candidate FFT Bins": ",".join(map(str, item.noise_candidate_bin_indices)),
             "Target Amplitude Status": item.target_amplitude_status,
             "BCA Available": item.bca_available,
@@ -397,7 +432,8 @@ def spectral_eligibility_from_rows(
                     "regenerate the frequency-domain workbook."
                 )
 
-    if str(first["Eligibility Method Version"]).strip() != SPECTRAL_ELIGIBILITY_METHOD_VERSION:
+    eligibility_version = str(first["Eligibility Method Version"]).strip()
+    if eligibility_version not in _SUPPORTED_DOMAINS:
         raise SpectralEligibilityError(
             "The Spectral Eligibility sheet uses an unsupported method version; "
             "regenerate the frequency-domain workbook."
@@ -418,6 +454,7 @@ def spectral_eligibility_from_rows(
         part.strip() for part in notch_centers_text.split(",") if part.strip()
     )
     result = resolve_spectral_eligibility(
+        method_version=eligibility_version,
         protocol=canonical_protocol,
         sampling_rate_hz=_required_export_value(first, "Sampling Rate Exact (Hz)"),
         analyzed_samples=_export_positive_int(first, "FFT Sample Count"),
@@ -455,9 +492,10 @@ def _require_exported_target_rows_match(
     rows: Sequence[Mapping[str, Any]],
     result: SpectralEligibilityResult,
 ) -> None:
+    nearest_width = result.bin_width_hz if result.method_version.endswith(_NEAREST_SUFFIX) else None
     expected_rows = {
         int(row["Oddball Harmonic Order"]): row
-        for row in _target_export_rows(result.targets, {})
+        for row in _target_export_rows(result.targets, {}, nearest_width=nearest_width)
     }
     actual_rows: dict[int, Mapping[str, Any]] = {}
     for row in rows:
@@ -484,6 +522,8 @@ def _require_exported_target_rows_match(
         "Local Z Available",
         "Unavailable Reasons",
     )
+    if nearest_width is not None:
+        exact_fields += ("Measured FFT Frequency Exact (Hz)",)
     for order, expected in expected_rows.items():
         actual = actual_rows[order]
         missing = [field for field in exact_fields if field not in actual]
@@ -559,7 +599,7 @@ def validate_applied_filter_snapshot(
 
     sample_rate = _exact_fraction(sampling_rate_hz, field_name="sampling_rate_hz")
     nyquist = sample_rate / 2
-    if filter_method_version != FIR_EDGE_VERSION and filter_method_version not in BUTTERWORTH_ORDERS:
+    if filter_method_version not in (FIR_EDGE_VERSION, FFT_HANN_METHOD) and filter_method_version not in BUTTERWORTH_ORDERS:
         raise SpectralEligibilityError("The applied-filter method is unsupported by the spectral-eligibility resolver.")
     requested_high = _optional_edge(
         None if requested_high_pass_hz == 0 and not isinstance(requested_high_pass_hz, bool) else requested_high_pass_hz,
@@ -655,11 +695,17 @@ def resolve_spectral_eligibility(
     applied_notch_centers_hz: Sequence[RateValue] = (),
     notch_half_width_hz: RateValue = Fraction(1, 2),
     notch_method_version: str = "fft_hann_multinotch_v1",
+    method_version: str = SPECTRAL_ELIGIBILITY_METHOD_VERSION,
 ) -> SpectralEligibilityResult:
     """Resolve every technically reachable project harmonic without a ceiling."""
 
+    if method_version not in _SUPPORTED_DOMAINS:
+        raise SpectralEligibilityError(f"Unknown spectral eligibility method {method_version!r}.")
     canonical_protocol = normalize_frequency_protocol(protocol)
-    if not canonical_protocol.is_ready or canonical_protocol.oddball_rate_hz is None:
+    onset_grid = method_version.endswith(_NEAREST_SUFFIX)
+    if onset_grid != (canonical_protocol.status == "onset_only"):
+        raise SpectralEligibilityError("Onset-only frequency protocols require the explicit onset-relative FFT grid.")
+    if (not onset_grid and not canonical_protocol.is_ready) or canonical_protocol.oddball_rate_hz is None:
         raise SpectralEligibilityError(
             "A ready project frequency protocol is required for spectral eligibility."
         )
@@ -674,13 +720,15 @@ def resolve_spectral_eligibility(
     exact_cycles = (
         canonical_protocol.oddball_rate_hz * analyzed_samples / sample_rate
     )
-    if exact_cycles.denominator != 1:
+    if not onset_grid and exact_cycles.denominator != 1:
         raise SpectralEligibilityError(
             "The realized FFT span does not place the project oddball rate exactly "
             "on a bin; nearest-bin fallback is disabled."
         )
-    realized_cycles = int(exact_cycles)
-    if (
+    realized_cycles = float(exact_cycles) if onset_grid else int(exact_cycles)
+    if onset_grid and exact_cycles < 1:
+        raise SpectralEligibilityError("The onset epoch must cover at least one nominal oddball cycle.")
+    if not onset_grid and (
         canonical_protocol.expected_analyzed_oddball_cycles is None
         or realized_cycles
         != canonical_protocol.expected_analyzed_oddball_cycles
@@ -722,15 +770,15 @@ def resolve_spectral_eligibility(
     )
     return calculate(
         canonical_protocol, sample_rate, analyzed_samples, realized_cycles,
-        bin_width, nyquist, filter_snapshot, notch_snapshot, highest_order,
+        bin_width, nyquist, filter_snapshot, notch_snapshot, highest_order, method_version,
     )
 
 
 def _calculate_eligibility_result(
     canonical_protocol: FrequencyProtocol, sample_rate: Fraction,
-    analyzed_samples: int, realized_cycles: int, bin_width: Fraction,
+    analyzed_samples: int, realized_cycles: int | float, bin_width: Fraction,
     nyquist: Fraction, filter_snapshot: AppliedFilterSnapshot,
-    notch_snapshot: AppliedNotchSnapshot, highest_order: int,
+    notch_snapshot: AppliedNotchSnapshot, highest_order: int, method_version: str,
 ) -> SpectralEligibilityResult:
     oddball_rate = canonical_protocol.oddball_rate_hz
     if highest_order <= 0:
@@ -749,6 +797,7 @@ def _calculate_eligibility_result(
                 nyquist_hz=nyquist,
                 applied_filter=filter_snapshot,
                 applied_notch=notch_snapshot,
+                method_version=method_version,
             )
             for target in harmonic_targets
         )
@@ -763,45 +812,59 @@ def _calculate_eligibility_result(
         applied_filter=filter_snapshot,
         applied_notch=notch_snapshot,
         targets=targets,
+        method_version=method_version,
     )
 
 
 _cached_eligibility_result = lru_cache(maxsize=16)(_calculate_eligibility_result)
 
 
+def nearest_fft_bin(frequency_hz: Fraction, bin_width_hz: Fraction) -> int:
+    """Select the nearest bin on the exact grid, taking the lower bin at a midpoint."""
+    position = frequency_hz / bin_width_hz
+    integer, remainder = divmod(position.numerator, position.denominator)
+    return integer + int(2 * remainder > position.denominator)
+
+
 def _resolve_target(
     *,
     target: HarmonicTarget,
     protocol: FrequencyProtocol,
-    realized_cycles: int,
+    realized_cycles: int | float,
     bin_width_hz: Fraction,
     nyquist_hz: Fraction,
     applied_filter: AppliedFilterSnapshot,
     applied_notch: AppliedNotchSnapshot,
+    method_version: str,
 ) -> SpectralTargetAvailability:
     exact_bin = target.frequency_hz / bin_width_hz
-    if exact_bin.denominator != 1:  # Defensive: the first harmonic check implies all.
+    onset_grid = method_version.endswith(_NEAREST_SUFFIX)
+    if not onset_grid and exact_bin.denominator != 1:  # Defensive: the first harmonic check implies all.
         raise SpectralEligibilityError(
             "A canonical project harmonic is not exactly represented on the FFT grid."
         )
-    target_bin = int(exact_bin)
-    candidate_indices = tuple(
-        target_bin + offset for offset in QC14_NOISE_CANDIDATE_OFFSETS
-    )
+    target_bin = nearest_fft_bin(target.frequency_hz, bin_width_hz) if onset_grid else int(exact_bin)
+    observed = target_bin * bin_width_hz
+    baseline_domain = method_version.removesuffix(_NEAREST_SUFFIX).removesuffix(_UNDOUBLED_SUFFIX)
+    if baseline_domain == BAKER_ELIGIBILITY_VERSION:
+        candidate_indices = baker_candidate_bins(target_bin, int(nyquist_hz / bin_width_hz) + 1)
+    else:
+        offsets = DEROSA_OFFSETS if baseline_domain == DEROSA_ELIGIBILITY_VERSION else QC14_NOISE_CANDIDATE_OFFSETS
+        candidate_indices = tuple(target_bin + offset for offset in offsets)
     candidate_frequencies = tuple(index * bin_width_hz for index in candidate_indices)
-    lower = target.frequency_hz - QC14_NOISE_WINDOW_BINS * bin_width_hz
-    upper = target.frequency_hz + QC14_NOISE_WINDOW_BINS * bin_width_hz
+    lower = candidate_frequencies[0] if candidate_frequencies else target.frequency_hz
+    upper = candidate_frequencies[-1] if candidate_frequencies else target.frequency_hz
 
     reasons: list[str] = []
     if realized_cycles <= MINIMUM_REALIZED_ODDBALL_CYCLES_EXCLUSIVE:
         reasons.append(REASON_INSUFFICIENT_ODDBALL_CYCLES)
-    if target.frequency_hz <= 0:
+    if observed <= 0:
         reasons.append(REASON_TARGET_AT_OR_BELOW_DC)
-    if target.frequency_hz >= nyquist_hz:
+    if observed >= nyquist_hz:
         reasons.append(REASON_TARGET_AT_OR_ABOVE_NYQUIST)
-    if target.frequency_hz < applied_filter.applied_high_pass_hz:
+    if observed < applied_filter.applied_high_pass_hz:
         reasons.append(REASON_TARGET_BELOW_HIGH_PASS)
-    if target.frequency_hz > applied_filter.applied_low_pass_hz:
+    if observed > applied_filter.applied_low_pass_hz:
         reasons.append(REASON_TARGET_ABOVE_LOW_PASS)
     if lower <= 0:
         reasons.append(REASON_NOISE_WINDOW_REACHES_DC)
@@ -815,7 +878,7 @@ def _resolve_target(
     target_notches = tuple(
         center
         for center in applied_notch.applied_centers_hz
-        if abs(target.frequency_hz - center) < applied_notch.half_width_hz
+        if abs(observed - center) < applied_notch.half_width_hz
     )
     if target_notches:
         reasons.append(REASON_TARGET_NOTCH_COLLISION)
@@ -832,6 +895,7 @@ def _resolve_target(
         candidate_indices=candidate_indices,
         candidate_frequencies_hz=candidate_frequencies,
         protocol=protocol,
+        nearest_bin_width=bin_width_hz if onset_grid else None,
     )
     if tagged_collisions:
         reasons.append(REASON_TAGGED_HARMONIC_COLLISION)
@@ -876,6 +940,7 @@ def _tagged_noise_collisions(
     candidate_indices: Sequence[int],
     candidate_frequencies_hz: Sequence[Fraction],
     protocol: FrequencyProtocol,
+    nearest_bin_width: Fraction | None = None,
 ) -> tuple[tuple[int, str, int], ...]:
     oddball = protocol.oddball_rate_hz
     presentation = protocol.presentation_rate_hz
@@ -884,6 +949,13 @@ def _tagged_noise_collisions(
     collisions: list[tuple[int, str, int]] = []
     for index, frequency in zip(candidate_indices, candidate_frequencies_hz):
         if frequency <= 0:
+            continue
+        if nearest_bin_width is not None:
+            for kind, rate in (("oddball", oddball), ("presentation", presentation)):
+                order = nearest_fft_bin(frequency, rate)
+                if order > 0 and nearest_fft_bin(order * rate, nearest_bin_width) == index:
+                    collisions.append((int(index), kind, order))
+                    break
             continue
         oddball_order = frequency / oddball
         if oddball_order.denominator == 1:
@@ -909,6 +981,8 @@ def intersect_eligible_harmonics(
         raise SpectralEligibilityError(
             "Cannot intersect spectral eligibility across different project protocols."
         )
+    if any(result.method_version != results[0].method_version for result in results):
+        raise SpectralEligibilityError("Cannot pool workbooks with different target-frequency baselines or amplitude normalization.")
     eligible_orders = {
         item.target.oddball_harmonic_order for item in results[0].eligible_targets
     }
@@ -953,6 +1027,7 @@ __all__ = [
     "SpectralTargetAvailability",
     "build_applied_notch_snapshot",
     "intersect_eligible_harmonics",
+    "nearest_fft_bin",
     "resolve_spectral_eligibility",
     "spectral_eligibility_from_rows",
     "validate_applied_filter_snapshot",

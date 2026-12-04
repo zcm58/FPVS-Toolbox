@@ -406,7 +406,7 @@ def test_compact_only_sources_preserve_analysis_ready_long_and_wide_exports(
     # All source reads, BCA sums, normalization, pivots and Excel writes are real.
     monkeypatch.setattr(
         export_module, "_require_analysis_ready_release",
-        lambda _root: (coverage, "test-final-release"),
+        lambda _root: (coverage, "test-final-release", []),
     )
     sheets = [
         "ROI Long", "Raw BCA Wide", "RMS Normalized Wide",
@@ -531,7 +531,7 @@ def test_canonical_mixed_case_channels_preserve_roi_values_and_reviewed_flags(
         central.reason_codes = ("reviewed_required_roi_member_exclusion",)
     monkeypatch.setattr(
         export_module, "_require_analysis_ready_release",
-        lambda _root: (coverage, "test-final-release"),
+        lambda _root: (coverage, "test-final-release", []),
     )
     if source_format == "compact":
         _rewrite_sources_as_compact_only(root)
@@ -583,7 +583,7 @@ def test_full_audit_round_trips_project_labels_as_literal_text(tmp_path, monkeyp
     manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
     index = load_project_dataset_index(root)
     coverage = _released_coverage(index, rois={"LOT": ["O1"]})
-    monkeypatch.setattr(export_module, "_require_analysis_ready_release", lambda _: (coverage, "test-final-release"))
+    monkeypatch.setattr(export_module, "_require_analysis_ready_release", lambda _: (coverage, "test-final-release", []))
     result = write_analysis_ready_workbook(root, dataset_index=index, selection_metadata=_selection_metadata())
     for data_only in (True, False):
         book = load_workbook(result.path, data_only=data_only, read_only=True)
@@ -616,7 +616,7 @@ def test_full_audit_workbook_keeps_excluded_values_and_flags(
     monkeypatch.setattr(
         export_module,
         "_require_analysis_ready_release",
-        lambda _root: (coverage, "test-final-release"),
+        lambda _root: (coverage, "test-final-release", []),
     )
 
     result = write_analysis_ready_workbook(
@@ -805,7 +805,7 @@ def test_full_audit_export_rejects_stale_same_root_dataset_identity(
     monkeypatch.setattr(
         export_module,
         "_require_analysis_ready_release",
-        lambda _root: (coverage, "test-final-release"),
+        lambda _root: (coverage, "test-final-release", []),
     )
     stale_first = replace(index.workbooks[0], group_id="stale-group")
     stale_index = replace(
@@ -953,7 +953,7 @@ def test_full_audit_repeated_session_export_keeps_both_recordings(
     monkeypatch.setattr(
         export_module,
         "_require_analysis_ready_release",
-        lambda _root: (coverage, "test-final-release"),
+        lambda _root: (coverage, "test-final-release", []),
     )
 
     result = write_analysis_ready_workbook(
@@ -1089,3 +1089,29 @@ def test_atomic_writer_preserves_previous_workbook_when_rebuild_fails(
 
     assert target.read_bytes() == b"previous complete workbook"
     assert not list(tmp_path.glob("*.tmp.xlsx"))
+
+
+def test_full_audit_sheet_uses_saved_preset_for_each_output(tmp_path, monkeypatch):
+    root = tmp_path / "Project"
+    _build_fixture_project(root)
+    index = load_project_dataset_index(root)
+    coverage = _released_coverage(index, rois={"LOT": ["O1"]})
+    preset = {"id": "toolbox_defaults", "name": "Toolbox processing defaults", "version": 1,
+              "label": "Customized from Toolbox processing defaults",
+              "changes": {"preprocessing.low_pass": {"from": 50, "to": 40}}}
+    cells = []
+    for record in (*index.workbooks, *index.excluded_workbooks):
+        receipt = {"path": str(record.path)}
+        if record.participant_id == "P1":
+            receipt["pipeline_preset"] = preset
+        cells.append(SimpleNamespace(participant_id=record.participant_id, processing_id=record.participant_id,
+                                     condition_label=record.condition, export_receipt=receipt))
+    monkeypatch.setattr(export_module, "require_project_final_release",
+                        lambda _: (SimpleNamespace(cells=cells), coverage, SimpleNamespace(fingerprint="test-final-release")))
+    result = write_analysis_ready_workbook(root, dataset_index=index, selection_metadata=_selection_metadata())
+    report = pd.read_excel(result.workbook_path, sheet_name="Processing Presets")
+    guided = report[report.Participant.eq("P1")]
+    assert set(guided["Changed Setting"]) == {"preprocessing.low_pass"}
+    assert set(guided["Preset Version"]) == {1}
+    assert set(guided["Run Value"].dropna()) == {40}
+    assert set(report.loc[report.Participant.eq("P2"), "Processing Preset"]) == {"No recorded preset"}

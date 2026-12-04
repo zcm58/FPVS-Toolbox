@@ -1,0 +1,151 @@
+import json
+from dataclasses import replace
+
+import numpy as np
+import pandas as pd
+import pytest
+
+from Main_App.exports.regional_snr import BARNES_ARTICLE_NOISE, Noise, Region, export_regional_snr
+
+
+def _workbook(root, subject, amplitudes):
+    source = root / "1 - Excel Data Files" / "Faces" / f"{subject}_Faces_Results.xlsx"
+    source.parent.mkdir(parents=True, exist_ok=True)
+    manifest = dict(results_folder=".", subfolders={"excel": "1 - Excel Data Files"})
+    (root / "project.json").write_text(json.dumps(manifest), encoding="utf-8")
+    frame = pd.DataFrame(amplitudes, index=["P7","P8"], columns=[f"{i}_Hz" for i in range(amplitudes.shape[1])])
+    frame.to_excel(source, sheet_name="FullFFT Amplitude (uV)", index_label="Electrode")
+    return source
+
+
+def test_average_electrode_ratios_before_group_statistics_and_preserve_inputs(tmp_path):
+    data = np.ones((2, 45))
+    data[1] *= 10
+    data[:, 16] = [2, 40]
+    data[:, 24] = [4, 60]
+    path = _workbook(tmp_path, "P01", data)
+    _workbook(tmp_path, "P02", np.ones_like(data))
+    before = path.read_bytes()
+    region = Region("Posterior", ("p7","P8"), (16,24))
+    report = export_regional_snr(tmp_path, [region], Noise(2,3,True,True,1))
+    response = pd.read_csv(report/"responses.csv").set_index("participant")
+    np.testing.assert_allclose(response.snr, [4.,1.])
+    assert list(response.highest_snr) == [True,False]
+    assert response.filter_support.str.contains("unavailable").all()
+    group = pd.read_csv(report/"group.csv").iloc[0]
+    assert group["n"] == 2 and group["median"] == 2.5 and group.highest_snr == 1
+    assert path.read_bytes() == before
+    assert json.loads((report/"method.json").read_text())["noise"]["first"] == 2
+
+
+def test_article_noise_and_ranking_controls_use_regional_sample_z(tmp_path):
+    data = np.random.default_rng(31).uniform(1., 2., size=(2, 141))
+    centers = (36, 100)
+    for center in centers:
+        data[:, center] = 6.
+        data[:, center + 1] = 20.
+        data[:, center + 5] = 50.
+    _workbook(tmp_path, "P01", data)
+    region = Region("Posterior", ("P7", "P8"), centers)
+    report = export_regional_snr(tmp_path, [region], BARNES_ARTICLE_NOISE)
+    row = pd.read_csv(report / "responses.csv").iloc[0]
+
+    expected_z, expected_snr = [], []
+    for channel in data:
+        for i in centers:
+            neighbors = [channel[i + k] for k in range(-11, 12) if abs(k) >= 2]
+            neighbors.remove(max(neighbors))
+            expected_z.append((channel[i] - np.mean(neighbors)) / np.std(neighbors, ddof=1))
+            expected_snr.append(channel[i] / np.mean(neighbors))
+    assert row.local_z == pytest.approx(np.mean(expected_z))
+    assert row.snr == pytest.approx(np.mean(expected_snr))
+    assert row.highest_local_z and "highest_snr" not in row
+    group = pd.read_csv(report / "group.csv")
+    assert group.highest_local_z.item() == 1
+    method = json.loads((report / "method.json").read_text(encoding="utf-8"))
+    assert method["individual_rank"]["retained_flank_scores"] == 19
+    assert method["individual_rank"]["response_flag_and_group_count"] == "highest_local_z"
+
+    for change in ({"rank_skip": 0}, {"rank_drop_high": False}):
+        altered = export_regional_snr(tmp_path, [region], replace(BARNES_ARTICLE_NOISE, **change))
+        assert not pd.read_csv(altered / "responses.csv").highest_local_z.item()
+
+    snr = export_regional_snr(tmp_path, [region], replace(BARNES_ARTICLE_NOISE, rank_metric="snr"))
+    pd.testing.assert_frame_equal(group.drop(columns="highest_local_z"),
+                                  pd.read_csv(snr / "group.csv").drop(columns="highest_snr"))
+
+
+def test_equal_highest_retained_z_is_not_detected(tmp_path):
+    data = np.tile([1., 2., 3., 4.], (2, 20))
+    _workbook(tmp_path, "P01", data)
+    report = export_regional_snr(tmp_path, [Region("Posterior", ("P7",), (39,))], BARNES_ARTICLE_NOISE)
+    assert not pd.read_csv(report / "responses.csv").highest_local_z.item()
+
+
+@pytest.mark.parametrize(("region","noise","message"), [
+    (Region("X",("missing",),(12,)), Noise(2,3,True,True,1), "missing"),
+    (Region("X",("P7",),(1,)), Noise(), "cover"),
+    (Region("X",("P7",),(12.,12.1)), Noise(2,3,True,True,1), "same FFT bin"),
+    (Region("X",("P7",),(12.,)), Noise(1,1,True,True,1), "no comparison bins"),
+    (Region("X",("P7",),(22.,)), replace(Noise(), rank_metric="unknown"), "Choose SNR or local Z"),
+    (Region("X",("P7",),(22.,)), replace(Noise(), rank_skip=10), "smaller than the ranking radius"),
+    (Region("X",("P7",),(22.,)), Noise(1,1,False,True,1,"local_z"), "at least two"),
+    (Region("X",("P7",),(22.,)), BARNES_ARTICLE_NOISE, "positive sample standard deviation"),
+])
+def test_invalid_export_leaves_no_report(tmp_path, region, noise, message):
+    _workbook(tmp_path, "P01", np.ones((2,45)))
+    with pytest.raises(ValueError, match=message):
+        export_regional_snr(tmp_path, [region], noise)
+    assert not (tmp_path/"Regional SNR").exists()
+
+
+def test_trial_project_requires_complete_receipt(tmp_path):
+    _workbook(tmp_path, "P01", np.ones((2,45)))
+    manifest = tmp_path/"project.json"
+    value = json.loads(manifest.read_text())
+    value["tools"] = {"trial_recordings": {"version": 1, "rows": []}}
+    manifest.write_text(json.dumps(value), encoding="utf-8")
+    with pytest.raises(ValueError, match="Finish processing"):
+        export_regional_snr(tmp_path, [Region("X",("P7",),(22.,))], Noise())
+
+
+def test_saving_different_guided_settings_blocks_an_old_trial_result(tmp_path):
+    from hashlib import sha256
+    from Main_App.processing.pipeline_settings_freshness import pipeline_settings_identity
+
+    path = _workbook(tmp_path, "P01", np.ones((2,45)))
+    manifest = tmp_path/"project.json"
+    settings = json.loads(manifest.read_text())
+    identity = {"participant":"P01", "condition":"Faces"}
+    settings["tools"] = {"trial_recordings": {"version":1, "rows":[identity]}}
+    receipt = {"status":"complete", "outputs":[dict(identity, path=f"Faces/{path.name}",
+                                                   sha256=sha256(path.read_bytes()).hexdigest())],
+               "pipeline_settings_identity":pipeline_settings_identity(settings)}
+    (path.parents[1]/"trial_recording_run.json").write_text(json.dumps(receipt))
+    manifest.write_text(json.dumps(settings), encoding="utf-8")
+    regions = [Region("Posterior", ("P7",), (22.,))]
+    assert export_regional_snr(tmp_path, regions, Noise()).is_dir()
+    settings["preprocessing"] = {"low_pass":85.}
+    manifest.write_text(json.dumps(settings), encoding="utf-8")
+    with pytest.raises(ValueError, match="settings changed"):
+        export_regional_snr(tmp_path, regions, Noise())
+
+
+def test_native_noise_and_ranking_bins_must_also_fit_the_applied_filters(monkeypatch, tmp_path):
+    from Main_App.exports import regional_snr
+    from Main_App.processing.spectral_eligibility import resolve_spectral_eligibility
+    from Main_App.projects.frequency_protocol import FrequencyProtocol, EXPECTED_CYCLES_SOURCE_MANUAL
+
+    protocol = FrequencyProtocol.from_recurrence(6, 5, expected_analyzed_oddball_cycles=144,
+                                                expected_analyzed_oddball_cycles_source=EXPECTED_CYCLES_SOURCE_MANUAL)
+    domain = resolve_spectral_eligibility(protocol=protocol, sampling_rate_hz=256, analyzed_samples=30720,
+        requested_high_pass_hz=.1, requested_low_pass_hz=50, applied_high_pass_hz=.1, applied_low_pass_hz=50,
+        applied_notch_centers_hz=(40,))
+    monkeypatch.setattr(regional_snr, "read_condition_sheet", lambda *a, **kw: pd.DataFrame(domain.to_rows()))
+    meta = dict(frequency_protocol=protocol.to_manifest(), spectral_eligibility_fingerprint=domain.fingerprint)
+    path = tmp_path / "P01.fpvs"
+    check = regional_snr._check_frequency_support
+    assert "Verified" in check(path, meta, np.array([2., 5.9, 40.5]))
+    for frequency, message in ((51., "passband"), (0., "passband"), (40.4, "notch")):
+        with pytest.raises(ValueError, match=message):
+            check(path, meta, np.array([2., frequency]))

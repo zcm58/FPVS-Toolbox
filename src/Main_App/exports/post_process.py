@@ -25,6 +25,7 @@ from Tools.Stats.analysis.noise_utils import (
     compute_qc14_standard_metrics_for_channels,
 )
 from Main_App.processing.fft_crop_utils import compute_onbin_N, compute_onbin_step
+from Main_App.processing.baker_noise_domain import BAKER_TARGET_METRICS_METHOD
 from Main_App.processing.pipeline_plan import (
     PipelineExecutionError,
     pipeline_fingerprint_payload,
@@ -37,6 +38,7 @@ from Main_App.processing.fft_multinotch import (
     FFT_MULTINOTCH_METHOD_VERSION,
 )
 from Main_App.processing.spectral_eligibility import (
+    eligibility_version_for_plan,
     SpectralEligibilityError,
     SpectralEligibilityResult,
     resolve_spectral_eligibility,
@@ -173,7 +175,7 @@ def _retained_occurrence_receipts(data_object: Any, object_index: int) -> list[d
                 "span_status": (
                     "exact"
                     if row.get("approved_span_fingerprint")
-                    else "legacy_unknown"
+                    else ("onset_relative" if row.get("crop_mode") == "onset_relative_linear_v1" else "legacy_unknown")
                 ),
                 "approved_span_fingerprint": str(
                     row.get("approved_span_fingerprint") or ""
@@ -186,6 +188,14 @@ def _retained_occurrence_receipts(data_object: Any, object_index: int) -> list[d
                 "target_start_sample": _integer("target_start_sample"),
                 "target_stop_sample": _integer("target_stop_sample"),
                 "marker_disposition": str(row.get("marker_disposition") or ""),
+                **({
+                    "trial_source": str(row["trial_source"]), "trial_sha256": str(row["trial_sha256"]),
+                    "trial_scalp_banks": str(row["trial_scalp_banks"]),
+                    "trial_repetition": _integer("trial_repetition"), "trial_onset_code": _integer("trial_onset_code"),
+                    "source_onset_sample": _integer("source_onset_sample"), "analyzed_samples": _integer("N_used"),
+                    **{key: float(row[key]) for key in ("source_start_coordinate", "source_last_coordinate",
+                                                       "source_sfreq_hz", "output_rate_hz") if key in row},
+                } if "trial_repetition" in row else {}),
             }
         )
     return receipts
@@ -240,11 +250,10 @@ def _amplitude_spectrum(
     averaged_microvolts: np.ndarray, sampling_rate_hz: float,
 ) -> tuple[np.ndarray, np.ndarray]:
     """Retain the established FFT, normalization and one-sided bin selection."""
-    sample_count = averaged_microvolts.shape[1]
-    frequencies = np.fft.rfftfreq(sample_count, d=1.0 / sampling_rate_hz)
-    full_spectrum = np.fft.fft(averaged_microvolts, axis=1)
-    amplitudes = np.abs(full_spectrum[:, :sample_count // 2 + 1]) / sample_count * 2
-    return frequencies, amplitudes
+    from Main_App.processing.amplitude_spectrum import undoubled_spectrum
+
+    frequencies, amplitudes = undoubled_spectrum(averaged_microvolts, sampling_rate_hz)
+    return frequencies, amplitudes * 2
 
 
 def _full_snr(
@@ -468,7 +477,7 @@ def _resolve_frequency_protocol(app: Any) -> FrequencyProtocol:
             "global 1.2-Hz and BCA-ceiling fallbacks are retired."
         )
     protocol = normalize_frequency_protocol(raw_protocol)
-    if not protocol.is_ready:
+    if not protocol.is_ready and protocol.status != "onset_only":
         raise SpectralEligibilityError(
             "Post-processing requires a ready project frequency protocol with an "
             "expected analyzed oddball-cycle count."
@@ -676,14 +685,16 @@ def post_process(app: Any, condition_labels_present: List[str]) -> None:
     # Resolve every slot before any output folder or artifact is published.
     pipeline_plan = resolve_pipeline_plan(getattr(app, "settings", None) or {})
     pipeline_identity = pipeline_fingerprint_payload(getattr(app, "settings", None), plan=pipeline_plan)
+    preset = (getattr(app, "settings", None) or {}).get("_fpvs_run_pipeline_preset")
+    preset_metadata = {"pipeline_preset": preset} if preset is not None else {}
     custom_occurrence_aggregation = any(
         method.stage_id == "occurrence_average" and method.implementation is not None
         for method in pipeline_plan.methods
     )
-    custom_target_metrics = any(
-        method.stage_id == "target_metrics" and method.implementation is not None
-        for method in pipeline_plan.methods
-    )
+    target_method = next(method for method in pipeline_plan.methods if method.stage_id == "target_metrics")
+    eligibility_version = eligibility_version_for_plan(pipeline_plan)
+    custom_target_metrics = target_method.implementation is not None
+    baker_baseline = target_method.method_id == BAKER_TARGET_METRICS_METHOD
     pipeline_plan.validate_capabilities(resolve_recording_contract(
         app.settings if isinstance(getattr(app, "settings", None), dict) else {}
     ))
@@ -717,7 +728,8 @@ def post_process(app: Any, condition_labels_present: List[str]) -> None:
     if (
         frequency_protocol.oddball_rate_hz is None
         or frequency_protocol.presentation_rate_hz is None
-        or (frequency_protocol.oddball_marker_code is None and frequency_protocol.condition_trigger_maps is None)
+        or (frequency_protocol.status != "onset_only" and frequency_protocol.oddball_marker_code is None
+            and frequency_protocol.condition_trigger_maps is None)
     ):
         raise SpectralEligibilityError(
             "The project frequency protocol is missing canonical rate or marker identity."
@@ -735,6 +747,8 @@ def post_process(app: Any, condition_labels_present: List[str]) -> None:
     if hasattr(app, "pid_for_group") and app.pid_for_group:
         pid = app.pid_for_group  # This should be "P1", "P2", etc.
         app.log(f"Using PID from context: {pid}")
+    elif getattr(app, "settings", {}).get("_fpvs_trial_roster"):
+        pid = app.settings["_fpvs_participant_id"]
     elif app.data_paths:
         try:
             first_file_path = app.data_paths[0]
@@ -893,6 +907,7 @@ def post_process(app: Any, condition_labels_present: List[str]) -> None:
         full_fft_accum = None
         fft_neighbors_rows: List[Dict[str, Any]] = []
         spectral_metric_qc_rows: List[Dict[str, Any]] = []
+        tied_noise_cells: set[tuple[int, int]] = set()
         condition_eligibility: SpectralEligibilityResult | None = None
         target_frequencies = np.asarray([], dtype=float)
         full_snr_max_frequency = 0.0
@@ -1123,6 +1138,12 @@ def post_process(app: Any, condition_labels_present: List[str]) -> None:
                         "55_onbin",
                         "project_marker_plan_target_grid_v2",
                     }
+                    if pipeline_plan.to_config()["methods"]["epoching"] == "onset_relative_linear_v1":
+                        if (frequency_protocol.status != "onset_only" or list(md["crop_mode"]) != ["onset_relative_linear_v1"] * len(md)
+                                or not (md["N_used"] == num_times).all()
+                                or num_times != app.settings["onset_epoch"]["sample_count"]):
+                            raise ValueError("Onset-relative crop metadata does not match the configured FFT grid.")
+                        supported_crop_modes.add("onset_relative_linear_v1")
                     unique_crop_modes = set(crop_modes)
                     if (
                         len(unique_crop_modes) == 1
@@ -1176,7 +1197,7 @@ def post_process(app: Any, condition_labels_present: List[str]) -> None:
                         raise ValueError(
                             f"55_onbin data is not divisible by N_step in post_process: N={num_times}, N_step={n_step}"
                         )
-                else:
+                elif crop_mode != "onset_relative_linear_v1":
                     raise ValueError(
                         "Locked FFT crop required before post-processing export: "
                         f"condition={cond_label_from_keys}, crop_mode={crop_mode}, "
@@ -1235,6 +1256,7 @@ def post_process(app: Any, condition_labels_present: List[str]) -> None:
                     )
                 source_info = data_object.info if data_eeg is None else data_eeg.info
                 object_eligibility = resolve_spectral_eligibility(
+                    method_version=eligibility_version,
                     protocol=frequency_protocol,
                     sampling_rate_hz=sfreq,
                     analyzed_samples=num_times,
@@ -1290,7 +1312,7 @@ def post_process(app: Any, condition_labels_present: List[str]) -> None:
                         freqs=fft_frequencies,
                         fs=sfreq,
                         n_samples=num_times,
-                        target_freq=float(frequency_protocol.oddball_rate_hz),
+                        target_freq=frequency_protocol.oddball_rate_hz,
                         crop_mode=crop_mode,
                         n55=n55,
                         first55_samp=first55_samp,
@@ -1457,6 +1479,8 @@ def post_process(app: Any, condition_labels_present: List[str]) -> None:
                             metrics_z[chan_idx, freq_idx] = metric_result.local_z
                         if metric_result.bca is not None:
                             metrics_bca[chan_idx, freq_idx] = metric_result.bca
+                        elif baker_baseline and "no_retained_noise_bins" in metric_result.reason_codes:
+                            tied_noise_cells.add((chan_idx, freq_idx))
                         frequency_label, candidate_bins_label = target_labels[freq_idx]
                         if custom_target_metrics:
                             # Equal bin indices from a registered method can have distinct text.
@@ -1594,6 +1618,7 @@ def post_process(app: Any, condition_labels_present: List[str]) -> None:
                     avg_metrics["bca"],
                     electrode_names=final_electrode_names_ordered,
                     target_availability=condition_eligibility.targets,
+                    unavailable_cells=tied_noise_cells,
                     recording_id=_run_identity_payload(
                         app,
                         fallback_recording_id=pid,
@@ -1729,6 +1754,8 @@ def post_process(app: Any, condition_labels_present: List[str]) -> None:
                 condition_eligibility.to_rows()
             )
             spectral_metric_qc_df = pd.DataFrame(spectral_metric_qc_rows)
+            if custom_target_metrics:
+                spectral_metric_qc_df["Target Metric Method"] = target_method.method_id
             _log_export_timing(
                 "dataframes_to_save",
                 dataframe_started,
@@ -1760,6 +1787,7 @@ def post_process(app: Any, condition_labels_present: List[str]) -> None:
                     timing_sink=export_timing_sink if isinstance(export_timing_sink, list) else None,
                     spectral_metadata={
                         **pipeline_identity,
+                        **preset_metadata,
                         **trigger_interpretation,
                         "sampling_frequency_hz": float(sfreq),
                         "fft_sample_count": int(num_times),
@@ -1778,6 +1806,7 @@ def post_process(app: Any, condition_labels_present: List[str]) -> None:
                         "version": RECORDING_CONDITION_EXPORT_RECEIPT_VERSION,
                         "status": "written",
                         **pipeline_identity,
+                        **preset_metadata,
                         **_run_identity_payload(
                             app,
                             fallback_recording_id=pid,

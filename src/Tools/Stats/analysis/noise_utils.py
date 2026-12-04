@@ -116,7 +116,7 @@ def compute_qc14_standard_metrics(
 
     if candidates != expected or any(index < 0 or index >= values.size for index in candidates):
         reasons.append("incomplete_or_asymmetric_noise_support")
-        return _unavailable_qc14_result(
+        return unavailable_target_metrics(
             target_idx=target,
             candidates=candidates,
             target_value=target_value,
@@ -124,7 +124,7 @@ def compute_qc14_standard_metrics(
             reasons=reasons,
         )
     if not static_metrics_available:
-        return _unavailable_qc14_result(
+        return unavailable_target_metrics(
             target_idx=target,
             candidates=candidates,
             target_value=target_value,
@@ -132,7 +132,7 @@ def compute_qc14_standard_metrics(
             reasons=reasons or ["static_spectral_eligibility_unavailable"],
         )
     if target_value is None:
-        return _unavailable_qc14_result(
+        return unavailable_target_metrics(
             target_idx=target,
             candidates=candidates,
             target_value=None,
@@ -143,7 +143,7 @@ def compute_qc14_standard_metrics(
     noise_values = values[np.asarray(candidates, dtype=np.intp)].astype(float)
     if not np.all(np.isfinite(noise_values)):
         reasons.append("nonfinite_noise_support")
-        return _unavailable_qc14_result(
+        return unavailable_target_metrics(
             target_idx=target,
             candidates=candidates,
             target_value=target_value,
@@ -166,7 +166,7 @@ def compute_qc14_standard_metrics(
 
     noise_mean = float(retained_values.mean())
     noise_sd = float(retained_values.std(ddof=0))
-    return _qc14_result_from_noise(
+    return target_metrics_from_noise(
         target, candidates, retained_indices, target_value, target_amplitude_status,
         reasons, noise_mean, noise_sd, zero_tolerance,
     )
@@ -216,7 +216,7 @@ def compute_qc14_standard_metrics_for_channels(
     standard_deviations = retained.std(axis=1, ddof=0)
     reasons = list(dict.fromkeys(str(value) for value in static_reason_codes if str(value)))
     return tuple(
-        _qc14_result_from_noise(
+        target_metrics_from_noise(
             target, candidates, tuple(indices), float(target_value),
             target_amplitude_status, reasons.copy(), float(noise_mean),
             float(noise_sd), QC14_EFFECTIVELY_ZERO_TOLERANCE,
@@ -227,7 +227,7 @@ def compute_qc14_standard_metrics_for_channels(
     )
 
 
-def _qc14_result_from_noise(
+def target_metrics_from_noise(
     target: int,
     candidates: tuple[int, ...],
     retained_indices: tuple[int, ...],
@@ -237,6 +237,8 @@ def _qc14_result_from_noise(
     noise_mean: float,
     noise_sd: float,
     zero_tolerance: float,
+    *,
+    method_version: str = QC14_METRIC_METHOD_VERSION,
 ) -> QC14NoiseMetricResult:
     bca = float(target_value - noise_mean)
     snr: float | None = None
@@ -245,13 +247,14 @@ def _qc14_result_from_noise(
     local_z_status = "available"
     if not np.isfinite(noise_mean):
         reasons.append("nonfinite_noise_mean")
-        return _unavailable_qc14_result(
+        return unavailable_target_metrics(
             target_idx=target,
             candidates=candidates,
             target_value=target_value,
             target_amplitude_status=target_amplitude_status,
             reasons=reasons,
             retained_indices=retained_indices,
+            method_version=method_version,
         )
     if abs(noise_mean) <= float(zero_tolerance):
         reasons.append("effectively_zero_noise_mean")
@@ -268,7 +271,7 @@ def _qc14_result_from_noise(
         local_z = float((target_value - noise_mean) / noise_sd)
 
     return QC14NoiseMetricResult(
-        method_version=QC14_METRIC_METHOD_VERSION,
+        method_version=method_version,
         target_bin_index=target,
         candidate_bin_indices=candidates,
         retained_bin_indices=retained_indices,
@@ -286,7 +289,7 @@ def _qc14_result_from_noise(
     )
 
 
-def _unavailable_qc14_result(
+def unavailable_target_metrics(
     *,
     target_idx: int,
     candidates: tuple[int, ...],
@@ -294,9 +297,10 @@ def _unavailable_qc14_result(
     target_amplitude_status: str,
     reasons: Sequence[str],
     retained_indices: tuple[int, ...] = (),
+    method_version: str = QC14_METRIC_METHOD_VERSION,
 ) -> QC14NoiseMetricResult:
     return QC14NoiseMetricResult(
-        method_version=QC14_METRIC_METHOD_VERSION,
+        method_version=method_version,
         target_bin_index=target_idx,
         candidate_bin_indices=candidates,
         retained_bin_indices=retained_indices,

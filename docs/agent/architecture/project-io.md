@@ -8,6 +8,29 @@ owns the dialogs, asynchronous scan, save and activation. Exercise the setup
 rules through the [backend](../../../src/Main_App/projects/repeated_session_setup.py)
 and the user handoff through the [existing dialog tests](../../../tests/project_io/test_repeated_session_project_setup_qt.py).
 
+## Separate trial recordings
+
+A single-cohort project can register one BioSemi BDF per repetition from **File → Import trial recordings**.
+A CSV identifies each source file, participant, condition, positive repetition number and digital onset
+code. The optional CSV column `scalp_banks` accepts `A+B` when the 64 scalp sensors are connected
+to A/B on a 256-input BioSemi header. A blank field retains the standard channel check.
+Relative source paths resolve against the CSV directory. The Barnes archive importer reads the
+released filenames and assigns the same fields, recording the unavailable P02 faces condition and the
+P07 replacement. Registration stores the reviewed rows in `project.json` under `tools.trial_recordings`.
+Sources inside the project retain relative paths. External original recordings remain in place.
+
+With an onset-only frequency protocol and the onset-relative epoch method selected in Guided Setup,
+**Start Processing** checks the registered files, including known release hashes, before processing any
+participant. Each participant-condition set enters the ordinary repetition average and frequency-domain
+exporter as one set of aligned epochs. The native result preserves the exact sampled FFT grid and the
+original source code per repetition. The versioned nearest-bin eligibility method records the nominal
+target, actual frequency and bin index. Other epoch methods retain the exact-bin requirement.
+
+A completed run publishes standard condition/group `.fpvs` files and `trial_recording_run.json` under
+the project's processed-data folder. The receipt records source and crop evidence for each repetition,
+output manifest hashes and settings identities. Staged results remain private until every mapped
+participant-condition completes. A failed or cancelled run preserves the prior completed results.
+
 ## Project-local BIDS admission
 
 All production recording loads carry the active project root into

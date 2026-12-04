@@ -9,6 +9,7 @@ processed data.
 
 from __future__ import annotations
 
+import json
 import logging
 import math
 import os
@@ -243,7 +244,7 @@ def write_analysis_ready_workbook(
             "The supplied dataset index belongs to a different project root."
         )
 
-    final_coverage, release_fingerprint = _require_analysis_ready_release(root)
+    final_coverage, release_fingerprint, preset_rows = _require_analysis_ready_release(root)
     index = require_canonical_released_dataset_index(
         root,
         dataset_index,
@@ -402,6 +403,9 @@ def write_analysis_ready_workbook(
         ),
     }
 
+    if preset_rows:
+        frames["Processing Presets"] = pd.DataFrame(preset_rows)
+
     # The frames own the cell values. Release the record-level row containers
     # before the Excel writer allocates its worksheet cells.
     del roi_rows, electrode_rows, whole_scalp_rows, rms_harmonic_scale_rows
@@ -446,9 +450,34 @@ export_analysis_ready_workbook = write_analysis_ready_workbook
 
 def _require_analysis_ready_release(
     project_root: Path,
-) -> tuple[RoiCoverageLedger, str]:
-    _outcomes, coverage, receipt = require_project_final_release(project_root)
-    return coverage, receipt.fingerprint
+) -> tuple[RoiCoverageLedger, str, list[dict]]:
+    outcomes, coverage, receipt = require_project_final_release(project_root)
+    return coverage, receipt.fingerprint, _released_preset_rows(outcomes.cells)
+
+
+def _released_preset_rows(cells):
+    """Describe the settings attached to each released result, including mixed cohorts."""
+    if not any((cell.export_receipt or {}).get("pipeline_preset") for cell in cells):
+        return []
+    rows = []
+    for cell in cells:
+        if not cell.export_receipt:
+            continue
+        preset = cell.export_receipt.get("pipeline_preset") or {}
+        base = {
+            "Participant": cell.participant_id, "Recording": cell.processing_id, "Condition": cell.condition_label,
+            "Processing Preset": preset.get("label", "No recorded preset"),
+            "Preset ID": preset.get("id", ""), "Preset Version": preset.get("version", ""),
+        }
+        changes = preset.get("changes", {})
+        if changes:
+            for key, change in sorted(changes.items()):
+                rows.append({**base, "Changed Setting": key,
+                             "Preset Value": json.dumps(change["from"], ensure_ascii=False, sort_keys=True),
+                             "Run Value": json.dumps(change["to"], ensure_ascii=False, sort_keys=True)})
+        else:
+            rows.append({**base, "Changed Setting": "", "Preset Value": "", "Run Value": ""})
+    return rows
 
 
 def _full_audit_records(

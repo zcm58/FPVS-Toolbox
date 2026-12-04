@@ -108,6 +108,7 @@ class PlotSpectralEligibilityDomain:
     eligible_oddball_frequencies_hz: tuple[float, ...]
     upper_frequency_hz: float
     fingerprint: str
+    method_version: str = SPECTRAL_ELIGIBILITY_METHOD_VERSION
 
 
 def _managed_payload(
@@ -126,7 +127,7 @@ def _managed_payload(
             record.frequency_protocol_fingerprint
         ),
         "spectral_eligibility": {
-            "method_version": SPECTRAL_ELIGIBILITY_METHOD_VERSION,
+            "method_version": domain.method_version,
             "fingerprint": domain.fingerprint,
             "eligible_harmonic_orders": list(domain.eligible_harmonic_orders),
             "eligible_harmonic_frequencies_hz": list(
@@ -265,7 +266,7 @@ def _resolve_managed_spectral_eligibility_domain(
         if not target.is_presentation_harmonic
     )
     payload = {
-        "method_version": SPECTRAL_ELIGIBILITY_METHOD_VERSION,
+        "method_version": results[0].method_version,
         "frequency_protocol_fingerprint": protocol.fingerprint,
         "eligible_harmonic_orders": list(orders),
         "workbooks": workbook_rows,
@@ -276,6 +277,7 @@ def _resolve_managed_spectral_eligibility_domain(
         eligible_oddball_frequencies_hz=oddball_frequencies,
         upper_frequency_hz=max(frequencies),
         fingerprint=_hash_payload(payload),
+        method_version=results[0].method_version,
     )
 
 

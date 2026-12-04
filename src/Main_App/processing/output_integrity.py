@@ -86,6 +86,7 @@ class OutputIntegrityReceipt:
     inspected_value_count: int
     skipped_method_unavailable_target_count: int = 0
     method_version: str = OUTPUT_INTEGRITY_METHOD_VERSION
+    skipped_method_unavailable_cell_count: int = 0
 
     def canonical_payload(self) -> dict[str, object]:
         return {
@@ -99,6 +100,8 @@ class OutputIntegrityReceipt:
             "skipped_method_unavailable_target_count": (
                 self.skipped_method_unavailable_target_count
             ),
+            **({"skipped_method_unavailable_cell_count": self.skipped_method_unavailable_cell_count}
+               if self.skipped_method_unavailable_cell_count else {}),
         }
 
     @property
@@ -167,6 +170,7 @@ def require_finite_computable_bca(
     target_availability: Sequence[object],
     recording_id: object,
     condition_label: object,
+    unavailable_cells: set[tuple[int, int]] | None = None,
 ) -> OutputIntegrityReceipt:
     """Reject nonfinite BCA cells only where the method declares BCA available."""
 
@@ -186,6 +190,7 @@ def require_finite_computable_bca(
 
     inspected = 0
     skipped = 0
+    unavailable_count = 0
     for target_index, availability in enumerate(targets):
         is_available = bool(getattr(availability, "bca_available", False))
         if not is_available:
@@ -193,6 +198,11 @@ def require_finite_computable_bca(
             continue
         column = matrix[:, target_index]
         finite = np.isfinite(column)
+        if unavailable_cells and not finite.all():
+            for channel_index in np.flatnonzero(np.isnan(column)):
+                if (channel_index, target_index) in unavailable_cells:
+                    finite[channel_index] = True
+                    unavailable_count += 1
         if not finite.all():
             channel_index = int(np.argmin(finite))
             target = getattr(availability, "target", None)
@@ -218,8 +228,9 @@ def require_finite_computable_bca(
         recording_id=identity,
         condition_label=condition,
         value_category="bca",
-        inspected_value_count=inspected,
+        inspected_value_count=inspected - unavailable_count,
         skipped_method_unavailable_target_count=skipped,
+        skipped_method_unavailable_cell_count=unavailable_count,
     )
 
 

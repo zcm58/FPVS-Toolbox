@@ -1,0 +1,264 @@
+"""Summarize fixed regional frequency responses from ordinary project FullFFT results."""
+from __future__ import annotations
+
+from dataclasses import asdict, dataclass
+from fractions import Fraction
+from hashlib import file_digest
+import json
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from uuid import uuid4
+
+import numpy as np
+import pandas as pd
+from scipy.stats import wilcoxon
+
+from Main_App.io.condition_data import read_condition_sheet
+from Main_App.io.spectral_data import read_spectral_sheet_header, read_spectral_sheet_selected_columns
+from Main_App.io.xlsx_worksheet import xlsx_read_cache_scope
+from Main_App.processing.spectral_eligibility import nearest_fft_bin
+from Main_App.projects import load_project_dataset_index
+
+
+@dataclass(frozen=True)
+class Region:
+    name: str
+    electrodes: tuple[str, ...]
+    targets: tuple[float, ...]
+
+
+@dataclass(frozen=True)
+class Noise:
+    first: int = 2
+    last: int = 10
+    drop_low: bool = True
+    drop_high: bool = True
+    rank_radius: int = 10
+    rank_metric: str = "snr"
+    rank_skip: int = 0
+    rank_drop_high: bool = False
+
+
+BARNES_ARTICLE_NOISE = Noise(
+    first=2, last=11, drop_low=False, drop_high=True,
+    rank_radius=11, rank_metric="local_z", rank_skip=1, rank_drop_high=True,
+)
+
+
+BARNES_REGIONS = (
+    Region("Left", ("P5", "P7", "PO7", "PO3", "O1"), (2., 4., 6.)),
+    Region("Right", ("P6", "P8", "PO8", "PO4", "O2"), (2., 4., 6.)),
+    Region("Oz", ("Oz",), (10.,)),
+)
+
+
+def _validate(regions, noise):
+    if not regions or len({r.name.strip().casefold() for r in regions}) != len(regions):
+        raise ValueError("Give each region a unique name.")
+    for region in regions:
+        labels = [s.strip().casefold() for s in region.electrodes]
+        if not region.name.strip() or not labels or not all(labels) or len(set(labels)) != len(labels):
+            raise ValueError("Each region needs a name and a list of distinct electrodes.")
+        if (not region.targets or not np.isfinite(region.targets).all() or min(region.targets) <= 0
+                or len(set(region.targets)) != len(region.targets)):
+            raise ValueError("Enter distinct positive frequencies for every region.")
+    if not 1 <= noise.first <= noise.last or noise.rank_radius < 1:
+        raise ValueError("Choose positive, ordered noise offsets and a positive ranking radius.")
+    if noise.rank_metric not in {"snr", "local_z"}:
+        raise ValueError("Choose SNR or local Z for individual ranking.")
+    if not 0 <= noise.rank_skip < noise.rank_radius:
+        raise ValueError("The number of adjacent ranking bins to skip must be smaller than the ranking radius.")
+    retained = 2 * (noise.last - noise.first + 1) - noise.drop_low - noise.drop_high
+    if retained < 1:
+        raise ValueError("Noise exclusions leave no comparison bins.")
+    if noise.rank_metric == "local_z" and retained < 2:
+        raise ValueError("Local Z requires at least two retained noise bins for a sample standard deviation.")
+
+
+def _check_frequency_support(path, metadata, frequencies):
+    if path.suffix.lower() != ".fpvs" and not metadata.get("spectral_eligibility_fingerprint"):
+        return "Applied passband and notch information unavailable in this historical export"
+    from Main_App.processing.spectral_eligibility import spectral_eligibility_from_rows
+
+    table = read_condition_sheet(path, sheet_name="Spectral Eligibility")
+    domain = spectral_eligibility_from_rows(table.to_dict("records"), protocol=metadata["frequency_protocol"])
+    if domain.fingerprint != metadata.get("spectral_eligibility_fingerprint"):
+        raise ValueError(f"{path.name} has inconsistent spectral eligibility metadata.")
+    low, high = float(domain.applied_filter.applied_high_pass_hz), float(domain.applied_filter.applied_low_pass_hz)
+    if np.any((frequencies <= 0) | (frequencies >= float(domain.nyquist_hz)) |
+              (frequencies < low) | (frequencies > high)):
+        raise ValueError(f"{path.name}: a target, noise or ranking bin lies outside the usable passband.")
+    for center in domain.applied_notch.applied_centers_hz:
+        if np.any(np.abs(frequencies - float(center)) < float(domain.applied_notch.half_width_hz)):
+            raise ValueError(f"{path.name}: a target, noise or ranking bin overlaps an applied notch.")
+    return "Verified against the applied filter and notch settings"
+
+
+def _responses(path, regions, noise):
+    columns = read_spectral_sheet_header(path)
+    if not columns or columns[0] != "Electrode":
+        raise ValueError(f"{path.name} lacks FullFFT electrode labels.")
+    metadata = read_spectral_sheet_selected_columns(path, required_columns=["Electrode"]).attrs.get("spectral_metadata", {})
+    grid = metadata.get("frequencies_hz")
+    freq = np.array(grid if grid is not None else [float(str(s).removesuffix("_Hz")) for s in columns[1:]])
+    if freq.shape != (len(columns) - 1,):
+        raise ValueError(f"{path.name} has inconsistent FullFFT frequencies and columns.")
+    if not len(freq) or not np.isfinite(freq).all() or np.any(np.diff(freq) <= 0):
+        raise ValueError(f"{path.name} has an invalid FullFFT frequency axis.")
+    targets = {hz for r in regions for hz in r.targets}
+    if "sampling_frequency_hz" in metadata and "fft_sample_count" in metadata:
+        bin_width = Fraction(str(metadata["sampling_frequency_hz"])) / int(metadata["fft_sample_count"])
+        centers = {hz: nearest_fft_bin(Fraction(str(hz)), bin_width) for hz in targets}
+    else:
+        centers = {hz: int(np.argmin(np.abs(freq - hz))) for hz in targets}
+    extent = noise.rank_radius + noise.last
+    if min(centers.values()) < extent or max(centers.values()) + extent >= len(freq):
+        raise ValueError(f"{path.name} does not cover every target and its full noise and ranking window.")
+    offsets = np.r_[np.arange(-noise.last, -noise.first + 1), np.arange(noise.first, noise.last + 1)]
+    ranking = np.arange(-noise.rank_radius, noise.rank_radius + 1)
+    ranking = ranking[(ranking == 0) | (np.abs(ranking) > noise.rank_skip)]
+    center = noise.rank_radius - noise.rank_skip
+    profile_bins = np.array(list(centers.values()))[:, None] + ranking
+    bins = np.union1d(profile_bins.ravel(), (profile_bins[:, :, None] + offsets).ravel())
+    support = _check_frequency_support(path, metadata, freq[bins])
+    frame = read_spectral_sheet_selected_columns(path, required_columns=["Electrode", *(columns[i+1] for i in bins)],
+        included_electrodes_upper={e.upper() for r in regions for e in r.electrodes})
+    frame = frame.set_index("Electrode")
+    frame.index = frame.index.str.upper()
+    measured = []
+    for region in regions:
+        electrodes = [e.upper() for e in region.electrodes]
+        missing = set(electrodes).difference(frame.index)
+        if missing or not frame.index.is_unique:
+            raise ValueError(f"{path.name}: missing or duplicate electrodes for {region.name}: {sorted(missing)}")
+        indices = [centers[h] for h in region.targets]
+        if len(set(indices)) != len(indices):
+            raise ValueError(f"{region.name}: two requested frequencies map to the same FFT bin.")
+        data = frame.loc[electrodes].to_numpy(dtype=float)
+        if not np.isfinite(data).all() or np.any(data < 0):
+            raise ValueError(f"{path.name} contains invalid spectral amplitudes for {region.name}.")
+        profile_bins = np.array(indices)[:, None] + ranking
+        numerator = data[:, np.searchsorted(bins, profile_bins)]
+        flanks = np.sort(data[:, np.searchsorted(bins, profile_bins[:, :, None] + offsets)], axis=-1)
+        retained = flanks[..., int(noise.drop_low):flanks.shape[-1] - int(noise.drop_high)]
+        noise_mean = retained.mean(axis=-1)
+        if not np.isfinite(numerator).all() or not np.isfinite(noise_mean).all() or (noise_mean <= 0).any():
+            raise ValueError(f"{path.name}: incomplete data or zero noise for {region.name}.")
+        profile = (numerator / noise_mean).mean(axis=(0, 1))
+        target_snr = profile[center]
+        if noise.rank_metric == "local_z":
+            sd = retained.std(axis=-1, ddof=1)
+            if np.any(retained[..., 0] == retained[..., -1]) or not np.isfinite(sd).all() or np.any(sd <= 0):
+                raise ValueError(f"{path.name}: local Z requires a positive sample standard deviation for {region.name}.")
+            profile = ((numerator - noise_mean) / sd).mean(axis=0).mean(axis=0)
+        target = profile[center]
+        competitors = np.delete(profile, center)
+        cutoff = np.partition(competitors, -2)[-2] if noise.rank_drop_high else competitors.max()
+        row = dict(region=region.name, snr=float(target_snr), filter_support=support)
+        if noise.rank_metric == "local_z":
+            row["local_z"] = float(target)
+        row[f"highest_{noise.rank_metric}"] = bool(target > cutoff)
+        row["fft_bin_labels_hz"] = ",".join(str(freq[i]) for i in indices)
+        measured.append(row)
+    return measured, metadata.get("pipeline_preset")
+
+
+def _check_inputs(index):
+    from Main_App.processing.pipeline_settings_freshness import (
+        RECEIPT_KEY, REASON, pipeline_settings_identity, require_current_pipeline_settings,
+    )
+    for diagnostic in index.diagnostics:
+        if diagnostic.code in {"duplicate_participant_condition_workbook", "duplicate_recording_condition_workbook"}:
+            raise ValueError(diagnostic.message)
+    roster = (index.manifest or {}).get("tools", {}).get("trial_recordings")
+    if roster is None:
+        require_current_pipeline_settings(index.project_root, manifest=index.manifest)
+        return
+    receipt_path = index.excel_root / "trial_recording_run.json"
+    if not receipt_path.is_file():
+        raise ValueError("Finish processing the imported trial recordings before exporting regional SNR.")
+    receipt = json.loads(receipt_path.read_text(encoding="utf-8"))
+    if receipt.get(RECEIPT_KEY) != pipeline_settings_identity(index.manifest):
+        raise ValueError(REASON)
+    outputs = receipt.get("outputs") or []
+    expected = {(r["participant"], r["condition"]) for r in roster["rows"]}
+    recorded = {(o["participant"], o["condition"]): o for o in outputs}
+    if receipt.get("status") != "complete" or expected != recorded.keys() or len(outputs) != len(recorded):
+        raise ValueError("The trial processing receipt is incomplete. Run Start Processing again.")
+    records = (*index.workbooks, *index.excluded_workbooks)
+    if {(r.participant_id, r.condition) for r in records} != expected:
+        raise ValueError("The processed spectra differ from the imported trial roster. Check the project results.")
+    for record in records:
+        entry = recorded[record.participant_id, record.condition]
+        if record.path != index.excel_root / entry["path"]:
+            raise ValueError(f"Unexpected processed spectrum for {record.participant_id}, {record.condition}.")
+        with record.path.open("rb") as stream:
+            if file_digest(stream, "sha256").hexdigest() != entry.get("sha256"):
+                raise ValueError(f"{record.path.name} has changed since processing.")
+
+
+def export_regional_snr(project_root, regions, noise):
+    """Compute per-person SNR first, then within-group, visit and condition summaries."""
+    _validate(regions, noise)
+    root = Path(project_root).resolve(strict=True)
+    index = load_project_dataset_index(root)
+    _check_inputs(index)
+    if not index.workbooks:
+        raise ValueError("Start Processing to create FullFFT results for this project.")
+    rows = []
+    source_presets = {}
+    for record in index.workbooks:
+        source = record.path.relative_to(root).as_posix()
+        with xlsx_read_cache_scope():
+            measured, preset = _responses(record.path, regions, noise)
+        if preset is not None:
+            source_presets[source] = preset
+        for row in measured:
+            rows.append(dict(participant=record.participant_id, condition=record.condition,
+                             group=record.group_id or "", session=record.session_id or "",
+                             source=source, **row))
+    values = pd.DataFrame(rows)
+    factors = ["group", "session", "condition", "region"]
+    if values.duplicated(["participant", *factors]).any():
+        raise ValueError("Multiple results represent the same participant, session, condition and region.")
+    groups = []
+    rank_column = f"highest_{noise.rank_metric}"
+    for key, cell in values.groupby(factors, sort=False):
+        diffs = cell.snr.to_numpy() - 1.
+        if np.any(diffs):
+            test = wilcoxon(diffs, alternative="greater", method="auto")
+            statistic, p = float(test.statistic), float(test.pvalue)
+        else:
+            statistic, p = 0., 1.
+        groups.append(dict(zip(factors, key, strict=True), n=len(cell), median=cell.snr.median(),
+                           sd=cell.snr.std(), wilcoxon_v=statistic, p_greater=p,
+                           **{rank_column: int(cell[rank_column].sum())}))
+    parent = root / "Regional SNR"
+    if parent.is_symlink() or parent.is_junction():
+        raise ValueError("The Regional SNR folder must be inside the active project.")
+    parent.mkdir(exist_ok=True)
+    destination = parent / f"report-{uuid4().hex[:12]}"
+    with TemporaryDirectory(dir=parent) as temp:
+        result = Path(temp) / "report"
+        result.mkdir()
+        values.to_csv(result / "responses.csv", index=False)
+        pd.DataFrame(groups).to_csv(result / "group.csv", index=False)
+        (result / "method.json").write_text(json.dumps({
+            "regions": [asdict(r) for r in regions], "noise": asdict(noise),
+            **({"source_pipeline_presets": source_presets} if source_presets else {}),
+            "signal": "Nearest FullFFT amplitude bin divided by mean pooled local noise per electrode and target.",
+            "aggregation": "Equal weight per target and electrode.",
+            "individual_rank": {
+                "score": ("SNR" if noise.rank_metric == "snr" else
+                          "(Amplitude minus mean pooled local noise) divided by its sample standard deviation (ddof=1)."),
+                "comparison": "Target must strictly exceed every retained regional flank score.",
+                "first_comparison_offset": noise.rank_skip + 1,
+                "last_comparison_offset": noise.rank_radius,
+                "discard_highest_flank_score_once": noise.rank_drop_high,
+                "retained_flank_scores": 2 * (noise.rank_radius - noise.rank_skip) - int(noise.rank_drop_high),
+                "response_flag_and_group_count": rank_column,
+            },
+            "group_test": "One-sided Wilcoxon signed-rank against SNR=1. Each group and visit is separate.",
+        }, indent=2, allow_nan=False), encoding="utf-8")
+        result.rename(destination)
+    return destination

@@ -8,13 +8,16 @@ from Main_App.processing.ica_settings import ICA_KEY, normalize_ica_settings, re
 from Main_App.processing.interpolation_methods import (
     MANUAL_INTERPOLATION_KEY as MANUAL_REPAIR_KEY, normalize_manual_interpolation,
 )
+from Main_App.processing.onset_epochs import ONSET_KEY, normalize_onset_epoch
 
 
-EXPERIMENTAL_METHOD_KEYS = (ICA_KEY, MANUAL_REPAIR_KEY)
+EXPERIMENTAL_METHOD_KEYS = (ICA_KEY, MANUAL_REPAIR_KEY, ONSET_KEY)
 
 
 def experimental_method_settings(settings: Mapping[str, Any]) -> dict[str, Any]:
     result = {}
+    if ONSET_KEY in settings:
+        result[ONSET_KEY] = normalize_onset_epoch(settings[ONSET_KEY])
     if ICA_KEY in settings:
         result[ICA_KEY] = normalize_ica_settings(settings[ICA_KEY])
     if MANUAL_REPAIR_KEY in settings:

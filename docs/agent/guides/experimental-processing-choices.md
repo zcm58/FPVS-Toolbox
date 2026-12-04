@@ -5,6 +5,33 @@ pages in order or return to a stage from the final review. Saving records the
 recipe and identifies results that need reprocessing. Start Processing runs it.
 Editing the recipe or reviewing components leaves the source EEG intact.
 
+### Start from a preset
+
+On **Recording setup**, choose a starting pipeline to see its input requirements,
+the stages it sets, and the evidence for those stages. **Apply to draft** fills
+in those choices. You can also continue with the project's current settings.
+
+| Starting point | What it sets |
+| --- | --- |
+| Toolbox processing defaults | Standard filter, target sampling rate and spectral measures for the selected hardware. Review the project's channel and timing settings before processing. |
+| Barnes · filter and spectrum | The 0.1–100 Hz Letswave filter and undoubled FFT. Use your project's markers, reference and analysis window. |
+| Barnes · original trial recordings | The source-specific recipe for the released BioSemi trial files. It includes the archive's one-native-sample timing correction. Import the Barnes trials before choosing this option. |
+| Rifon Experiment 2 · standard spectrum | The doubled FFT and standard neighboring-bin measures. The full study replay also uses each participant's saved ICA and electrode-repair decisions. |
+| Baker or De Rosa · target-frequency baseline | The named study's noise calculation at the project's target frequencies. Acquisition and epoch settings come from your project. |
+
+Vandenheever's two facial-expression papers appear as a candidate awaiting
+validation. See the [published study comparisons](published-study-replays.md) for
+the tested inputs and outputs. Applying a preset to a new dataset still requires
+checking its hardware, montage, markers, timing and artifact decisions.
+
+After editing a setting, go to **Review** to see what differs from the applied
+starting point. **Save pipeline** saves those choices. Newly processed results
+record the preset name, version and changes in **FFT Metadata**. The full-audit
+Excel workbook lists the settings by source in **Processing Presets** when its
+inputs include a recorded preset. Incremental processing keeps the original
+attribution for results it reuses. Choose **Reprocess** to generate new results
+with the saved preset.
+
 | Stage | What to decide for a recording |
 | --- | --- |
 | Recording and initial screening | Confirm the acquisition profile, channel roles, montage and trigger interpretation. Inspect raw signals and condition spectra where supported. An artifact flag is evidence for review. |
@@ -124,6 +151,39 @@ how changing thresholds and overriding individual components affect those
 same recordings.
 
 ## Where published FPVS methods differ
+
+### Target-frequency baseline
+
+In **Settings → Processing → Guided setup → Spectra & responses**, choose
+**Target-frequency baseline → Baker et al. · remove each side’s maximum**
+and save the pipeline before processing. The default is **FPVS neighboring-noise
+metrics**. The Baker option changes how each electrode's target BCA and SNR
+are calculated. Cohort harmonic selection and the FullSNR spectrum have
+separate methods. [Study](https://doi.org/10.1037/emo0001514) · [Authors’ analysis scripts](https://osf.io/pn245/)
+
+The Baker method takes bins 2 through 12 on each side, removes all occurrences
+of the maximum on each side, and averages the remaining bins together. BCA
+subtracts that mean from the target amplitude. SNR divides by the mean when
+it is nonzero. The authors’ first three spectrum bins use only the right side,
+and the last three use only the left. Elsewhere, the calculation uses the
+available finite neighbors. If all candidates tie, the exported metric stays
+unavailable at its original frequency. Toolbox also reports its descriptive
+local Z using the population standard deviation of these retained bins.
+Baker’s separate group harmonic-detection Z uses a different calculation.
+
+For **De Rosa et al.**, choose **Undoubled magnitude · |FFT|/N** and **De Rosa
+et al. · trim the pooled minimum and maximum**. Their baseline pools the ten
+frequency bins on each side at offsets 2–11 and drops the first minimum and
+maximum. On the same waveform, undoubled FFT amplitudes and their BCA are
+half the default amplitude scale. The paper's ROI analysis uses the first
+four oddball and first four base harmonics. The study replay uses these
+fixed lists and the authors’ deposited amplitude spectra. [Study](https://doi.org/10.1016/j.cortex.2022.01.005) · [Archive](https://osf.io/tcrq8/)
+
+Ordinary project processing checks each target and its actual noise bins
+against the project protocol, filters and notches. Inspect **Spectral
+Eligibility** and **Spectral Metric QC** for the exact candidate and retained
+bins, availability and rejection reasons. Rerun recordings with one baseline
+before combining their results.
 
 These are examples of methods used in primary studies. They do not establish
 an optimal recipe or the prevalence of a method across FPVS.

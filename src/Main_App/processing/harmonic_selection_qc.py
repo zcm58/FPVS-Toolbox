@@ -41,6 +41,7 @@ from Main_App.processing.frequency_domain_qc import (
 from Main_App.processing.spectral_eligibility import (
     SPECTRAL_ELIGIBILITY_METHOD_VERSION,
     SpectralEligibilityError,
+    eligibility_version_for_plan,
     intersect_eligible_harmonics,
     spectral_eligibility_from_rows,
 )
@@ -115,6 +116,7 @@ class ProcessingHarmonicSelectionInputs:
     declared_session_ids: tuple[str, ...] = ()
     participant_group_ids: dict[str, str] = field(default_factory=dict)
     declared_group_ids: tuple[str, ...] = ()
+    spectral_eligibility_method_version: str = SPECTRAL_ELIGIBILITY_METHOD_VERSION
 
     def __post_init__(self) -> None:
         oddball = float(self.oddball_frequency_hz)
@@ -333,6 +335,7 @@ def run_processing_harmonic_selection_qc(
             spectral_eligibility_fingerprint=(
                 spectral_eligibility_fingerprint or None
             ),
+            spectral_eligibility_method_version=getattr(inputs, "spectral_eligibility_method_version", SPECTRAL_ELIGIBILITY_METHOD_VERSION),
         )
         if (
             force_recalculate
@@ -497,7 +500,7 @@ def _canonical_selection_metadata(
                 getattr(inputs, "eligible_harmonic_orders", ()) or ()
             ),
             "spectral_eligibility_method_version": (
-                SPECTRAL_ELIGIBILITY_METHOD_VERSION
+                getattr(inputs, "spectral_eligibility_method_version", SPECTRAL_ELIGIBILITY_METHOD_VERSION)
             ),
             "spectral_eligibility_fingerprint": spectral_fingerprint,
             "spectral_eligibility_workbooks": [
@@ -1073,11 +1076,16 @@ def _processing_harmonic_selection_inputs(
             "Confirm the presentation rate, oddball recurrence/rate, expected "
             "analyzed cycles, and marker code before processing."
         )
+    from Main_App.processing.pipeline_plan import resolve_pipeline_plan
+
+    plan = resolve_pipeline_plan(_persisted_preprocessing_settings(project))
+    eligibility_version = eligibility_version_for_plan(plan)
     (
         eligible_harmonic_orders,
         spectral_eligibility_fingerprint,
         spectral_eligibility_workbooks,
     ) = _project_spectral_eligibility_domain(
+        expected_method_version=eligibility_version,
         protocol=frequency_protocol,
         subjects=subjects,
         conditions=ordered_conditions,
@@ -1098,6 +1106,7 @@ def _processing_harmonic_selection_inputs(
         eligible_harmonic_orders=eligible_harmonic_orders,
         spectral_eligibility_fingerprint=spectral_eligibility_fingerprint,
         spectral_eligibility_workbooks=spectral_eligibility_workbooks,
+        spectral_eligibility_method_version=eligibility_version,
         recording_assignments={
             recording_id: dict(recording_assignments[recording_id])
             for recording_id in subjects
@@ -1316,6 +1325,7 @@ def _project_spectral_eligibility_domain(
     conditions: Sequence[str],
     subject_data: Mapping[str, Mapping[str, str]],
     log_func: Callable[[str], None] | None,
+    expected_method_version: str = SPECTRAL_ELIGIBILITY_METHOD_VERSION,
 ) -> tuple[tuple[int, ...], str, tuple[tuple[str, str, str], ...]]:
     results = []
     workbook_identities: list[tuple[str, str, str]] = []
@@ -1342,6 +1352,11 @@ def _project_spectral_eligibility_domain(
                 )
             except SpectralEligibilityError as exc:
                 raise SpectralEligibilityError(f"{path}: {exc}") from exc
+            if result.method_version != expected_method_version:
+                raise SpectralEligibilityError(
+                    f"{path}: Target-frequency baseline or amplitude normalization differs from this project. "
+                    "Regenerate the recording outputs."
+                )
             results.append(result)
             workbook_identities.append(
                 (str(subject), str(condition), result.fingerprint)
@@ -1369,7 +1384,7 @@ def _project_spectral_eligibility_domain(
     intersection_fingerprint = compute_selection_fingerprint(
         {
             "spectral_eligibility_method_version": (
-                SPECTRAL_ELIGIBILITY_METHOD_VERSION
+                expected_method_version
             ),
             "frequency_protocol_fingerprint": protocol.fingerprint,
             "eligible_harmonic_orders": list(eligible_orders),

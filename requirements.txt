@@ -10,6 +10,7 @@ defusedxml==0.7.1
 et_xmlfile==2.0.0
 fonttools==4.60.2
 great-tables==0.22.0
+h5py==3.16.0
 idna==3.15
 Jinja2==3.1.6
 kiwisolver==1.4.8
@@ -17,6 +18,7 @@ lazy_loader==0.4
 MarkupSafe==3.0.2
 matplotlib==3.10.3
 mne==1.9.0
+pyprep==0.4.3
 mne-bids==0.16.0
 mne-icalabel==0.10.0
 nibabel==5.3.2
@@ -55,6 +57,7 @@ qt-material==2.17
 render==1.0.0
 requests==2.33.0
 ruff==0.12.0
+scikit-learn==1.9.0
 scipy==1.16.0
 scooby==0.10.1
 setuptools==84.1.0

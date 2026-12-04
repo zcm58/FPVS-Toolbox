@@ -492,7 +492,7 @@ def test_project_discovery_can_order_participants_without_loading_renderer(tmp_p
     assert pickle.loads(b"cTools.Individual_Detectability.core\nConditionInfo\n.") is conditions.ConditionInfo
     assert ConditionInfo is conditions.ConditionInfo
     index = SimpleNamespace(
-        excel_root=tmp_path, groups={}, workbooks=[
+        excel_root=tmp_path, groups={}, ordered_groups=(), workbooks=[
             SimpleNamespace(condition="Faces", group_id=None, path=tmp_path / pid, participant_id=pid)
             for pid in ("P11", "P2")
         ],

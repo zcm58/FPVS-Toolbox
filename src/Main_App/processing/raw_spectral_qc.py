@@ -19,7 +19,7 @@ from Main_App.processing.fft_multinotch import (
 )
 from Main_App.processing.raw_channel_qc import SCALP_CHANNELS
 from Main_App.processing.pipeline_plan import PipelineCancelled
-from Main_App.processing.temporal_filters import BUTTERWORTH_ORDERS, filter_edge_version, selected_temporal_filter
+from Main_App.processing.temporal_filters import BUTTERWORTH_ORDERS, FFT_HANN_METHOD, filter_edge_version, selected_temporal_filter
 from Main_App.processing.spectral_eligibility import (
     SpectralEligibilityResult,
     SpectralTargetAvailability,
@@ -749,7 +749,7 @@ def _configured_notch_centers(
 ]:
     if not _bool_setting(settings, "line_noise_filter_enabled", True):
         return (), (), ()
-    low_pass = (None if selected_temporal_filter(settings) in BUTTERWORTH_ORDERS
+    low_pass = (None if selected_temporal_filter(settings) in (*BUTTERWORTH_ORDERS, FFT_HANN_METHOD)
                 else _optional_float_setting(settings, "low_pass"))
     return resolve_effective_centers(
         fundamental_hz=_float_setting(settings, "line_noise_frequency_hz", 60.0),

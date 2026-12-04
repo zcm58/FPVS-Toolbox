@@ -1,4 +1,6 @@
 from contextlib import contextmanager
+from fractions import Fraction
+import json
 import os
 from pathlib import Path
 import shutil
@@ -12,6 +14,7 @@ import pandas as pd
 
 from Main_App.io.result_manifest import result_artifact_identity as _artifact_identity
 from Main_App.io.result_manifest import is_result_manifest, write_result_manifest
+from Main_App.processing.spectral_eligibility import nearest_fft_bin
 
 from Main_App.io.spectral_data import (
     SPECTRAL_MANIFEST_SHEET,
@@ -261,7 +264,7 @@ def build_fft_neighbors_rows(
     freqs: np.ndarray,
     fs: float,
     n_samples: int,
-    target_freq: float,
+    target_freq: float | Fraction,
     crop_mode: str = "55_onbin",
     n55: Optional[int] = None,
     first55_samp: Optional[int] = None,
@@ -274,7 +277,8 @@ def build_fft_neighbors_rows(
     if len(freqs) == 0:
         return rows
 
-    if crop_mode not in {
+    onset_grid = crop_mode == "onset_relative_linear_v1"
+    if not onset_grid and crop_mode not in {
         "55_onbin",
         "project_marker_plan_target_grid_v2",
     }:
@@ -282,11 +286,11 @@ def build_fft_neighbors_rows(
             "Locked FFT crop required for FFT-neighbor export: "
             f"crop_mode={crop_mode}, fallback_reason={fallback_reason or 'unknown'}."
         )
-    if not n_step:
+    if not onset_grid and not n_step:
         raise ValueError("Locked FFT crop metadata requires N_step for FFT-neighbor export.")
-    exact_position = target_freq * n_samples / fs
-    k0 = int(round(exact_position))
-    if abs(exact_position - k0) >= 1e-9:
+    exact_position = float(target_freq) * n_samples / fs
+    k0 = nearest_fft_bin(Fraction(str(target_freq)), Fraction(str(fs)) / n_samples) if onset_grid else int(round(exact_position))
+    if not onset_grid and abs(exact_position - k0) >= 1e-9:
         raise ValueError(
             "FFT-neighbor target is not locked to an FFT bin: "
             f"target={target_freq}, N={n_samples}, fs={fs}, k={exact_position:.12g}. "
@@ -298,9 +302,9 @@ def build_fft_neighbors_rows(
             f"target={target_freq}, N={n_samples}, fs={fs}, k={k0}."
         )
     f_bin_hz = float(freqs[k0]) if 0 <= k0 < len(freqs) else np.nan
-    n_mod_step = int(n_samples % n_step)
+    n_mod_step = np.nan if onset_grid else int(n_samples % n_step)
 
-    if n_mod_step != 0:
+    if not onset_grid and n_mod_step != 0:
         raise ValueError(
             f"Invalid on-bin metadata for FFT neighbors row: N={n_samples}, N_step={n_step}, N_mod_step={n_mod_step}"
         )
@@ -394,6 +398,14 @@ def write_results_workbook(
         frames["FFT and neighbors"] = fft_neighbors_df
         metadata_frame = build_fft_metadata_frame(fft_neighbors_df)
         if not metadata_frame.empty:
+            preset = (spectral_metadata or {}).get("pipeline_preset")
+            if preset is not None:
+                metadata_frame["Processing Preset"] = preset["label"]
+                metadata_frame["Preset ID"] = preset["id"]
+                metadata_frame["Preset Version"] = preset["version"]
+                metadata_frame["Preset Setting Changes"] = json.dumps(
+                    preset["changes"], ensure_ascii=False, sort_keys=True, allow_nan=False,
+                )
             frames[FFT_METADATA_SHEET_NAME] = metadata_frame
     for name, frame in (
         (SPECTRAL_ELIGIBILITY_SHEET_NAME, spectral_eligibility_df),

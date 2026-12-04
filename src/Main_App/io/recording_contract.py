@@ -69,6 +69,11 @@ class RecordingContract:
     def spatial_qc_supported(self) -> bool:
         return self.supports_template_spatial_tools
 
+    @property
+    def allows_initial_pair_override(self) -> bool:
+        """Whether the recording uses the configurable initial external-reference pair."""
+        return self.initial_reference_mode == "legacy_pair"
+
     def scalp_channels(self, raw: Any) -> list[str]:
         if self.canonical_scalp_order is None:
             return [raw.ch_names[int(pick)] for pick in mne.pick_types(raw.info, eeg=True, exclude=[])]

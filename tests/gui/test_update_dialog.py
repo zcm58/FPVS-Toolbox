@@ -1154,6 +1154,32 @@ def test_failed_thread_start_deletes_unstarted_qt_worker(qapp, qtbot, monkeypatc
         job.deleteLater()
 
 
+def test_application_holds_update_job_until_native_thread_exit(qapp, qtbot, monkeypatch):
+    checked = Event()
+    allow_exit = Event()
+
+    class FinishingThread(QThread):
+        def wait(self, timeout):
+            assert timeout == 0
+            checked.set()
+            return allow_exit.is_set() and super().wait(timeout)
+
+    monkeypatch.setattr(lifecycle_module, "QThread", FinishingThread)
+    lifecycle = UpdateLifecycle(qapp, quit_callback=lambda: None)
+    handed_off = []
+    try:
+        job = lifecycle.start_task(lambda *_: "launched", on_committed_success=lambda: handed_off.append(True))
+        qtbot.waitUntil(checked.is_set)
+        assert job.is_running and lifecycle.has_active_jobs and not handed_off
+    finally:
+        allow_exit.set()
+        qtbot.waitUntil(lambda: not lifecycle.has_active_jobs)
+        qapp.removeEventFilter(lifecycle)
+        lifecycle.deleteLater()
+    qtbot.waitUntil(lambda: bool(handed_off))
+    assert handed_off == [True]
+
+
 def assert_visible_children_within_parent(root: QWidget) -> None:
     for child in root.findChildren(QWidget):
         parent = child.parentWidget()

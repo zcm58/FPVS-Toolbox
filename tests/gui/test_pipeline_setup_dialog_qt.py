@@ -68,6 +68,177 @@ def test_next_rejects_invalid_filter_without_writing(qtbot, project):
     assert project.manifest_path.read_bytes() == original
 
 
+def _select_preset(dialog, preset_id):
+    picker = dialog.preset_picker
+    picker.selector.setCurrentIndex(picker.selector.findData(preset_id))
+    return picker.apply_button
+
+
+def test_barnes_trial_preset_exposes_offsets_and_hides_unrecorded_markers(qtbot, project):
+    from Main_App.validation.barnes_release import BDF_SHA256
+    name = "p02_trial01_wpwlarge.bdf"
+    project.manifest.setdefault("tools", {})["trial_recordings"] = {
+        "version": 1, "rows": [dict(source_file=name, expected_sha256=BDF_SHA256[name],
+                                    participant="P02", condition="words_large", repetition=1, onset_code=255)]}
+    project.save(updated_tool_namespaces=("trial_recordings",))
+    dialog = _dialog(qtbot, project)
+    dialog.show()
+    qtbot.waitExposed(dialog)
+    apply = _select_preset(dialog, "barnes_archive")
+    assert apply.isEnabled()
+    qtbot.mouseClick(apply, Qt.LeftButton)
+    dialog._navigate(_page("epochs"))
+    assert dialog._value("epoching") == "onset_relative_linear_v1"
+    assert not dialog._forms["epochs"].isRowVisible(dialog._fields["oddball_marker_code"])
+    assert dialog._value("source_sample_offset") == "1"
+    assert dialog._value("sample_count") == "14999"
+    dialog._fields["sample_count"].setText("14995")
+    dialog._navigate(_page("review"))
+    assert dialog.pages.currentIndex() == _page("review")
+    qtbot.mouseClick(dialog.save_button, Qt.LeftButton)
+    qtbot.waitUntil(lambda: dialog._save_worker is None)
+    assert dialog.result() == QDialog.Accepted
+    assert Project.load(project.project_root).preprocessing["onset_epoch"]["sample_count"] == 14995
+
+
+def test_preset_preview_compatibility_and_cancel(qtbot, project):
+    original = project.manifest_path.read_bytes()
+    dialog = _dialog(qtbot, project)
+    dialog.show()
+    qtbot.waitExposed(dialog)
+    assert not dialog.preset_picker.apply_button.isEnabled()
+    for unavailable in ["barnes_archive", "vandenheever"]:
+        assert not _select_preset(dialog, unavailable).isEnabled()
+        assert "doi.org" in dialog.preset_picker.details.text()
+        assert dialog.draft.preset_provenance() is None
+    apply = _select_preset(dialog, "barnes_methods")
+    assert apply.isEnabled()
+    qtbot.mouseClick(apply, Qt.LeftButton)
+    assert dialog._value("presentation_rate_hz") == "6"
+    assert dialog._value("epoching") != "onset_relative_linear_v1"
+    assert dialog._value("low_pass") in ("100", "100.0")
+    assert not dialog.preset_status.isHidden()
+    dialog.reject()
+    assert project.manifest_path.read_bytes() == original
+
+
+def test_changes_survive_preset_selection_and_reopen(qtbot, project):
+    dialog = _dialog(qtbot, project)
+    dialog.show()
+    dialog._navigate(_page("filtering"))
+    dialog._fields["low_pass"].setText("42")
+    dialog._navigate(_page("recording"))
+    qtbot.mouseClick(_select_preset(dialog, "rifon_spectra"), Qt.LeftButton)
+    # The spectral preset preserves an earlier edit to a different stage.
+    assert float(dialog._value("low_pass")) == 42
+    assert "Rifon" in dialog.preset_status.text() and "Customized" not in dialog.preset_status.text()
+    dialog._navigate(_page("filtering"))
+    dialog._fields["low_pass"].setText("38")
+    assert "Customized from Rifon" in dialog.preset_status.text()
+    dialog._navigate(_page("review"))
+    assert "Customized from Rifon" in dialog.preset_status.text()
+    status = dialog.preset_status
+    qtbot.waitUntil(lambda: status.contentsRect().width() >= status.fontMetrics().horizontalAdvance(status.text()))
+    assert dialog.preset_changes_table.rowCount() >= 1
+    qtbot.mouseClick(dialog.save_button, Qt.LeftButton)
+    qtbot.waitUntil(lambda: dialog._save_worker is None)
+    assert dialog.result() == QDialog.Accepted
+    reopened = _dialog(qtbot, Project.load(project.project_root))
+    assert reopened.preset_picker.selector.currentData() == "rifon_spectra"
+    assert "Customized from Rifon" in reopened.preset_status.text()
+    assert float(reopened._value("low_pass")) == 38
+
+    reopened.show()
+    reopened._navigate(_page("filtering"))
+    cutoff = reopened._fields["low_pass"]
+    cutoff.setText("unfinished")
+    assert reopened._value("low_pass") == "unfinished"
+    assert reopened.draft.preprocessing["low_pass"] == 38
+    cutoff.setText("42.000")
+    assert reopened.preset_status.text() == "Using Rifon Experiment 2 · standard spectrum"
+    assert reopened.draft.preprocessing["low_pass"] == 38
+    cutoff.setText("41")
+    assert "Customized from Rifon" in reopened.preset_status.text()
+
+
+def test_preset_rechecks_rate_when_returning_to_recording_setup(qtbot, project):
+    dialog = _dialog(qtbot, project)
+    dialog.show()
+    dialog._navigate(_page("resampling"))
+    dialog._fields["downsample"].setText("128")
+    dialog._navigate(_page("recording"))
+    apply = _select_preset(dialog, "barnes_methods")
+    assert not apply.isEnabled()
+    assert "200 Hz" in dialog.preset_picker.details.text()
+    dialog._navigate(_page("resampling"))
+    dialog._fields["downsample"].setText("256")
+    dialog._navigate(_page("recording"))
+    assert apply.isEnabled()
+
+
+def test_hardware_defaults_preserve_unicorn_timing_and_repair_guards(qtbot, project):
+    project.update_preprocessing(confirm_hardware_selection(project.preprocessing, "unicorn", confirmed_change=True))
+    project.save()
+    dialog = _dialog(qtbot, project)
+    dialog.show()
+    qtbot.waitExposed(dialog)
+    for preset_id in ("toolbox_defaults", "barnes_methods", "baker_baseline", "derosa_baseline", "rifon_spectra"):
+        button = _select_preset(dialog, preset_id)
+        qtbot.mouseClick(button, Qt.LeftButton)
+        assert dialog._value("hardware_platform") == "unicorn"
+        assert dialog._value("downsample") == "250" and not dialog._fields["downsample"].isEnabled()
+        assert not dialog._fields["manual_removed_electrodes_enabled"].isEnabled()
+        assert dialog._value("presentation_rate_hz") == "6"
+        assert dialog._value("oddball_marker_code") == "55"
+        assert dialog._value("source_sample_offset") == "0"
+        assert dialog.draft.preset_provenance()["id"] == preset_id
+        assert dialog.width() <= 1100 and dialog.height() <= 780
+
+
+def test_stage_preset_keeps_unfinished_input_until_corrected(qtbot, project):
+    dialog = _dialog(qtbot, project)
+    dialog.show()
+    dialog._navigate(_page("epochs"))
+    dialog._fields["presentation_rate_hz"].setText("unfinished")
+    dialog._navigate(_page("recording"))
+    qtbot.mouseClick(_select_preset(dialog, "baker_baseline"), Qt.LeftButton)
+    assert dialog.pages.currentIndex() == _page("epochs")
+    assert dialog._value("presentation_rate_hz") == "unfinished"
+    assert not dialog.error_banner.isHidden()
+    assert dialog.draft.preset_provenance() is None
+    dialog._fields["presentation_rate_hz"].setText("6")
+    dialog._navigate(_page("recording"))
+    qtbot.mouseClick(dialog.preset_picker.apply_button, Qt.LeftButton)
+    assert dialog.draft.preset_provenance()["id"] == "baker_baseline"
+
+
+def test_trial_import_previews_rows_and_keeps_failed_retry_from_registering_previous_source(qtbot, project, monkeypatch):
+    from PySide6.QtWidgets import QFileDialog
+    from Main_App.gui.trial_recordings_dialog import TrialRecordingsDialog
+    from Main_App.projects.trial_recordings import trial_rows_for_project
+
+    data = project.project_root / "recording.bdf"
+    data.write_bytes(b"test header")
+    csv = data.with_suffix(".csv")
+    header = "source_file,participant,condition,repetition,onset_code\n"
+    csv.write_text(header + "recording.bdf,P01,faces,1,255\n")
+    monkeypatch.setattr(QFileDialog, "getOpenFileName", lambda *_: (str(csv), ""))
+    dialog = TrialRecordingsDialog(project)
+    qtbot.addWidget(dialog)
+    dialog.show()
+    qtbot.waitExposed(dialog)
+    qtbot.mouseClick(dialog.browse, Qt.LeftButton)
+    assert dialog.table.item(0, 3).text() == "255"
+    csv.write_text(header + "missing.bdf,P01,faces,2,255\n")
+    qtbot.mouseClick(dialog.browse, Qt.LeftButton)
+    assert not dialog.register.isEnabled() and dialog.table.rowCount() == 0
+    csv.write_text(header + "recording.bdf,P01,faces,1,255\n")
+    qtbot.mouseClick(dialog.browse, Qt.LeftButton)
+    qtbot.mouseClick(dialog.register, Qt.LeftButton)
+    assert dialog.result() == QDialog.Accepted
+    assert trial_rows_for_project(Project.load(project.project_root))[0].path == data
+
+
 def test_review_save_persists_once_and_reopens(qtbot, project, monkeypatch):
     dialog = _dialog(qtbot, project)
     original = project.manifest_path.read_bytes()
@@ -99,6 +270,24 @@ def test_hardware_change_cancel_restores_previous_controls(qtbot, project, monke
     assert dialog.hardware_combo.currentData() == "biosemi"
     assert dialog._fields["downsample"].isEnabled()
     assert dialog._fields["max_chan_idx_keep"].isEnabled()
+
+
+def test_spectra_page_saves_and_reopens_baker_baseline(qtbot, project):
+    from Main_App.processing.baker_noise_domain import BAKER_TARGET_METRICS_METHOD
+
+    dialog = _dialog(qtbot, project)
+    dialog.show()
+    dialog._navigate(_page("spectra"))
+    selector = dialog._fields["target_metrics"]
+    assert selector.currentData() == "fpvs_neighbor_noise_v1"
+    selector.setCurrentIndex(selector.findData(BAKER_TARGET_METRICS_METHOD))
+    dialog._navigate(_page("review"))
+    assert dialog.pages.currentIndex() == _page("review")
+    qtbot.mouseClick(dialog.save_button, Qt.LeftButton)
+    qtbot.waitUntil(lambda: dialog._save_worker is None)
+    assert dialog.result() == QDialog.Accepted
+    reopened = _dialog(qtbot, Project.load(project.project_root))
+    assert reopened._fields["target_metrics"].currentData() == BAKER_TARGET_METRICS_METHOD
 
 
 def test_unicorn_locks_native_grid_and_disables_repairs(qtbot, project):

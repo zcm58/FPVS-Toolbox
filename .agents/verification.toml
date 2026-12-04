@@ -94,6 +94,9 @@ tests = [
 include = ["src/Main_App/gui/**", "src/Tools/**/gui*.py", "tests/gui/**"]
 manual_smoke = [
   "Open Tools > Photodiode Timing. Choose a synthetic continuous recording, its light sensor and trigger code. Create one workbook and open it from the tool. Confirm the overview and marker details, change a setting to invalidate the result, then close during a long scan and reopen.",
+  "In an active project, open Tools > Reproduce Published Study. Choose an extracted archive and run one participant. Verify the results folder opens and cancellation leaves no completed partial run.",
+  "At 1200x800 and 1280x900, start a disposable project with registered trial recordings. Minimize the main window during checking, restore during repetition processing, and confirm the active stage, current file and progress have advanced. Minimize through publication, restore and open the completed output folder. Start another run, stop it and confirm Home shows the cancellation and offers Start Processing again.",
+  "At 1200x800 and 1280x900, open Individual Detectability in a two-group managed project. Choose one group, check its conditions and participants, refresh, and generate. Switch to All available groups and verify separate PNG/PDF grids in each condition/group folder. Choose a group without processed results and confirm Generate is disabled.",
   "Open a Studio cohort with a completed visit and an aborted visit with partial run details. Select the aborted visit, confirm missing condition names are shown as unavailable, choose Awaiting EEG, and confirm the completed visit can still be matched.",
   "Open Settings for a disposable project and edit a processing value. Back up project.json, replace it with invalid JSON, then click Save. Confirm a visible error and retained draft. Restore the original file, click Save again and reopen the project to check the edited value.",
   "In Settings > Application, save Dark and visit Home, ROIs, SNR Plots, and a dialog. Check focus, menus, and dropdowns. Save Light and repeat. Change the draft and cancel, then restart to verify the saved choice. Save Auto and change the system appearance while Toolbox is open. Use a safe visible desktop.",
@@ -111,13 +114,14 @@ manual_smoke = [
 audits = ["gui", "paths"]
 tests = [
   "tests/project_io/test_pipeline_setup.py",
+  "tests/project_io/test_pipeline_presets.py",
   "tests/processing/test_pipeline_settings_freshness.py",
   "tests/gui/test_pipeline_setup_workflow_static.py",
   "tests/gui/test_project_protocol.py",
   "tests/project_io/test_project_pipeline_settings.py",
 ]
-include = ["src/Main_App/gui/pipeline_setup*.py", "src/Main_App/gui/iclabel_thresholds.py", "src/Main_App/gui/ica_review_dialog.py", "src/Main_App/gui/settings*.py", "src/Main_App/projects/pipeline_setup.py", "src/Main_App/processing/pipeline_settings_freshness.py", "src/Main_App/processing/processing_ledger.py", "src/Main_App/processing/frequency_domain_qc.py", "tests/gui/test_pipeline_setup*", "tests/project_io/test_pipeline_setup.py", "tests/processing/test_pipeline_settings_freshness.py"]
-manual_smoke = ["At 1200x800 and 1280x900, open Settings > Processing > Guided setup using a synthetic project. Traverse recording, raw review, reference, ICA, filtering, sampling, bad channels, electrode repair, epochs, spectra and final review. Change filter order and interpolation, enable ICA, verify its decision requirement and the live filter summary, then cancel or save and reopen. Check that Unicorn disables unavailable operations, Back retains unfinished values, invalid cutoffs and concurrent edits give a recoverable error, and changing methods requires reprocessing. In extended Infomax with ICLabel, change a class threshold and disable another. Reopen a fitted recording, pin one suggested component to keep and a second to remove, save and rerun. Change the threshold and confirm the same fit retains the manual overrides and requests a fresh review. Keep visible Qt runs explicitly authorized."]
+include = ["src/Main_App/gui/pipeline_setup*.py", "src/Main_App/gui/iclabel_thresholds.py", "src/Main_App/gui/ica_review_dialog.py", "src/Main_App/gui/settings*.py", "src/Main_App/projects/pipeline_setup.py", "src/Main_App/projects/pipeline_presets.py", "src/Main_App/processing/pipeline_settings_freshness.py", "src/Main_App/processing/processing_ledger.py", "src/Main_App/processing/frequency_domain_qc.py", "tests/gui/test_pipeline_setup*", "tests/project_io/test_pipeline_setup.py", "tests/project_io/test_pipeline_presets.py", "tests/processing/test_pipeline_settings_freshness.py"]
+manual_smoke = ["At 1200x800 and 1280x900, open Settings > Processing > Guided setup using a synthetic project. Traverse recording, raw review, reference, ICA, filtering, sampling, bad channels, electrode repair, epochs, spectra and final review. Change filter order and interpolation, enable ICA, verify its decision requirement and the live filter summary, then cancel or save and reopen. Check that Unicorn disables unavailable operations, Back retains unfinished values, invalid cutoffs and concurrent edits give a recoverable error, and changing methods requires reprocessing. In extended Infomax with ICLabel, change a class threshold and disable another. Reopen a fitted recording, pin one suggested component to keep and a second to remove, save and rerun. Change the threshold and confirm the same fit retains the manual overrides and requests a fresh review. Keep visible Qt runs explicitly authorized.", "On Recording setup, preview a preset, apply it, and check that project markers and hardware remain correct. Edit its FFT normalization, review the difference, save and reopen. Process the project and check the preset version and change in FFT Metadata."]
 
 [scopes.updates]
 audits = ["gui", "paths"]
@@ -375,10 +379,12 @@ tests = [
   "tests/processing/test_iclabel_inference.py",
   "tests/processing/test_brain_products_integration.py",
   "tests/processing/test_condition_electrode_interpolation.py",
+  "tests/processing/test_onset_epochs.py",
   "tests/processing/test_pipeline_plan.py",
   "tests/processing/test_pipeline_review_identity.py",
   "tests/processing/test_modular_preprocessing.py",
   "tests/processing/test_modular_pipeline_exports.py",
+  "tests/processing/test_baker_target_metrics.py",
   "tests/project_io/test_project_pipeline_settings.py",
   "tests/processing/test_generic_recording_pipeline.py",
   "tests/processing/test_prepared_fir.py",
@@ -388,7 +394,7 @@ tests = [
   "tests/processing/test_multi_hardware_bids_integration.py",
 ]
 include = ["src/Main_App/processing/**", "src/Main_App/projects/**", "src/Main_App/exports/**", "src/Main_App/workers/process_runner.py", "tests/processing/**", "tests/project_io/**"]
-manual_smoke = ["Use Settings > Processing > Guided setup in a disposable project. Choose a Butterworth order, select positioned electrodes for one recording, and enable reviewed ICA. Save, reopen, and start Processing. Inspect fitted components, explicitly keep all or exclude selected components, save, and rerun. Check the stored methods, recordings, event grid and output metadata. Repeat with historical defaults for parity.", "For ICLabel, use positioned EEG covering 1–100 Hz with a sample rate above 200 Hz. Save three reviews of the same fit in separate project copies: keep all, accept threshold suggestions, and override a suggested exclusion. Compare the saved decisions, exported amplitudes and retained event samples across copies."]
+manual_smoke = ["Use Settings > Processing > Guided setup in a disposable project. Choose a Butterworth order, select positioned electrodes for one recording, and enable reviewed ICA. Save, reopen, and start Processing. Inspect fitted components, explicitly keep all or exclude selected components, save, and rerun. Check the stored methods, recordings, event grid and output metadata. Repeat with historical defaults for parity.", "For ICLabel, use positioned EEG covering 1–100 Hz with a sample rate above 200 Hz. Save three reviews of the same fit in separate project copies: keep all, accept threshold suggestions, and override a suggested exclusion. Compare the saved decisions, exported amplitudes and retained event samples across copies.", "On Spectra & responses, choose the Baker target-frequency baseline, save and reopen Guided setup. Process the project and verify the version and candidate/retained bins in Spectral Eligibility and Spectral Metric QC."]
 
 [scopes.plot-generator]
 audits = ["gui", "paths"]
@@ -533,6 +539,28 @@ include = [
   "tests/gui/test_project_context_reset.py",
 ]
 manual_smoke = ["Open Free Harmonic Clustering from Tools in a visible 1200x800 Main App session. Confirm Setup, Results, and Cluster maps tabs fit without page-level scrolling. In a two-group/two-visit/four-condition project, verify default families contain 4 between-group, 8 within-group visit, and 4 group-change comparisons, with both groups sharing the visit-change family. Review comparisons and confirm exact directions use Visit 1 minus Visit 2 and canonical labels; participant counts are explicitly pending preparation. Enable between-condition comparisons, switch reference/all pairs, and confirm counts and directions. In flat single-group projects verify all condition pairs form one family by default; in single-group repeated projects verify visit changes run without a second group. Review recording exclusions, run a plan, reopen the project and verify plan preferences and exclusions both persist. Confirm Results shows each exact comparison, family Holm p, and interpretation; exploratory/global and full-plan p values remain in details. Filter exploratory findings and confirm the selected comparison opens its original cluster map. Start another plan, cancel during preparation or permutations, and confirm controls remain responsive until the worker exits. Verify new additive bundles include the frozen plan and that previous run files are unchanged. Open a project without a confirmed protocol: verify a specific explanation replaces Loading project design, family choices are hidden, and Open Protocol Settings opens the Protocol tab. Confirm and save the protocol, return to FHC, and verify inspection begins. Cancel inspection or use an unreadable workbook: verify the explanation replaces Loading, Retry loading appears after worker exit, and retry restores family choices after successful inspection. Switch projects and confirm no old family summary remains. Qt execution is CI-only unless a safe visible local session is explicitly approved."]
+
+[scopes.published-studies]
+audits = ["paths", "gui"]
+tests = [
+  "tests/processing/test_published_replay_service.py",
+  "tests/processing/test_baker_target_metrics.py",
+  "tests/processing/test_barnes_published_methods.py",
+  "tests/processing/test_onset_epochs.py",
+  "tests/processing/test_trial_recording_groups.py",
+  "tests/processing/test_regional_snr_export.py",
+  "tests/processing/test_derosa_replay.py",
+  "tests/processing/test_mazancieux_study.py",
+  "tests/processing/test_mazancieux_inference.py",
+]
+include = ["src/Main_App/validation/**", "src/Main_App/gui/published_study_dialog.py",
+           "src/Main_App/exports/regional_snr.py", "src/Main_App/gui/regional_snr_dialog.py",
+           "src/Main_App/projects/trial_recordings.py", "src/Main_App/processing/trial_processing.py",
+           "src/Main_App/processing/onset_epochs.py", "src/Main_App/gui/trial*.py",
+           "src/Main_App/processing/fft_hann_filter.py", "src/Main_App/processing/trimmed_spectral_baseline.py",
+           "src/Main_App/processing/amplitude_spectrum.py", "src/Tools/Stats/analysis/baker_noise.py",
+           "src/Tools/Stats/analysis/derosa_noise.py", "tests/processing/test_published_replay_service.py"]
+manual_smoke = ["With an active disposable project, choose Tools > Reproduce Published Study, select an archive and run one participant. Inspect the returned spectra or regional tables. Cancel another run and confirm no partial run is published.", "In a fresh BioSemi project import the Barnes trial archive through File, inspect the coverage and source banks, apply the Barnes preset in Guided setup, save and click Start Processing. Open File > Export regional SNR, click Use Barnes regions and noise, export and compare ordinary spectra, SNR and highest_snr with the archive. Click Use article noise and rank, confirm the same targets, then export and compare SNR, local_z and highest_local_z under the article settings. Verify both presets and the export action fit the dialog in the 1200 x 800 and 1280 x 900 workspaces."]
 
 [scopes.loreta]
 audits = ["source-localization", "source-localization-refs", "gui", "paths"]

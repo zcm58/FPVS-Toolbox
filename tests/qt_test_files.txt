@@ -28,9 +28,11 @@ tests/gui/test_processing_history_label_qt.py
 tests/gui/test_processing_input_check_qt.py
 tests/gui/test_project_hardware_qt.py
 tests/gui/test_protocol_condition_markers.py
+tests/gui/test_published_study_dialog_qt.py
 tests/gui/test_qc_group_membership.py
 tests/gui/test_qc_signal_viewer_qt.py
 tests/gui/test_qc_source_prefetch_qt.py
+tests/gui/test_regional_snr_dialog_qt.py
 tests/gui/test_roi_electrode_selector_qt.py
 tests/gui/test_sensitivity_analysis_gui.py
 tests/gui/test_settings_and_status.py
@@ -38,6 +40,7 @@ tests/gui/test_sidebar_vector_icons.py
 tests/gui/test_signal_review_panel_qt.py
 tests/gui/test_studio_cohort_review_qt.py
 tests/gui/test_toolbox_cache_dialog_qt.py
+tests/gui/test_trial_processing_page_qt.py
 tests/gui/test_trigger_maps_dialog_qt.py
 tests/gui/test_ui_components_smoke.py
 tests/gui/test_update_dialog.py

@@ -621,6 +621,7 @@ def build_group_significant_harmonic_selection(
     oddball_frequency_hz: float | None = None,
     eligible_harmonic_orders: Sequence[int] | None = None,
     spectral_eligibility_fingerprint: str | None = None,
+    spectral_eligibility_method_version: str = SPECTRAL_ELIGIBILITY_METHOD_VERSION,
 ) -> GroupSignificantHarmonicSelection:
     started = perf_counter()
     repeated_session = bool(recording_assignments)
@@ -1456,7 +1457,7 @@ def build_group_significant_harmonic_selection(
             allow_unspecified=True,
         ),
         spectral_eligibility_method_version=(
-            SPECTRAL_ELIGIBILITY_METHOD_VERSION
+            spectral_eligibility_method_version
             if eligible_harmonic_orders is not None
             else None
         ),

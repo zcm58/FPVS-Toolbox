@@ -125,9 +125,10 @@ def test_tools_menu_contains_default_and_enabled_beta_tools(tmp_path: Path, qtbo
         "Free Harmonic Clustering Analysis", "SNR Plots",
     ]
     assert [action.objectName() for action in tools_actions[:2]] == DEFAULT_TOOL_ROLES
-    assert tools_actions[-3].isSeparator()
-    assert tools_actions[-2] is win.shell_actions.photodiode
-    assert tools_actions[-1] is win.shell_actions.processing_log
+    assert tools_actions[-4].isSeparator()
+    assert tools_actions[-3:] == [
+        win.shell_actions.published_study, win.shell_actions.photodiode, win.shell_actions.processing_log,
+    ]
     if beta_enabled:
         assert tools_actions[2].isSeparator()
         beta_menu = _menu(win, "betaToolsMenu")
@@ -135,7 +136,7 @@ def test_tools_menu_contains_default_and_enabled_beta_tools(tmp_path: Path, qtbo
         assert [action.objectName() for action in beta_menu.actions()] == BETA_TOOL_ROLES
         assert [action.text() for action in beta_menu.actions()] == BETA_TOOL_ACCESSIBLE_NAMES
     else:
-        assert len(tools_actions) == 5
+        assert len(tools_actions) == 6
         assert win.menuBar().findChild(QMenu, "betaToolsMenu") is None
 
 
@@ -381,11 +382,13 @@ def test_main_window_layout_smoke(tmp_path: Path, qtbot, monkeypatch) -> None:
     file_actions = _menu(win, "fileMenu").actions()
     assert [None if action.isSeparator() else action.text() for action in file_actions] == [
         "Import FPVS Studio Config…",
+        "Import trial recordings…",
         "Review Studio Cohort…",
         "Share study results…",
         "Open Existing Project…",
         "Create Project Manually…",
         "Save Project Settings",
+        "Export regional SNR…",
         None,
         "Settings",
         "Reset Project Processing Cache...",
@@ -395,11 +398,12 @@ def test_main_window_layout_smoke(tmp_path: Path, qtbot, monkeypatch) -> None:
         None,
         "Exit",
     ]
-    assert file_actions[0] is win.actionImportFpvsConfigProject
-    assert file_actions[4] is win.actionCreateNewProject
-    assert file_actions[3] is win.actionOpenExistingProject
-    assert file_actions[8] is win.actionResetProjectProcessingCache
-    assert file_actions[-1] is win.exit_action
+    actions_by_label = {action.text(): action for action in file_actions if not action.isSeparator()}
+    assert actions_by_label["Import FPVS Studio Config…"] is win.actionImportFpvsConfigProject
+    assert actions_by_label["Create Project Manually…"] is win.actionCreateNewProject
+    assert actions_by_label["Open Existing Project…"] is win.actionOpenExistingProject
+    assert actions_by_label["Reset Project Processing Cache..."] is win.actionResetProjectProcessingCache
+    assert actions_by_label["Exit"] is win.exit_action
     assert [action.text() for action in _menu(win, "viewMenu").actions()] == ["Home", "Experiment Library…"]
 
 

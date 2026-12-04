@@ -711,6 +711,11 @@ post-processing worker after verifying its active artifact fingerprint.
 Processing Activity puts progress above the run details and file table. Its
 post-processing and QC states keep phase labels and review instructions where
 they help the operator follow or decide the next step.
+Long input checks run inside the workspace and restore the preceding Home or
+QC page when finished. Raw quality screening starts on that page and pauses
+when a review decision is required. Mapped trial runs use three ordered stage indicators
+and the same Stop and View log actions. The native window controls remain
+available during unattended work.
 
 The Conditions strip sits under the processing controls and shows the
 configured count. **Edit conditions** reveals the same live rows and source

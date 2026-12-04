@@ -26,6 +26,15 @@ policy, method summaries, change review and one atomic manifest transaction.
 `gui.pipeline_setup_dialog` presents those values; `gui.pipeline_setup_workflow`
 holds the processing/navigation guard for its entire modal lifetime.
 
+The project-owned `pipeline_presets` catalog describes each preset's scope,
+citation, version and compatible inputs. Applying one updates a detached draft.
+Its starting settings are stored in the `tools.pipeline_preset` namespace when
+the user saves. Reopening the project compares the current settings with that
+saved starting point. Processing captures the preset identity and effective
+changes for the result's FFT metadata. The descriptive preset label and version
+are independent of numerical method fingerprints. Earlier results keep the
+provenance recorded when they were generated.
+
 Opening requires an idle active project with no pending Settings or condition
 edits. Navigation edits only the draft. Save validates again and writes in a
 worker; Cancel and failed writes preserve the live project. Unrelated manifest
@@ -62,6 +71,25 @@ overwriting another saved selection.
 | `repetition_average` | Float64 time-domain averaging used by both spectral processing and source-ready derivatives. |
 | `spectrum` | `exports/post_process.py`; microvolt time-domain values and sampling frequency produce the established frequency/amplitude arrays. |
 | `full_snr`, `target_metrics`, `occurrence_average` | Existing neighboring-noise/SNR/Z/BCA calculations and aggregation, with unchanged reduction order. |
+
+The optional `target_metrics` method `baker_side_max_v1` applies Baker et al.'s
+published baseline to individual target bins. Its eligibility method
+`project_filter_baker_side_max_v1` checks the actual candidate bins against
+the applied filters, notches, FFT grid and other tagged harmonics. Candidate
+and retained bin identities travel with the condition result. Reconstruction
+from exported rows uses the recorded version. Cohort selection rejects
+mixed baselines and workbooks that differ from the current project setting.
+The default target method, independent FullSNR slot and cohort
+harmonic-selection calculations retain their existing definitions.
+[Setup and normalization rule](../guides/experimental-processing-choices.md#target-frequency-baseline)
+
+The optional `derosa_pooled_minmax_v1` target method takes ten neighbors per
+side at offsets 2–11 and removes the first minimum and maximum of the pooled
+samples. Both ordinary target export and the De Rosa validation use this
+calculation. The latter preserves the deposited single precision and original
+summation order. The optional `fft_amplitude_undoubled_v1` spectrum returns
+|FFT|/N. Eligibility fingerprints include the baseline and normalization so
+that a cohort cannot mix amplitudes from different scales.
 
 The registry order describes fixed slots and their phases. Review and admission
 are separate execution paths; optional review is not falsely reported as a
@@ -169,6 +197,32 @@ To add a future method:
 5. Update the locked method documentation and focused tests for any intended
    scientific change. New steps or changed schema semantics need an explicit
    migration; never silently fill a malformed explicit project plan.
+
+## Single-onset trial recordings
+
+For studies with one onset-coded trial per source file, Guided Setup can select
+`onset_relative_linear_v1`. Preflight and processing read the admitted native
+event sample. They require exactly one occurrence of the selected code and a
+complete, continuous source interval from the marker through the requested
+crop. The output rate uses the existing project sampling-rate control.
+
+The first sample is at the marker plus the configured offset in seconds and
+the signed offset in **native samples**. Subsequent points are spaced by
+`native_rate / output_rate` native samples. Filtering, including the configured
+low-pass, operates before resampling. The normal final average reference must
+succeed. The extractor linearly interpolates the retained EEG once, on that
+marker-relative grid. Each epoch records its native onset, first and last
+coordinates, sample count and both rates. Downsampling requires a low-pass
+cutoff at or below the output Nyquist frequency. An acquisition gap, ambiguous
+onset or incomplete recording fails before a trial can contribute.
+
+For a BioSemi recording using the legacy initial EXG pair, the independent
+`keep_acquired_reference_v1` option can omit that initial subtraction while
+preserving the ordinary scalp-channel selection and final average reference.
+Barnes' archived Letswave crop uses a +1 native-sample offset, +2 seconds and
+14,999 samples at 250 Hz. Other protocols can use their own values, including a
+zero native-sample offset. This trial route requires the recording- and
+condition-review stages shown in Guided Setup to be disabled.
 
 ## Identity and reuse
 

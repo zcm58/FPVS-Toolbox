@@ -36,6 +36,13 @@ class ShellActions(QActionGroup):
             show_experiment_library(host)
 
         self.library = self._add("actionExperimentLibrary", "Experiment Library…", show_library)
+
+        def open_study_replay() -> None:
+            from Main_App.gui.published_study_dialog import open_published_study
+
+            open_published_study(host)
+
+        self.published_study = self._add("actionPublishedStudy", "Reproduce Published Study…", open_study_replay)
         self.settings = self._add("btn_settings", "Settings", host.open_settings_window)
         self.about = self._add("btn_help", "About…", host.show_about_dialog)
         self.processing_log = self._add("actionProcessingLog", "Processing Log…", host.show_processing_log)

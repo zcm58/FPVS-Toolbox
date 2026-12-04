@@ -1,0 +1,9 @@
+analysis,statistic,toolbox,printed_in_article
+odd,happy_mean,0.5555635854776949,0.556
+odd,angry_mean,0.25303338908533385,0.253
+odd,emotion_F,89.21210236101206,89.21
+odd,three_way_F,3.9202825613189116,3.92
+left_happy,neutral_mean,0.46359131907737877,0.463
+left_happy,smile_mean,0.3861396738252295,0.386
+left_happy,t,3.081480709218011,3.08
+left_happy,p_bonferroni_six,0.020839178324305915,0.018

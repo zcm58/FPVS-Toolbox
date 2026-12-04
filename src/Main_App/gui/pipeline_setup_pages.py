@@ -6,6 +6,7 @@ from PySide6.QtWidgets import QHeaderView, QLabel, QTabWidget
 
 from Main_App.gui.components import StatusBanner, make_action_button
 from Main_App.gui.iclabel_thresholds import ICLabelThresholds
+from Main_App.gui.pipeline_setup_presets import PipelinePresetPicker
 from Main_App.processing.ica_settings import ICLABEL_METHOD
 from Main_App.gui.project_protocol import (
     ANALYSIS_WINDOW_MODE_CYCLES, ANALYSIS_WINDOW_MODE_DURATION, ANALYSIS_WINDOW_MODE_STUDIO,
@@ -18,6 +19,9 @@ from Main_App.projects.preprocessing_settings import SUPPORTED_ELECTRODE_MAPPING
 
 def build_recording(self, widget, layout):
     self._form("recording", layout)
+    self.preset_picker = PipelinePresetPicker(self.draft, widget)
+    self.preset_picker.apply_requested.connect(self._apply_preset)
+    self._forms["recording"].addRow("Starting pipeline:", self.preset_picker)
     self.hardware_combo = self._combo("recording", "hardware_platform", "EEG hardware:", HARDWARE_LABELS.items())
     self.hardware_combo.activated.connect(self._choose_hardware)
     self._combo("recording", "electrode_montage", "Electrode montage:", SUPPORTED_ELECTRODE_MONTAGES).setToolTip(
@@ -36,6 +40,7 @@ def build_recording(self, widget, layout):
 
 def build_reference(self, widget, layout):
     self._form("reference", layout)
+    self._combo("reference", "initial_reference_method", "Reference method:", self.draft.method_choices("initial_reference")).currentIndexChanged.connect(self._refresh_capabilities)
     self._combo("reference", "initial_reference", "Initial reference:", (("recorded", "Keep recorded reference"), ("channels", "Selected channels"))).currentIndexChanged.connect(self._refresh_capabilities)
     self._edit("reference", "initial_reference_channels", "Reference channels:", tooltip="Comma-separated exact recorded names.")
     self._edit("reference", "ref_chan1", "Reference channel 1:")
@@ -131,6 +136,7 @@ def build_ica(self, widget, layout):
 
 def build_epochs(self, widget, layout):
     self._form("epochs", layout)
+    self._combo("epochs", "epoching", "Epoch method:", self.draft.method_choices("epoching")).currentIndexChanged.connect(self._refresh_protocol_controls)
     self._edit("epochs", "presentation_rate_hz", "Presentation rate (Hz):")
     self._combo("epochs", "oddball_input_mode", "Oddball specification:", ((ODDBALL_INPUT_MODE_RECURRENCE, "Every N stimuli"), (ODDBALL_INPUT_MODE_DIRECT_HZ, "Direct frequency"))).currentIndexChanged.connect(self._refresh_protocol_controls)
     self._edit("epochs", "oddball_every_n", "Oddball every N stimuli:")
@@ -143,6 +149,9 @@ def build_epochs(self, widget, layout):
     self._edit("epochs", "requested_duration_seconds", "Analysis duration (seconds):")
     self._edit("epochs", "expected_analyzed_oddball_cycles", "Analyzed oddball cycles:")
     self._edit("epochs", "oddball_marker_code", "Shared oddball marker:")
+    self._edit("epochs", "offset_seconds", "Start after onset (seconds):")
+    self._edit("epochs", "source_sample_offset", "Additional source samples:", tooltip="Use zero for a crop relative to the recorded sample. The Barnes archive adds one native sample.")
+    self._edit("epochs", "sample_count", "Output samples per trial:")
     self.marker_note = QLabel(widget)
     self.marker_note.setWordWrap(True)
     layout.addWidget(self.marker_note)
@@ -160,19 +169,32 @@ def build_review(self, widget, layout):
     self.changes_table.setObjectName("pipeline_setup_review_changes")
     self.review_tabs.addTab(self.review_table, "Configuration")
     self.review_tabs.addTab(self.changes_table, "Changes")
+    self.preset_changes_table = self._table(("Setting", "Starting value", "This project"), self.review_tabs)
+    self.preset_changes_table.setObjectName("pipeline_setup_preset_changes")
+    self.review_tabs.addTab(self.preset_changes_table, "Preset changes")
     layout.addWidget(self.review_tabs, 1)
 
 
 def build_spectra(self, widget, layout):
     from Main_App.gui.settings_harmonic_page import HARMONIC_METHOD_INFO
 
+    self._form("spectra", layout)
+    self._combo("spectra", "spectrum", "Amplitude normalization:",
+                self.draft.method_choices("spectrum")).setToolTip(
+        "Toolbox doubles the positive-frequency magnitude. De Rosa used |FFT|/N. "
+        "This choice scales amplitudes and baseline-corrected responses.")
+    self._combo("spectra", "target_metrics", "Target-frequency baseline:",
+                self.draft.method_choices("target_metrics")).setToolTip(
+        "Baker uses offsets 2–12 and drops all maxima on each side. De Rosa pools offsets 2–11 "
+        "and drops one minimum and one maximum. This setting applies to target metrics, including BCA and SNR.")
     self._methods("spectra", layout)
     profile = self.draft.preprocessing["harmonic_selection_profile"]
     profile_title = HARMONIC_METHOD_INFO[profile].title
-    note = QLabel(f"Cohort harmonic selection uses “{profile_title}”. "
-                  "To change which harmonics enter the sum across participants, open Settings → Harmonics.", widget)
-    note.setWordWrap(True)
-    layout.addWidget(note)
+    self.cohort_harmonic_guidance = (f"Cohort harmonic selection uses “{profile_title}”. "
+                                     "To change which harmonics enter the sum across participants, open Settings → Harmonics.")
+    self.spectra_note = QLabel(widget)
+    self.spectra_note.setWordWrap(True)
+    layout.addWidget(self.spectra_note)
 
 
 PAGE_BUILDERS = {

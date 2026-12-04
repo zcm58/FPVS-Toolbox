@@ -563,6 +563,8 @@ class SettingsDialog(QDialog):
         )
 
     def _protocol_save_requested(self) -> bool:
+        if getattr(self, "_onset_trial_protocol", False):
+            return False
         if self._trigger_maps_payload != self._initial_trigger_maps_payload:
             return True
         current = self._protocol_editor_values()
@@ -576,6 +578,8 @@ class SettingsDialog(QDialog):
         )
 
     def _protocol_from_editor(self, *, require_ready: bool, include_recordings: bool = True) -> FrequencyProtocol:
+        if getattr(self, "_onset_trial_protocol", False):
+            return self.project.frequency_protocol
         values = self._protocol_editor_values()
         protocol = build_manual_protocol(
             presentation_rate_hz=values.presentation_rate_hz,
@@ -684,6 +688,17 @@ class SettingsDialog(QDialog):
         return True
 
     def _refresh_protocol_preview(self, *_args: object) -> None:
+        if getattr(self, "_onset_trial_protocol", False):
+            protocol = self.project.frequency_protocol
+            self.protocol_tabs.hide()
+            self.protocol_status.set_variant("info")
+            self.protocol_status.set_text(
+                f"Trial-file onsets · {rate_summary(protocol.presentation_rate_hz)} presentation · "
+                f"{rate_summary(protocol.oddball_rate_hz)} oddball. Edit the nominal rates and sample window "
+                "in Guided Setup → Epochs & timing. Onset codes come from the imported trial table."
+            )
+            self.protocol_status.show()
+            return
         analysis_mode = str(self.protocol_analysis_window_mode_combo.currentData())
         self._protocol_form.setRowVisible(self.protocol_expected_cycles_edit, analysis_mode == ANALYSIS_WINDOW_MODE_CYCLES)
         self._protocol_form.setRowVisible(self.protocol_requested_duration_edit, analysis_mode == ANALYSIS_WINDOW_MODE_DURATION)
@@ -1285,6 +1300,11 @@ class SettingsDialog(QDialog):
         resume_post_processing(host)
 
     def _on_recalculate_harmonics_clicked(self) -> None:
+        if getattr(self, "_onset_trial_protocol", False):
+            self._set_harmonic_recalculation_status(
+                "Cohort harmonic selection requires cycle-aligned epochs. For fixed-sample trial files, "
+                "use File → Export regional SNR to analyze responses at the specified frequencies.", "info")
+            return
         validated_preproc = self._validated_preproc_payload()
         if validated_preproc is None:
             return

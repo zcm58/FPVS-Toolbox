@@ -1026,6 +1026,11 @@ def _prepare_excel_outputs_for_plan(
 def stop_processing(host: Any) -> None:
     """Cooperatively request cancellation for a process-mode run."""
     input_check = getattr(host, "_processing_input_check", None)
+    trial = getattr(host, "_trial_processing", None)
+    if trial is not None:
+        trial.cancel()
+        return
+
     if input_check is not None:
         input_check.reject()
         return
@@ -1170,6 +1175,12 @@ def start_processing(host: Any, *, log: logging.Logger = logger) -> None:
         QMessageBox.warning(host, "Busy", "Processing already started")
         return
 
+    project = getattr(host, "currentProject", None)
+    if (getattr(project, "manifest", {}) or {}).get("tools", {}).get("trial_recordings"):
+        from .trial_processing import start_trial_processing
+        start_trial_processing(host)
+        return
+
     host._last_job_success = False
     host._post_processing_failure_reason = ""
     host._cancel_requested = False
@@ -1311,16 +1322,20 @@ def start_processing(host: Any, *, log: logging.Logger = logger) -> None:
                 break
         prepared_raw_qc = settings.pop(PREPARED_RAW_QC_BY_FILE, None)
         host.validated_params = dict(settings)
-        if not _prepare_excel_outputs_for_plan(
-            host,
-            chosen_plan,
-            before_mutation=lambda: _freeze_expected_processing_matrix(
-                host,
-                chosen_plan,
-                settings,
-                event_map,
-            ),
-        ):
+
+        def freeze_run():
+            from Main_App.processing.pipeline_settings_freshness import saved_run_preset_manifest
+            from Main_App.projects.pipeline_presets import PRESET_KEY, run_preset_provenance_by_recording
+
+            manifest = saved_run_preset_manifest(host.currentProject)
+            if (manifest.get("tools") or {}).get(PRESET_KEY) is not None:
+                owners = {state.processing_id: state.info.subject_id for state in chosen_plan.states}
+                settings["_fpvs_run_presets_by_recording"] = run_preset_provenance_by_recording(
+                    manifest, {**settings, "event_id_map": event_map}, owners,
+                )
+            _freeze_expected_processing_matrix(host, chosen_plan, settings, event_map)
+
+        if not _prepare_excel_outputs_for_plan(host, chosen_plan, before_mutation=freeze_run):
             _reset_failed_start(host)
             return
         refreshed = refresh_skipped_ledger_fingerprints(
@@ -1471,7 +1486,7 @@ def start_processing(host: Any, *, log: logging.Logger = logger) -> None:
 
 def _reset_failed_start(host: Any) -> None:
     if isinstance(host, QObject) and not isValid(host):
-        # A forced teardown can destroy the window during a modal input check.
+        # A forced teardown can destroy the window while its input check drains.
         return
     try:
         if hasattr(host, "_busy_stop"):

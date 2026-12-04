@@ -1,0 +1,344 @@
+{
+  "published_match_candidate": {
+    "method": "five_terms_20_after_trimming_post_hoc",
+    "evidence": "reference-informed sensitivity",
+    "interpretation": "First six harmonic orders excluding base, offsets 2\u201312 per side, remove one pooled minimum and maximum."
+  },
+  "primary_method": "toolbox_16_retained",
+  "primary_harmonics_hz": [
+    1.2,
+    2.4,
+    3.6,
+    4.8,
+    7.2,
+    8.4
+  ],
+  "five_term_sensitivity_hz": [
+    1.2,
+    2.4,
+    3.6,
+    4.8,
+    7.2
+  ],
+  "participants": [
+    "301",
+    "302",
+    "303",
+    "304",
+    "305",
+    "306",
+    "307",
+    "308",
+    "309",
+    "310",
+    "311",
+    "312",
+    "313",
+    "314",
+    "315",
+    "316",
+    "317",
+    "318",
+    "319",
+    "320"
+  ],
+  "participants_using_deposited_spectra": [
+    "307"
+  ],
+  "baseline_interpretations": {
+    "five_terms_toolbox_16_retained": {
+      "means_uV": {
+        "left": 0.14521297043906442,
+        "right": 0.3458603469898379,
+        "letters": 0.1625614500359842,
+        "digits": 0.32851186739291804
+      },
+      "standard_errors_uV": {
+        "left": 0.029333448131682278,
+        "right": 0.04779841554182618,
+        "letters": 0.04430892857976412,
+        "digits": 0.04841984284731181
+      },
+      "effects": {
+        "hemisphere": {
+          "F": 33.817862339993184,
+          "df": [
+            1,
+            19
+          ],
+          "p": 1.3317446943760486e-05,
+          "partial_eta_squared": 0.640273211405351,
+          "published_F": 33.024,
+          "difference_from_reported_F": 0.7938623399931828
+        },
+        "condition": {
+          "F": 7.833253916704168,
+          "df": [
+            1,
+            19
+          ],
+          "p": 0.011453690565173313,
+          "partial_eta_squared": 0.2919233701965542,
+          "published_F": 7.922,
+          "difference_from_reported_F": -0.088746083295832
+        },
+        "interaction": {
+          "F": 2.543007093025982,
+          "df": [
+            1,
+            19
+          ],
+          "p": 0.1272831488586323,
+          "partial_eta_squared": 0.11804327418381708,
+          "published_F": 2.594,
+          "difference_from_reported_F": -0.05099290697401804
+        }
+      }
+    },
+    "five_terms_20_candidates_18_retained": {
+      "means_uV": {
+        "left": 0.14433689671462457,
+        "right": 0.3435394375568006,
+        "letters": 0.1617260514595954,
+        "digits": 0.3261502828118298
+      },
+      "standard_errors_uV": {
+        "left": 0.02960576587145265,
+        "right": 0.04743720382701881,
+        "letters": 0.044043093120988384,
+        "digits": 0.04869841334648714
+      },
+      "effects": {
+        "hemisphere": {
+          "F": 33.64011747341725,
+          "df": [
+            1,
+            19
+          ],
+          "p": 1.3762141070142626e-05,
+          "partial_eta_squared": 0.6390585562504716,
+          "published_F": 33.024,
+          "difference_from_reported_F": 0.6161174734172477
+        },
+        "condition": {
+          "F": 7.6184334833774034,
+          "df": [
+            1,
+            19
+          ],
+          "p": 0.01245761778211382,
+          "partial_eta_squared": 0.28620893442639816,
+          "published_F": 7.922,
+          "difference_from_reported_F": -0.30356651662259626
+        },
+        "interaction": {
+          "F": 2.73284608893226,
+          "df": [
+            1,
+            19
+          ],
+          "p": 0.1147323963491338,
+          "partial_eta_squared": 0.1257472711005853,
+          "published_F": 2.594,
+          "difference_from_reported_F": 0.13884608893226025
+        }
+      }
+    },
+    "five_terms_20_after_trimming_post_hoc": {
+      "means_uV": {
+        "left": 0.14744273384828196,
+        "right": 0.3437761923347864,
+        "letters": 0.16201002535162806,
+        "digits": 0.3292089008314402
+      },
+      "standard_errors_uV": {
+        "left": 0.02944965347049524,
+        "right": 0.04731362771378217,
+        "letters": 0.043972985256078984,
+        "digits": 0.048507440128681925
+      },
+      "effects": {
+        "hemisphere": {
+          "F": 33.02357834324385,
+          "df": [
+            1,
+            19
+          ],
+          "p": 1.543679429543165e-05,
+          "partial_eta_squared": 0.6347809857553277,
+          "published_F": 33.024,
+          "difference_from_reported_F": -0.0004216567561527995
+        },
+        "condition": {
+          "F": 7.922269540704015,
+          "df": [
+            1,
+            19
+          ],
+          "p": 0.011064557203848045,
+          "partial_eta_squared": 0.2942645503465548,
+          "published_F": 7.922,
+          "difference_from_reported_F": 0.00026954070401519203
+        },
+        "interaction": {
+          "F": 2.593805839739677,
+          "df": [
+            1,
+            19
+          ],
+          "p": 0.12377078410391518,
+          "partial_eta_squared": 0.12011804954577412,
+          "published_F": 2.594,
+          "difference_from_reported_F": -0.00019416026032281763
+        }
+      }
+    },
+    "toolbox_16_retained": {
+      "means_uV": {
+        "left": 0.16610451145978938,
+        "right": 0.36370728701315846,
+        "letters": 0.1919239378934991,
+        "digits": 0.33788786057944875
+      },
+      "standard_errors_uV": {
+        "left": 0.03207497733460503,
+        "right": 0.047532624538434626,
+        "letters": 0.04493713905201557,
+        "digits": 0.04837357238801573
+      },
+      "effects": {
+        "hemisphere": {
+          "F": 28.189665923683382,
+          "df": [
+            1,
+            19
+          ],
+          "p": 4.002163501706652e-05,
+          "partial_eta_squared": 0.5973694742673661,
+          "published_F": 33.024,
+          "difference_from_reported_F": -4.834334076316619
+        },
+        "condition": {
+          "F": 6.0397575984335825,
+          "df": [
+            1,
+            19
+          ],
+          "p": 0.02376767044294678,
+          "partial_eta_squared": 0.24120671195360985,
+          "published_F": 7.922,
+          "difference_from_reported_F": -1.8822424015664172
+        },
+        "interaction": {
+          "F": 4.179135910613994,
+          "df": [
+            1,
+            19
+          ],
+          "p": 0.055034654688237,
+          "partial_eta_squared": 0.18029731249387598,
+          "published_F": 2.594,
+          "difference_from_reported_F": 1.5851359106139937
+        }
+      }
+    },
+    "20_candidates_18_retained": {
+      "means_uV": {
+        "left": 0.16542759024301534,
+        "right": 0.3612188328342255,
+        "letters": 0.19084953396426765,
+        "digits": 0.3357968891129732
+      },
+      "standard_errors_uV": {
+        "left": 0.03236264390824656,
+        "right": 0.04728316555770469,
+        "letters": 0.044776102098853035,
+        "digits": 0.048643048946185506
+      },
+      "effects": {
+        "hemisphere": {
+          "F": 27.70822980349863,
+          "df": [
+            1,
+            19
+          ],
+          "p": 4.424906956764623e-05,
+          "partial_eta_squared": 0.5932194373468458,
+          "published_F": 33.024,
+          "difference_from_reported_F": -5.315770196501372
+        },
+        "condition": {
+          "F": 5.902424232881697,
+          "df": [
+            1,
+            19
+          ],
+          "p": 0.025207127262115714,
+          "partial_eta_squared": 0.23702207374204193,
+          "published_F": 7.922,
+          "difference_from_reported_F": -2.019575767118303
+        },
+        "interaction": {
+          "F": 4.481694915460387,
+          "df": [
+            1,
+            19
+          ],
+          "p": 0.047679024212706006,
+          "partial_eta_squared": 0.19085908966944423,
+          "published_F": 2.594,
+          "difference_from_reported_F": 1.8876949154603868
+        }
+      }
+    },
+    "six_terms_20_after_trimming_post_hoc": {
+      "means_uV": {
+        "left": 0.16876125964113645,
+        "right": 0.36150501906724003,
+        "letters": 0.19140866066482704,
+        "digits": 0.3388576180435495
+      },
+      "standard_errors_uV": {
+        "left": 0.03219358829903828,
+        "right": 0.04704065268166441,
+        "letters": 0.044776317126912324,
+        "digits": 0.048373159234539616
+      },
+      "effects": {
+        "hemisphere": {
+          "F": 27.536528716545824,
+          "df": [
+            1,
+            19
+          ],
+          "p": 4.5874484111299545e-05,
+          "partial_eta_squared": 0.5917185805643331,
+          "published_F": 33.024,
+          "difference_from_reported_F": -5.487471283454177
+        },
+        "condition": {
+          "F": 6.140913196253157,
+          "df": [
+            1,
+            19
+          ],
+          "p": 0.022766778560239148,
+          "partial_eta_squared": 0.24425975096116873,
+          "published_F": 7.922,
+          "difference_from_reported_F": -1.7810868037468426
+        },
+        "interaction": {
+          "F": 4.268557063918873,
+          "df": [
+            1,
+            19
+          ],
+          "p": 0.05273305743156545,
+          "partial_eta_squared": 0.1834474330399225,
+          "published_F": 2.594,
+          "difference_from_reported_F": 1.6745570639188734
+        }
+      }
+    }
+  }
+}

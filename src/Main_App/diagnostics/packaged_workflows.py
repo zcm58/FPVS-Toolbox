@@ -206,6 +206,27 @@ def iclabel_probe() -> dict[str, object]:
     return {**classifier_provenance(), "classes": scores.shape[1]}
 
 
+def published_study_probe(output_root: Path) -> dict[str, object]:
+    """Exercise the frozen archive reader, spectral backend and distribution metadata."""
+    import h5py
+    import numpy as np
+    from pyprep.find_noisy_channels import NoisyChannels
+    from Main_App.validation.mazancieux_receipts import identity
+    from Main_App.validation.mazancieux_spectra import target_snr
+    from Main_App.validation.rifon import read_array
+
+    signal = np.random.default_rng(1701).normal(size=(2, 2500)).astype(np.float32)
+    path = output_root / "study-signal.mat"
+    with h5py.File(path, "w") as out:
+        out.create_dataset("data", data=signal.T.reshape(2500, 1, 1, 1, 2, 1), compression="gzip")
+    restored = read_array(path, {"datasize": (1, 2, 1, 1, 1, 2500)})
+    _, snr = target_snr(restored.astype(float), 250)
+    _check(np.array_equal(restored, signal), "Published-study HDF5 sample order changed.")
+    _check(snr.shape == (2, 2) and np.isfinite(snr).all(), "Published-study Welch SNR failed.")
+    return {"hdf5_roundtrip": True, "eeg_screening": NoisyChannels.__name__,
+            "runtime": identity("synthetic", "released_code", {})["versions"]}
+
+
 def run_workflows(output_root: Path) -> dict[str, object]:
     """Write only within one fresh, explicit diagnostic artifact directory."""
     output_root.mkdir(parents=True, exist_ok=False)
@@ -214,6 +235,7 @@ def run_workflows(output_root: Path) -> dict[str, object]:
         "synthetic_only": True,
         "preprocessing": preprocessing_probe(output_root),
         "iclabel": iclabel_probe(),
+        "published_studies": published_study_probe(output_root),
         "free_harmonic_clustering": free_harmonic_probe(output_root / "fhc"),
         "figures": figure_probe(output_root),
     }
