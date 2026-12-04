@@ -1,0 +1,77 @@
+# Check when the stimulus appeared on screen
+
+**Tools → Photodiode Timing** compares the experiment's recorded event markers
+with the change in light measured on the screen. Both signals must be present
+in the same EEG recording. For example, a delay of **+12 ms** means the sensor
+detected the change 12 milliseconds after the recorded marker.
+
+## Set up the sensor
+
+Place the sensor over the screen patch that changes with the event you want to
+check. Record a few isolated flashes before collecting data. Confirm that the
+sensor channel responds to each flash, note whether its voltage rises or falls
+when the patch brightens, and write down the channel name and stimulus marker code.
+
+| Recording system | Where to connect and what to save |
+| --- | --- |
+| BioSemi ActiveTwo or Active2.5 | Plug the matching BioSemi photo sensor cord into the **Ergo** input on an A/D box equipped with that input. In ActiView, include the sensor's voltage channel and the event markers in the BDF. [BioSemi ActiveTwo accessories](https://www.biosemi.com/accessoires_A2.htm) · [BioSemi trigger and sensor connections](https://www.biosemi.com/faq/trigger_signals.htm) |
+| BioSemi ActiveThree | Plug the **A3 photo sensor** into one of the six **AUX** inputs on the A/D box. Check the detected sensor channel in ActiView and confirm that its waveform appears in the saved BDF. [BioSemi ActiveThree accessories](https://www.biosemi.com/accessoires.htm) |
+| Brain Products | Plug the **Brain Products Photo Sensor** into a compatible amplifier **AUX** input, such as an AUX input on an actiCHamp Plus. Enable that channel in BrainVision Recorder and record the stimulus markers with it. If you use StimTrak to produce light-trigger events, also save the analogue light signal for this review. [Brain Products timing setup](https://pressrelease.brainproducts.com/timing-verification/) · [actiCHamp Plus recording setup](https://pressrelease.brainproducts.com/eeg-eyetracking-lab/) |
+
+A BioSemi trigger bit or a StimTrak marker on its own provides no light waveform
+for Toolbox to measure. To check display timing, choose the marker **sent by the
+experiment** as the reference. Comparing the light signal to a marker generated
+by the sensor itself measures a different delay.
+
+## Make one report
+
+1. Open **Tools → Photodiode Timing** and choose the recording. For BioSemi,
+   select the original closed, classic continuous `.bdf`. For BrainVision,
+   select the continuous binary `.vhdr` or `.bvrh` header and keep its
+   companion files together.
+2. Choose the **light sensor channel** you recorded, the **event marker** for
+   the flash, and whether the light channel's voltage rises or falls when the
+   screen brightens. Use your recording notes to confirm these choices. If
+   your marker code is missing from the suggestions, enter it.
+3. Choose **Create report** and a new `.xlsx` filename. The default detection
+   settings estimate the light and dark levels from the recording. If the tool
+   cannot distinguish them, check that you selected the sensor channel.
+   **Detection settings** lets you enter thresholds measured in your test
+   recording and adjust the time window around each marker.
+4. Choose **Open report** to open the workbook in your spreadsheet application.
+   Start with the overview, then inspect the individual markers in the same
+   workbook. Save it alongside the recording and the acquisition notes.
+
+## Read the results
+
+| Result | How to interpret it |
+| --- | --- |
+| **Matched** | One light change matched one marker within the chosen time window. The median delay summarizes only these rows. |
+| **Missing** | The sensor did not cross the threshold in that window. Check the sensor placement, chosen marker and direction of the voltage change. |
+| **Ambiguous** | Multiple light changes fell in the window, or two markers could claim the same change. Check whether another flash or a flickering patch also occurred in that interval. |
+
+Check how many markers matched before interpreting the median. Blank delays
+indicate unresolved occurrences. Delay is measured in whole recording samples.
+At 250 Hz, for example, one sample is 4 ms. A negative delay means the sensor
+crossed the threshold before the recorded trigger.
+
+## Detection and recording details
+
+- Manual thresholds are in microvolts (µV). For a rising transition the detector
+  must first see the low level, then reach the high level. Falling polarity
+  reverses the sequence. Pick limits between the observed bright and dark levels
+  that leave room for noise. The delay window includes both endpoints. A
+  negative lower bound allows a light change before the marker.
+- BioSemi uses nonzero `Status` changes on the recording's sample grid, including
+  an active code at sample zero. The code includes the low 17 bits used by
+  Toolbox, so a recorder flag can change the number shown. This review supports
+  classic BDF recordings with a common channel sampling rate. BDF+ and
+  mixed-rate channels are outside this workflow.
+- For BrainVision, choose the stimulus marker number (for example, enter
+  `7` for `Stimulus/S 7`). The reader treats response events separately.
+  It rejects segmented recordings, duplicate selected events on one sample
+  and identical selected events on adjacent samples.
+- Toolbox reads the original samples in blocks. Review limits are 100,000
+  occurrences of the selected marker, 1,000,000 detected edges, and 8 MiB per
+  BrainVision metadata file. The review does not realign epochs or change a
+  project QC decision.

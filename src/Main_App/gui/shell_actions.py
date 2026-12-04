@@ -46,6 +46,17 @@ class ShellActions(QActionGroup):
         self.settings = self._add("btn_settings", "Settings", host.open_settings_window)
         self.about = self._add("btn_help", "About…", host.show_about_dialog)
         self.processing_log = self._add("actionProcessingLog", "Processing Log…", host.show_processing_log)
+
+        def show_photodiode_review() -> None:
+            from Main_App.gui.photodiode_review import PhotodiodeReview
+
+            dialog = PhotodiodeReview(host)
+            try:
+                dialog.exec()
+            finally:
+                dialog.deleteLater()
+
+        self.photodiode = self._add("actionPhotodiodeTiming", "Photodiode Timing…", show_photodiode_review)
         self.default_tools = tuple(
             self._add(role, title, getattr(host, opener))
             for role, title, opener in _DEFAULT_TOOL_SPECS

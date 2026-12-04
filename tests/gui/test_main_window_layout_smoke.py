@@ -125,9 +125,10 @@ def test_tools_menu_contains_default_and_enabled_beta_tools(tmp_path: Path, qtbo
         "Free Harmonic Clustering Analysis", "SNR Plots",
     ]
     assert [action.objectName() for action in tools_actions[:2]] == DEFAULT_TOOL_ROLES
-    assert tools_actions[-3].isSeparator()
-    assert tools_actions[-2] is win.shell_actions.published_study
-    assert tools_actions[-1] is win.shell_actions.processing_log
+    assert tools_actions[-4].isSeparator()
+    assert tools_actions[-3:] == [
+        win.shell_actions.published_study, win.shell_actions.photodiode, win.shell_actions.processing_log,
+    ]
     if beta_enabled:
         assert tools_actions[2].isSeparator()
         beta_menu = _menu(win, "betaToolsMenu")
@@ -135,7 +136,7 @@ def test_tools_menu_contains_default_and_enabled_beta_tools(tmp_path: Path, qtbo
         assert [action.objectName() for action in beta_menu.actions()] == BETA_TOOL_ROLES
         assert [action.text() for action in beta_menu.actions()] == BETA_TOOL_ACCESSIBLE_NAMES
     else:
-        assert len(tools_actions) == 5
+        assert len(tools_actions) == 6
         assert win.menuBar().findChild(QMenu, "betaToolsMenu") is None
 
 

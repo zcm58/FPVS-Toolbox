@@ -19,7 +19,10 @@ from Main_App.io.brain_products_files import BrainProductsFormatError, source_fi
 
 
 _DTYPES = {"Int16": "<i2", "Int32": "<i4", "Single": "<f4", "Double": "<f8"}
-_VOLT_UNITS = {"V": 1.0, "mV": 1e-3, "µV": 1e-6, "μV": 1e-6, "uV": 1e-6, "nV": 1e-9}
+_VOLT_UNITS = {
+    "V": 1.0, "mV": 1e-3, "nV": 1e-9,
+    **dict.fromkeys(("µV", "μV", "uV", "uv", "UV", "Uv"), 1e-6),
+}
 _ELECTRICAL_TYPES = {"eeg", "eog", "ecg", "emg", "bio"}
 
 
@@ -179,6 +182,14 @@ class RawBVRF(mne.io.BaseRaw):
         self.set_annotations(annotations)
         self._fpvs_brain_products_header = header["original"]
         self._fpvs_brain_products_marker_rows = rows
+
+    @property
+    def calibrated_voltage_channels(self) -> set[str]:
+        """Source channels whose declared units this reader converts to volts."""
+        return {
+            channel["Name"] for channel in self._fpvs_brain_products_header["EEGModality"]["Channels"]
+            if channel["Unit"] in _VOLT_UNITS
+        }
 
     def _read_segment_file(self, data, idx, fi, start, stop, cals, mult):
         header = self._raw_extras[fi]

@@ -54,6 +54,11 @@ Primary paths:
   `file_menu.py` groups project, Settings, cache, and application actions,
   including About. View contains Home (Ctrl+1) and Experiment Library, including
   on Welcome. Tools contains default and optional beta actions.
+- Tools > Photodiode Timing opens a read-only recording review, including from
+  Welcome. Source inspection, timing analysis and publication of a single Excel
+  workbook run on the worker pool. The dialog opens the completed workbook on
+  request. Closing requests cancellation. Editing a selection clears the
+  previous result. [Photodiode timing workflow](../guides/photodiode-timing.md)
 - `shell_actions.py` owns shared Home, Settings and tool action identities.
   Native menus reuse those actions, with project validation and beta notices
   retained by MainWindow.

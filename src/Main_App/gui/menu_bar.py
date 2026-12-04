@@ -42,6 +42,7 @@ def build_menu_bar(parent: QMainWindow, actions: ShellActions) -> QMenuBar:
 
     tools_menu.addSeparator()
     tools_menu.addAction(actions.published_study)
+    tools_menu.addAction(actions.photodiode)
     tools_menu.addAction(actions.processing_log)
 
     apply_native_menu_style(menu_bar)
