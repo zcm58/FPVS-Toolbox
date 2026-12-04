@@ -56,10 +56,9 @@ that display. The panel is blank when no electrode meets the detection rule.
 <p>
 Choose the processed Excel root, select conditions and participants, confirm
 output options, then run the analysis. Advanced settings control exploratory
-custom harmonics, thresholds, and correction options. Grouped projects list
-each condition separately for each group and save a separate grid for each.
-Custom
-harmonics do not replace the saved project selection.
+custom harmonics, thresholds, and correction options. Choose a group to see its conditions and participants. All available groups
+saves a separate grid for each checked condition and group. Each grid is in
+the condition folder under the group's name. Custom harmonics do not replace the saved project selection.
 </p>
 
 <h3>Published Methods and Toolbox Choices</h3>

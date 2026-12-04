@@ -29,7 +29,9 @@ that evidence does not authorize analysis. Keep explicit excluded paths
 separate from absent coverage. Apply saved cohort exclusions and the user's
 participant checkboxes before source reads, cache lookup, or rendering.
 For a managed input folder, show one selection per canonical condition and
-group. Use the indexed participant IDs in the exclusion controls. Save a
+group. The group picker scopes the condition checkboxes, participant list and
+export request. All available groups uses the checked pairs across groups.
+Use the indexed participant IDs in the exclusion controls. Save a
 separate grid under each condition and canonical group folder. Managed
 projects default to the Individual Detectability folder under the project
 root. Create it only when exporting.

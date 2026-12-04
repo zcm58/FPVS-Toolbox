@@ -10,6 +10,7 @@ from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import (
     QApplication,
     QCheckBox,
+    QComboBox,
     QDialogButtonBox,
     QGridLayout,
     QHBoxLayout,
@@ -50,6 +51,7 @@ from Main_App.gui.components import (
 )
 from Main_App.projects import (
     EXCEL_SUBFOLDER_NAME,
+    GroupInfo,
     load_project_manifest_for_dataset_path,
     repeated_session_tool_block_reason,
     resolve_active_project_root,
@@ -194,6 +196,13 @@ class IndividualDetectabilityWindow(QWidget):
         group = SectionCard("Conditions", object_name="individual_detectability_conditions")
         group.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
         layout = group.content_layout
+
+        self.group_picker = QComboBox(group)
+        self.group_picker.setAccessibleName("Participant group")
+        self.group_picker.setToolTip("Select a group to include in the figures")
+        self.group_picker.currentIndexChanged.connect(self._apply_group_selection)
+        group.header.add_action_widget(self.group_picker)
+        self.group_picker.hide()
 
         self.conditions_list = QListWidget()
         self.conditions_list.setAccessibleName("Conditions to include")
@@ -581,21 +590,26 @@ class IndividualDetectabilityWindow(QWidget):
             conditions = discover_conditions(root) if root is not None else []
         except (OSError, ValueError) as exc:
             logger.warning("Individual Detectability input discovery failed.", exc_info=True)
-            self._conditions_loaded([], f"Could not read the processed results. {exc}")
+            self._conditions_loaded([], [], f"Could not read the processed results. {exc}")
         else:
-            self._conditions_loaded(conditions, self._scan_error if root is None else "")
+            self._conditions_loaded(conditions, [], self._scan_error if root is None else "")
 
-    @Slot(object, str)
-    def _conditions_loaded(self, conditions: list[ConditionInfo], error: str) -> None:
+    @Slot(object, object, str)
+    def _conditions_loaded(self, conditions: list[ConditionInfo], groups: list[GroupInfo], error: str) -> None:
         self._scan_job = None
         if self._retired:
             return
         root_text = self.input_root_edit.text().strip()
         root = Path(root_text) if root_text else None
         unchecked_conditions = set()
+        previous_group = None
         if root == self._scanned_root:
-            selected = {(cond.name, cond.group) for cond in self._selected_conditions()}
-            unchecked_conditions = {(cond.name, cond.group) for cond in self._conditions} - selected
+            previous_group = self.group_picker.currentData()
+            unchecked_conditions = {
+                (cond.name, cond.group.group_id if cond.group else None)
+                for idx, cond in enumerate(self._conditions)
+                if self.conditions_list.item(idx).checkState() == Qt.Unchecked
+            }
         else:
             self._participant_exclusions.clear()
         self._scanned_root = root
@@ -618,13 +632,37 @@ class IndividualDetectabilityWindow(QWidget):
                 ],
             },
         )
+        with QSignalBlocker(self.group_picker):
+            self.group_picker.clear()
+            self.group_picker.addItem("All available groups", None)
+            for group in groups:
+                label = group.label
+                if label.casefold() != group.group_id.casefold():
+                    label = f"{label} ({group.group_id})"
+                self.group_picker.addItem(label, group.group_id)
+            if previous_group is not None:
+                idx = self.group_picker.findData(previous_group)
+                if idx < 0:
+                    self.group_picker.addItem(f"Unavailable group ({previous_group})", previous_group)
+                    idx = self.group_picker.count() - 1
+                self.group_picker.setCurrentIndex(idx)
+            self.group_picker.setVisible(bool(groups) or previous_group is not None)
         with QSignalBlocker(self.conditions_list):
             self.conditions_list.clear()
             for cond in self._conditions:
                 item = QListWidgetItem(f"{cond.display_name} ({len(cond.files)})")
                 item.setFlags(item.flags() | Qt.ItemIsUserCheckable)
-                item.setCheckState(Qt.Unchecked if (cond.name, cond.group) in unchecked_conditions else Qt.Checked)
+                key = (cond.name, cond.group.group_id if cond.group else None)
+                item.setCheckState(Qt.Unchecked if key in unchecked_conditions else Qt.Checked)
                 self.conditions_list.addItem(item)
+        self._apply_group_selection()
+
+    @Slot()
+    def _apply_group_selection(self) -> None:
+        group_id = self.group_picker.currentData()
+        for idx, condition in enumerate(self._conditions):
+            matches = group_id is None or (condition.group is not None and condition.group.group_id == group_id)
+            self.conditions_list.item(idx).setHidden(not matches)
         self._update_condition_summary()
         self._populate_participants()
         self._update_run_state()
@@ -638,7 +676,8 @@ class IndividualDetectabilityWindow(QWidget):
         with QSignalBlocker(self.conditions_list):
             for i in range(self.conditions_list.count()):
                 item = self.conditions_list.item(i)
-                item.setCheckState(Qt.Checked if checked else Qt.Unchecked)
+                if not item.isHidden():
+                    item.setCheckState(Qt.Checked if checked else Qt.Unchecked)
         self._update_condition_summary()
         self._populate_participants()
         self._update_run_state()
@@ -647,7 +686,7 @@ class IndividualDetectabilityWindow(QWidget):
         selected: list[ConditionInfo] = []
         for idx, cond in enumerate(self._conditions):
             item = self.conditions_list.item(idx)
-            if item and item.checkState() == Qt.Checked:
+            if item and not item.isHidden() and item.checkState() == Qt.Checked:
                 selected.append(cond)
         return selected
 
@@ -862,6 +901,10 @@ class IndividualDetectabilityWindow(QWidget):
             blocker = self._scan_error
         elif not self.input_root_edit.text().strip():
             blocker = "Choose the folder containing your processed Excel workbooks."
+        elif self.group_picker.currentData() is not None and all(
+            self.conditions_list.item(idx).isHidden() for idx in range(len(self._conditions))
+        ):
+            blocker = "No processed results for this group in the selected folder."
         elif not self._conditions:
             blocker = "No conditions found. Choose a folder with processed Excel workbooks."
         elif not self._selected_conditions():

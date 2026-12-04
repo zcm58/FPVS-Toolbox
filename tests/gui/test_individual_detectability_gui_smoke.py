@@ -227,6 +227,32 @@ def test_indexed_native_group_results_populate_page_and_preserve_selection(qtbot
     qtbot.waitUntil(lambda: window._scan_job is None)
     assert window._selected_conditions() == window._conditions[1:]
 
+    if second_group:
+        picker = window.group_picker
+        picker.setCurrentIndex(picker.findData("simulated"))
+        expected = [c for c in window._conditions[1:] if c.group.group_id == "simulated"]
+        assert window._selected_conditions() == expected
+        assert {window.participant_table.item(row, 1).text() for row in range(window.participant_table.rowCount())} == {
+            pid for pid, group in memberships.items() if group == "Simulated"
+        }
+        window.refresh_btn.click()
+        qtbot.waitUntil(lambda: window._scan_job is None)
+        assert picker.currentData() == "simulated"
+        assert window._selected_conditions() == expected
+        window.select_none_btn.click()
+        assert not window.run_btn.isEnabled()
+        picker.setCurrentIndex(0)
+        assert window._selected_conditions() == [c for c in window._conditions[1:] if c.group.group_id == "comparison"]
+
+        manifest["groups"]["empty"] = {"label": "Empty", "folder_name": "Empty", "raw_input_folder": "Input/Empty"}
+        (tmp_path / "project.json").write_text(json.dumps(manifest), encoding="utf-8")
+        window.refresh_btn.click()
+        qtbot.waitUntil(lambda: window._scan_job is None)
+        picker.setCurrentIndex(picker.findData("empty"))
+        assert picker.currentData() == "empty"
+        assert not window._selected_conditions()
+        assert not window.run_btn.isEnabled()
+
 
 def test_exclusions_and_condition_choices_survive_refresh_within_one_folder(qtbot, tmp_path):
     roots = [tmp_path / "First", tmp_path / "Second"]
