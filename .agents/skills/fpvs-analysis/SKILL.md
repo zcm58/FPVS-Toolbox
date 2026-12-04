@@ -1,6 +1,6 @@
 ---
 name: fpvs-analysis
-description: Prepare, audit, and report an agent-run FPVS EEG analysis from Toolbox exports or supplied data. Use for response definition, cohort and visit validation, method selection, and reproducibility.
+description: Prepare, audit, and report an agent-run FPVS EEG analysis from Toolbox exports or supplied data. Use for electrode quality, suspected disconnections, tagged responses, cohort and visit validation, and method selection.
 ---
 
 # FPVS analysis
@@ -8,6 +8,8 @@ description: Prepare, audit, and report an agent-run FPVS EEG analysis from Tool
 Use this workflow for an authorized study analysis outside the Toolbox desktop. The
 [Stats contract](../../../docs/agent/architecture/statistics-tools.md) describes
 the built-in screening and repeated-session modes when replicating their results.
+
+For a suspect electrode, an unstable offset, or unusually high baseline or stimulation-period EEG, use the [electrode QC procedure](references/electrode-qc.md). It distinguishes a signal finding from a documented hookup action and identifies the measurements needed for each.
 
 1. **Define the scientific question.** Specify the participant population,
    response measure, group or within-participant factors, primary contrasts and
