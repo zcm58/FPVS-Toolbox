@@ -10,12 +10,36 @@ from Main_App.processing.canonical_harmonics import CanonicalHarmonicSelectionEr
 from Tools.Individual_Detectability import core, export_run
 from Tools.Individual_Detectability.core import ConditionInfo, DetectabilitySettings, ManagedDetectabilityInputError
 from Tools.Individual_Detectability.project_coverage import (
+    discover_project_inputs,
     load_managed_project_coverage,
     load_managed_workbook_coverage,
     select_managed_conditions,
 )
 from Tools.Stats.analysis.canonical_harmonics import CUSTOM_HARMONIC_SOURCE
 from Main_App.projects import GroupInfo
+
+
+def test_group_picker_uses_manifest_even_when_folder_has_only_one_group(tmp_path):
+    excel = tmp_path / "processed"
+    manifest = {
+        "results_folder": ".",
+        "subfolders": {"excel": "processed"},
+        "groups": {
+            name.lower(): {"label": name, "folder_name": name, "raw_input_folder": f"Raw/{name}"}
+            for name in ("Control", "Clinical")
+        },
+        "participants": {"P1": {"group_id": "control"}, "P2": {"group_id": "clinical"}},
+    }
+    (tmp_path / "project.json").write_text(json.dumps(manifest), encoding="utf-8")
+    for group, pid in (("Control", "P1"), ("Clinical", "P2")):
+        folder = excel / "Faces" / group
+        folder.mkdir(parents=True)
+        (folder / f"{pid}_Faces_Results.xlsx").touch()
+
+    conditions, groups = discover_project_inputs(tmp_path, excel / "Faces" / "Clinical")
+    assert [group.group_id for group in groups] == ["clinical", "control"]
+    condition, = conditions
+    assert (condition.name, condition.group.group_id, condition.participant_ids) == ("Faces", "clinical", ("P2",))
 
 
 def _managed_fixture(tmp_path, monkeypatch, *, omitted=(), index_excluded=()):
@@ -115,6 +139,16 @@ def test_same_condition_exports_one_grid_per_group_and_rejects_regrouped_selecti
     export_run.run_detectability_export(request, log=lambda _: None, status=lambda _: None, progress=lambda _: None)
     assert rendered == {f"Faces/{cond.group.folder_name}": cond.files for cond in request.conditions}
     assert set(rendered) == {"Faces/Simulated", "Faces/Comparison"}
+    rendered.clear()
+    request.excluded_participants.add("P1")
+    with pytest.raises(CanonicalHarmonicSelectionError, match="No selected inputs remain for group Simulated"):
+        export_run.run_detectability_export(request, log=lambda _: None, status=lambda _: None, progress=lambda _: None)
+    assert rendered == {}
+    request.excluded_participants.clear()
+    request.conditions[:] = request.conditions[:1]
+    export_run.run_detectability_export(request, log=lambda _: None, status=lambda _: None, progress=lambda _: None)
+    assert rendered == {"Faces/Simulated": request.conditions[0].files}
+
     records[0].group_id = "comparison"
     with pytest.raises(CanonicalHarmonicSelectionError, match="project condition or group changed"):
         export_run.run_detectability_export(request, log=lambda _: None, status=lambda _: None, progress=lambda _: None)

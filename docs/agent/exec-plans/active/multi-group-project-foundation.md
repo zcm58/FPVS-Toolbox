@@ -2,13 +2,12 @@
 
 ## Status
 
-Reviewed 2026-10-18. The processing foundation and shared processed-workbook
+Reviewed 2026-12-04. The processing foundation and shared processed-workbook
 index are implemented. Publication Maps uses the index and explicit group
-selection. Individual Detectability already uses the index for managed-project
-provenance and coverage validation (`worker._require_current_project_inputs`),
-but its condition discovery and UI still lack explicit per-group selection and
-output controls. That narrower integration remains open; do not treat it as
-wholly unaware of the shared index. Preserve scientific calculations and exports.
+selection. Individual Detectability uses the same index for group selection,
+condition discovery and managed-input validation. Its picker scopes participant
+and condition choices. Each selected condition/group has its own figure folder.
+Visible desktop acceptance remains pending.
 
 ## Goal
 
@@ -240,9 +239,8 @@ the manifest assignment.
    while preserving its canonical-Excel-root and manifest-membership policies.
 6. [x] Add group-aware selection to Publication Maps without changing map
    calculations.
-7. [ ] Finish Individual Detectability's group-aware discovery and explicit
-   per-group output controls. Managed-run provenance/coverage already uses the
-   shared index; retain that validation rather than introducing another scanner.
+7. [x] Individual Detectability scopes indexed conditions and participant checkboxes
+   to the selected group and exports each condition/group separately.
 
 Every migrated figure/summary tool must follow the same group behavior unless
 an existing, explicitly retained overlay contract says otherwise:
@@ -293,7 +291,7 @@ selection, and diagnostics only.
 - [x] Stats compatibility wrapper migrated to the shared index.
 - [x] Processing QC and LORETA cross-tool Stats dependencies removed.
 - [x] Plot Generator discovery migrated to the shared index.
-- [ ] Individual Detectability migrated and given explicit
+- [x] Individual Detectability migrated and given explicit
       group selection where appropriate. Publication Maps is complete.
 
 ## Verification

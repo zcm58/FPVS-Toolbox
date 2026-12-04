@@ -10,7 +10,7 @@ from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
     from Main_App.processing.full_fft_provenance import FullFftProvenance
-    from Main_App.projects import ProjectDatasetIndex
+    from Main_App.projects import GroupInfo, ProjectDatasetIndex
 
     from .core import ConditionInfo
 
@@ -45,7 +45,9 @@ class ManagedProjectCoverage:
     excluded_workbooks: frozenset[Path]
 
 
-def discover_project_conditions(project_root: Path, input_root: Path) -> list[ConditionInfo]:
+def discover_project_inputs(
+    project_root: Path, input_root: Path
+) -> tuple[list[ConditionInfo], list[GroupInfo]]:
     """Build separate figure selections from indexed condition and group identities."""
     from Main_App.projects import DatasetIndexError, load_project_dataset_index
     from .core import ConditionInfo, participant_sort_key
@@ -70,7 +72,14 @@ def discover_project_conditions(project_root: Path, input_root: Path) -> list[Co
         )
         for (name, group_id), records in by_condition.items()
     ]
-    return sorted(conditions, key=lambda condition: condition.display_name.casefold())
+    conditions.sort(key=lambda condition: condition.display_name.casefold())
+    return conditions, list(index.ordered_groups)
+
+
+def discover_project_conditions(project_root: Path, input_root: Path) -> list[ConditionInfo]:
+    """Return the indexed condition/group pairs in the input folder."""
+    conditions, _groups = discover_project_inputs(project_root, input_root)
+    return conditions
 
 
 def load_managed_project_coverage(
@@ -196,6 +205,14 @@ def select_managed_conditions(
             retained.append(workbook_path)
         if retained:
             selected.append(replace(condition, files=retained))
+    if selected:
+        retained_groups = {condition.group for condition in selected}
+        for condition in conditions:
+            if condition.group is not None and condition.group not in retained_groups:
+                raise RoiCoverageGateError(
+                    f"No selected inputs remain for group {condition.group.label} after "
+                    "participant and project QC exclusions. Review the group selection."
+                )
     return selected
 
 

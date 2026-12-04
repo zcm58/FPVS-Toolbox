@@ -12,11 +12,11 @@ from Main_App.processing.canonical_harmonics import CanonicalHarmonicSelectionEr
 
 from .core import ManagedDetectabilityInputError
 from .export_run import RunRequest, run_detectability_export
-from .project_coverage import discover_project_conditions
+from .project_coverage import discover_project_inputs
 
 
 class _ScanSignals(QObject):
-    finished = Signal(object, str)
+    finished = Signal(object, object, str)
 
 
 class ManagedConditionScan(QRunnable):
@@ -28,12 +28,12 @@ class ManagedConditionScan(QRunnable):
 
     def run(self) -> None:
         try:
-            conditions = discover_project_conditions(self.project_root, self.input_root)
+            conditions, groups = discover_project_inputs(self.project_root, self.input_root)
         except Exception as exc:
             logging.getLogger(__name__).exception("Individual Detectability input discovery failed.")
-            self.signals.finished.emit([], f"Could not read the processed results. {exc}")
+            self.signals.finished.emit([], [], f"Could not read the processed results. {exc}")
         else:
-            self.signals.finished.emit(conditions, "")
+            self.signals.finished.emit(conditions, groups, "")
 
 
 class IndividualDetectabilityWorker(QObject):
