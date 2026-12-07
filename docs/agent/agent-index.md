@@ -28,17 +28,19 @@ only to explicitly web-scoped work, not the PySide6 desktop GUI.
 
 | Task | Skill or verification scope | Focused contract |
 | --- | --- | --- |
-| PySide6 widgets, menus, workers, orchestration, status | `pyside6-gui-cleanup` | [GUI](architecture/gui.md), [threading](architecture/workers-threading.md) |
+| PySide6 widgets, menus, workers, orchestration, status | `pyside6-gui-cleanup`; `gui` | [Layout](architecture/gui.md#visual-layout-rules), [worker signals](architecture/gui.md#worker-and-signal-boundaries), [threading](architecture/workers-threading.md) |
+| Open or switch a project, save Settings or recover a draft | `gui`, plus `project-io` for persisted project data | [Project opening and drafts](architecture/gui.md#project-opening-and-drafts), [Settings saves](architecture/gui.md#settings-edits-and-persistence) |
 | Separating a desktop action from project, processing or tool code | `pyside6-gui-cleanup`; start with the owning feature scope | [Workflow owners and regression checks](architecture/gui-backend.md) |
-| Updater/downloads/installers | `project-path-audit`; GUI skill for changed surfaces | [Updater](architecture/updater.md) |
-| Public Experiment Library | `pyside6-gui-cleanup` + `project-path-audit`; `gui` and `project-io` scopes | [Implementation and acceptance](exec-plans/active/public-experiment-library.md), [workflow guide](guides/experiment-library.md) |
+| Updater/downloads/installers | `project-path-audit`, `updates`; add `gui` for desktop changes | [Discovery, download and handoff](architecture/updater.md#discovery-download-and-handoff), [installer verification](architecture/updater.md#verification-and-manual-acceptance) |
+| Public Experiment Library | `pyside6-gui-cleanup` + `project-path-audit`; `gui` and `project-io` scopes | [Download and open workflow owners](architecture/gui-backend.md#where-toolbox-already-does-this), [implementation and acceptance](exec-plans/active/public-experiment-library.md), [workflow guide](guides/experiment-library.md) |
 | Package ownership/retired boundaries | `legacy-boundary-review` | [Target layout](architecture/main-app-target-layout.md), [legacy](architecture/legacy-boundaries.md) |
 | Preprocessing entry points/order | `legacy-boundary-review` for historical interfaces, `pyside6-gui-cleanup` for desktop orchestration | [Preprocessing](architecture/preprocessing-contract.md) |
 | Removed-electrode or kurtosis calibration | `processing` verification scope | [Removed electrodes](quality/removed-electrode-detection-calibration.md), [kurtosis](quality/kurtosis-screening-calibration.md) |
 | Recording loading/memmaps | `project-path-audit` for admission and storage paths | [Loading](architecture/eeg-loading-contract.md) |
 | Hardware/montages, pipeline methods | `project-path-audit` for admission, `pyside6-gui-cleanup` for desktop setup | [Roadmap](architecture/hardware-pipeline-studio-roadmap.md), [methods](architecture/pipeline-methods.md) |
 | Import a Studio configuration or check recording association | `project-path-audit`; `project-io` scope | [Current handoff and evidence limits](architecture/project-io.md#studio-config-handoff), [paired-fixture plan](exec-plans/active/studio-toolbox-handoff.md) |
-| Post-processing/FFT crop/export | `processing` verification scope, `project-path-audit` for export destinations | [Exports](architecture/post-processing-export-contract.md), [crop](architecture/fft-crop-method.md) |
+| Post-processing, FFT crop or export completion | `processing`, plus `gui` for desktop completion or `project-path-audit` for destinations | [Export entry contract](architecture/post-processing-export-contract.md#entry-contract), [desktop completion](architecture/gui.md#export-completion-and-tool-routing), [crop](architecture/fft-crop-method.md) |
+| Change native `.fpvs` result publication or companion compatibility | `processing` and `project-io` | [Native results contract](architecture/post-processing-export-contract.md#native-condition-results), [manifest owner](../../src/Main_App/io/result_manifest.py), [compatibility and recovery tests](../../tests/project_io/test_result_manifest.py) |
 | Manifests, project roots, dialogs/imports | `project-path-audit` | [Project I/O](architecture/project-io.md) |
 | Publication figures | `project-path-audit` | [Figure standard](quality/figure-generation.md) |
 | Correlation figure templates | `project-path-audit` | [Correlation recipe and runnable example](quality/correlation-figures.md) |

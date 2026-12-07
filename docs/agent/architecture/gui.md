@@ -7,9 +7,11 @@ six deferred exports keep their public class identities and the page factories
 continue to own project binding and widget reuse. The native packaged smoke
 opens and reopens the embedded pages before shutting down their workers.
 
-For the path from a user action to its backend and back, see
-[Desktop workflows and backend ownership](gui-backend.md). It traces the
-Studio and Toolbox workflows and records where to test their behavior.
+For a desktop change, start with [project opening and drafts](#project-opening-and-drafts),
+[Settings saves](#settings-edits-and-persistence), [export completion](#export-completion-and-tool-routing),
+[layout](#visual-layout-rules), or [worker signals](#worker-and-signal-boundaries).
+For an action that crosses packages, the [desktop workflow guide](gui-backend.md)
+links the page, backend and regression tests.
 
 Primary paths:
 
@@ -61,7 +63,10 @@ Primary paths:
   component layer, and migrated tool windows.
 - `src/Main_App/gui/op_guard.py`: non-blocking re-entrancy guard for
   GUI-triggered operations.
-- `src/Main_App/gui/project_workflows.py`: project open/create/load/save GUI
+
+## Project opening and drafts
+
+- The [project workflow module](../../../src/Main_App/gui/project_workflows.py) owns project open/create/load/save GUI
   orchestration and the confirmed active-project processing-cache reset used by
   `MainWindow` compatibility wrappers.
   Opening a locked repeated-session project uses existing registered raw paths
@@ -72,13 +77,16 @@ Primary paths:
   a source folder; confirm it opens without a Project Data Error or false empty
   folder warning, preserves registered membership, and opens existing analyses.
   Repeat with an unavailable raw folder; starting processing must still report
-  the actual source/registration issue. No local Qt execution is required.
+  the actual source/registration issue. The [non-Qt rejected-open test](../../../tests/gui/test_project_open_failure_routing.py) checks that a failed open leaves the current project active.
 - `condition_input_model.py` validates complete condition drafts for both Save
   and Start; `event_map.py` presents row errors without dropping entered values.
   `project_drafts.py` tracks condition and cached Settings changes at project
   replacement and exit. Save must finish before leaving; an asynchronous save
   keeps the current project active. Ordinary workspace navigation preserves drafts.
-- `settings_panel.py` retains Settings state, validation, persistence and worker
+
+## Settings edits and persistence
+
+- The [Settings panel](../../../src/Main_App/gui/settings_panel.py) retains Settings state, validation, persistence and worker
   lifetimes. `settings_preprocessing_page.py`, `settings_protocol_page.py`,
   `settings_harmonic_page.py`, `settings_experimental_page.py` and
   `settings_preferences_pages.py` construct their named pages through the existing
@@ -87,11 +95,15 @@ Primary paths:
   coordinator in their original construction order. Builders attach controls and signals to the same panel; they
   neither save settings nor own a competing state model. Existing patchable
   callbacks remain on the panel, including application projects-root actions.
+  [Save and rollback tests](../../../tests/gui/test_settings_save_failure.py) exercise failed writes and concurrent protocol edits.
 - `settings_feedback.py` owns Settings value snapshots and inline preprocessing
   feedback. Selection-only ROI navigation is not an edit; incomplete ROI entries
   are drafts. Full saves rebase the snapshot; partial harmonic recalculation
   retains unrelated Settings edits. Invalid fields do not trap keyboard focus;
   Save selects the invalid tab and field and shows inline guidance.
+
+## Processing and quality review
+
 - `run_outcome_model.py` summarizes actual recording results; `run_outcome.py`
   presents the session-local last outcome and existing output/report/log actions.
   Completion retains the selected single BDF, while a missing file disables Start.
@@ -280,9 +292,10 @@ Primary paths:
   or failure. A compact
   workbook action opens the exact saved active-project report through the
   cross-platform path helper and reports open/save failures inline.
-- `src/Main_App/gui/post_export_workflows.py`: GUI-side post-processing worker
-  launch, worker error routing, and export completion handling used by
-  `MainWindow` compatibility wrappers.
+
+## Export completion and tool routing
+
+- The [post-export workflow](../../../src/Main_App/gui/post_export_workflows.py) owns worker launch, error routing and export completion for `MainWindow`. The [completion tests](../../../tests/gui/test_main_window_excel_popup_logic.py) cover native and Excel results. The [export contract](post-processing-export-contract.md#native-condition-results) covers publication and integrity.
 - `src/Main_App/gui/tool_workflows.py`: settings-dialog, update-check, and
   about-dialog helpers used by `MainWindow`. Settings editing lives in
   `settings_panel.py` and is routed through the main workspace stack.
@@ -323,6 +336,8 @@ Primary paths:
 - `src/Tools/*/`: tool-specific embedded PySide6 pages, workers, and processing
   helpers. Active user-facing tools do not launch through standalone subprocess
   or command-line entry points.
+
+## Workspace navigation
 
 The main app shell uses the outer `MainWindow.stacked` widget for landing vs
 application shell navigation. Inside the application shell, `workspace_stack`
@@ -944,7 +959,7 @@ Qt import rules:
 - Do not introduce Tkinter, CustomTkinter, CTkMessagebox, PyQt, or mixed-toolkit
   compatibility shims in active GUI code.
 
-Worker and signal boundaries:
+### Worker and signal boundaries
 
 - Components and widgets are presentation-only. They must not start long work,
   read or mutate worker internals, or inspect backend dataframes.
