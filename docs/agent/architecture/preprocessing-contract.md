@@ -231,6 +231,13 @@ Callers should not depend on private helpers or split-stage internals.
 
 ## Processing Route
 
+The [oddball-locked waveform tool](../guides/oddball-waveforms.md) requests signed
+run samples through `prepare_waveform_recording`. It shares processing and cache
+validation through the realized target-span and event checks. Its worker then
+reduces individual marker windows and returns to the tool before spectral
+export. The native marker map, approved crop, reviewed repairs and reference
+determine the samples available to this branch.
+
 The canonical file-level process runner is
 `src/Main_App/workers/process_runner.py`. Its single-file worker route is:
 

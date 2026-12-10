@@ -1693,6 +1693,8 @@ def _run_full_pipeline_for_file(
     event_map: Dict[str, int],
     save_folder: Path,
     project_root: Path,
+    *,
+    waveform_selection=None,
 ) -> Dict[str, object]:
     """
     Canonical single-file pipeline using the PySide6 backend.
@@ -2392,6 +2394,29 @@ def _run_full_pipeline_for_file(
             # coordinates cannot silently disagree with the actual crop trigger.
             validate_target_analysis_span_markers(target_analysis_span_plan, events)
 
+        if waveform_selection is not None:
+            from Main_App.processing.oddball_recording import recording_traces
+
+            backing = getattr(getattr(raw_proc, "_data", None), "filename", None)
+            try:
+                waveform_result = recording_traces(
+                    raw_proc, waveform_selection, settings, frequency_protocol,
+                    event_plan_payload, source_analysis_span_plan, target_analysis_span_plan,
+                )
+                for trace in waveform_result["traces"]:
+                    trace.evidence["preprocessed_cache_status"] = cache_status
+                return waveform_result
+            finally:
+                raw_proc.close()
+                del raw_proc
+                if backing is not None:
+                    mapped = Path(backing)
+                    if mapped.parent == process_memmap_directory() and mapped.name.endswith("_raw.dat"):
+                        try:
+                            mapped.unlink(missing_ok=True)
+                        except PermissionError:
+                            logger.debug("Waveform memmap cleanup deferred to worker exit.")
+
         events_info = {
             "stim_channel": stim,
             "n_events": int(len(events)),
@@ -3014,6 +3039,18 @@ def _run_full_pipeline_for_file(
     finally:
         _close_worker_logger(crop_logger)
 
+
+
+def prepare_waveform_recording(root, path, settings, event_map, selection):
+    """Prepare one selected recording through the reviewed canonical EEG pipeline."""
+    from Main_App.processing.prepared_fir import prepared_fir_scope
+
+    local = _with_current_condition_repairs(settings, root, current_sources={selection.recording: str(path)})
+    with prepared_fir_scope(_WORKER_FIR_CACHE):
+        result = _run_full_pipeline_for_file(path, local, event_map, root, root, waveform_selection=selection)
+    if result["status"] != "ok":
+        raise ValueError(result.get("error") or result.get("reason") or "Recording unavailable.")
+    return result
 
 
 def _process_one_file(

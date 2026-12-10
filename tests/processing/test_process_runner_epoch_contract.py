@@ -339,6 +339,39 @@ def test_compatibility_queue_done_finalizes_successfully() -> None:
     assert finalized == [True]
 
 
+def test_waveform_worker_uses_reviewed_samples_before_spectral_export(tmp_path, monkeypatch):
+    from Main_App.processing.oddball_recording import RecordingSelection
+    from Main_App.processing.oddball_waveforms import EpochOptions
+
+    root = tmp_path / "project"
+    root.mkdir()
+    source = tmp_path / "fake.bdf"
+    source.write_bytes(b"fixture")
+    samples = np.zeros((3, 64))
+    samples[0, [10, 34]] = [-2e-6, 4e-6]
+    events = np.array([[8, 0, 21], [10, 0, 55], [14, 0, 55],
+                       [32, 0, 21], [34, 0, 55], [38, 0, 55]])
+    raw = _with_biosemi64_montage(mne.io.RawArray(samples, mne.create_info(
+        ["Cz", "Pz", "Status"], 8, ["eeg", "eeg", "stim"]), verbose=False))
+    monkeypatch.setattr("Main_App.io.load_utils.load_eeg_file", lambda *a, **kw: raw.copy())
+    monkeypatch.setattr(process_runner.backend_preprocess, "begin_preproc_audit",
+                        lambda *a, **kw: {"file": str(source)})
+    monkeypatch.setattr(process_runner.backend_preprocess, "perform_preprocessing",
+                        _passthrough_preprocessing_with_realized_spans)
+    monkeypatch.setattr(mne, "find_events", lambda *a, **kw: events)
+    mapping = {"A": 21}
+    settings = {"stim_channel": "Status", "enable_preprocessed_cache": False,
+                **_protocol_settings(file_path=source, events=events, event_map=mapping,
+                                     sfreq=8, n_times=64, presentation_rate_hz=4,
+                                     oddball_every_n=2, expected_cycles=1)}
+    selection = RecordingSelection("fake", "fake", "", "", ("A",), {"Cz": ("Cz",)},
+                                   EpochOptions(0, 125))
+    result = process_runner.prepare_waveform_recording(root, source, settings, mapping, selection)
+    assert [r.count for r in result["traces"]] == [1, 1]
+    np.testing.assert_allclose([r.total[0] for r in result["traces"]], [-2e-6, 4e-6])
+    assert not list(root.rglob("*.xlsx"))
+
+
 def test_source_epoch_set_keeps_available_configured_conditions() -> None:
     available = [object()]
 
