@@ -85,6 +85,7 @@ Tools under `src/Tools/` open through the Main App GUI. Read their scoped
 | --- | --- |
 | Stats, Plot Generator, Publication Maps, Individual Detectability | Consume canonical project data/identity and accepted processing outputs; preserve their scoped scientific and export contracts. |
 | Sequence Figure | Widget-free renderer for manually selected stimulus illustrations; PNG/PDF/SVG exports, separate from SNR plots. |
+| Oddball-Locked Waveforms | The recording worker supplies signed EEG and reviewed native markers to `Main_App.processing.oddball_recording`. `oddball_waveforms` owns epoch and cohort arithmetic. `Tools.Oddball_Waveforms` owns project selection, preview and export. [Tool guide](docs/agent/guides/oddball-waveforms.md) |
 | Sensitivity Analysis | Input-only idealized design sensitivity, including cancellable mixed-model simulation. No observed/post-hoc power, fitted-data validation, project-data reads, persistence, or Stats coupling. |
 | Free Harmonic Clustering | GUI-neutral preparation/inference/exports with a thin project-bound workspace. Uses original FullFFT and processing-owned provenance, never the standard selected harmonic list or Summed BCA. [Tool architecture](src/Tools/Free_Harmonic_Clustering/ARCHITECTURE.md) |
 | LORETA Visualizer | Renderer/meshes/payload adapters consume prepared values. Existing L2-MNE/eLORETA calculations stay isolated in `source_producers/`; never bundle fsaverage. [Tool architecture](src/Tools/LORETA_Visualizer/ARCHITECTURE.md) |

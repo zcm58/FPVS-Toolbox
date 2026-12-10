@@ -52,6 +52,7 @@ from Tools.Stats import StatsWindow
 DEFAULT_TOOL_ROLES = [
     "btn_free_harmonic_clustering",
     "btn_graphs",
+    "btn_oddball_waveforms",
 ]
 BETA_TOOL_ROLES = [
     "btn_publication_maps",
@@ -121,22 +122,22 @@ def test_tools_menu_contains_default_and_enabled_beta_tools(tmp_path: Path, qtbo
     win = _build_window(tmp_path, qtbot, monkeypatch, enable_beta_tools=beta_enabled)
     win.show_home_page()
     tools_actions = _menu(win, "toolsMenu").actions()
-    assert [action.text() for action in tools_actions[:2]] == [
-        "Free Harmonic Clustering Analysis", "SNR Plots",
+    assert [action.text() for action in tools_actions[:3]] == [
+        "Free Harmonic Clustering Analysis", "SNR Plots", "Oddball-Locked Waveforms",
     ]
-    assert [action.objectName() for action in tools_actions[:2]] == DEFAULT_TOOL_ROLES
+    assert [action.objectName() for action in tools_actions[:3]] == DEFAULT_TOOL_ROLES
     assert tools_actions[-4].isSeparator()
     assert tools_actions[-3:] == [
         win.shell_actions.published_study, win.shell_actions.photodiode, win.shell_actions.processing_log,
     ]
     if beta_enabled:
-        assert tools_actions[2].isSeparator()
+        assert tools_actions[3].isSeparator()
         beta_menu = _menu(win, "betaToolsMenu")
-        assert tools_actions[3].menu() is beta_menu
+        assert tools_actions[4].menu() is beta_menu
         assert [action.objectName() for action in beta_menu.actions()] == BETA_TOOL_ROLES
         assert [action.text() for action in beta_menu.actions()] == BETA_TOOL_ACCESSIBLE_NAMES
     else:
-        assert len(tools_actions) == 6
+        assert len(tools_actions) == 7
         assert win.menuBar().findChild(QMenu, "betaToolsMenu") is None
 
 

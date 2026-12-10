@@ -10,6 +10,7 @@ from PySide6.QtGui import QAction, QActionGroup
 _DEFAULT_TOOL_SPECS = (
     ("btn_free_harmonic_clustering", "Free Harmonic Clustering Analysis", "open_free_harmonic_clustering"),
     ("btn_graphs", "SNR Plots", "open_plot_generator"),
+    ("btn_oddball_waveforms", "Oddball-Locked Waveforms", "open_oddball_waveforms"),
 )
 
 BETA_TOOL_SPECS = (
