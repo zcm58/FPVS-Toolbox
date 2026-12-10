@@ -687,6 +687,19 @@ class MainWindow(QMainWindow, ProcessingHostCompatibility):
             return
         self._show_workspace_page(self._ensure_plot_generator_page())
 
+    def open_oddball_waveforms(self) -> None:
+        project = self.currentProject
+        if project is None:
+            QMessageBox.information(self, "Oddball-Locked Waveforms", "Open a project first.")
+            return
+        from Tools.Oddball_Waveforms.page import WaveformPage
+        page = getattr(self, "_oddball_waveforms_page", None)
+        if page is None:
+            page = WaveformPage(project.project_root, self)
+            self._oddball_waveforms_page = page
+            self.workspace_stack.addWidget(page)
+        self._show_workspace_page(page)
+
     def open_publication_maps(self) -> None:
         if not self._frequency_domain_outputs_ready_for_tool("Scalp Maps"):
             return

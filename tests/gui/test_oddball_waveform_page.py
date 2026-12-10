@@ -1,0 +1,227 @@
+from types import SimpleNamespace
+from zipfile import ZipFile
+
+import numpy as np
+from PySide6.QtCore import QPoint, Qt
+from PySide6.QtWidgets import QPushButton, QTabWidget, QWidget
+
+from Main_App.gui.main_window import MainWindow
+from Main_App.processing.oddball_waveforms import RunTrace
+from Tools.Oddball_Waveforms import page
+from Tools.Oddball_Waveforms.project import Inventory
+
+
+def test_tools_menu_to_native_bdf_export(qtbot, tmp_path, monkeypatch):
+    from tests.gui.test_main_window_layout_smoke import _build_window
+    from tests.processing.test_oddball_project import reviewed_project
+
+    root = tmp_path / "study"
+    reviewed_project(root)
+    win = _build_window(tmp_path, qtbot, monkeypatch)
+    win.currentProject = SimpleNamespace(project_root=root)
+    win.tool_actions["btn_oddball_waveforms"].trigger()
+    w = win._oddball_waveforms_page
+    qtbot.waitUntil(lambda: w.job is None, timeout=20000)
+    assert w.state is not None, w.status.text()
+    regions = w.lists[3]
+    regions.clearSelection()
+    regions.findItems("Pz", Qt.MatchFlag.MatchExactly)[0].setSelected(True)
+    w.start.setValue(-50)
+    w.stop.setValue(200)
+    w.preview()
+    qtbot.waitUntil(lambda: w.job is None, timeout=60000)
+    assert w.result and w.export_button.isEnabled(), w.status.text()
+    assert w.result[0][0].count == 9
+    assert win.workspace_stack.currentWidget() is w
+    for width, height in ((1200, 800), (1280, 900)):
+        win.resize(width, height)
+        qtbot.waitUntil(lambda: win.width() == width)
+        assert w.export_button.isVisibleTo(win) and w.width() >= w.minimumSizeHint().width()
+    w.viewer_button.click()
+    assert w.viewer.isVisible()
+    assert [box.isEnabled() for box in w.viewer.guide_boxes] == [True, False, False, False]
+    w.viewer.close()
+    w.export_button.click()
+    qtbot.waitUntil(lambda: w.job is None, timeout=20000)
+    with ZipFile(root / "Oddball-Locked Waveforms" / "waveforms.zip") as archive:
+        assert "waveforms.pdf" in archive.namelist()
+
+
+def test_project_page_preview_and_export(qtbot, tmp_path, monkeypatch):
+    source = tmp_path / "a.bdf"
+    source.write_bytes(b"fixture")
+    record = {"info": {"path": str(source)}, "raw_file_identity": {"raw_size": 7}}
+    cells = {("Group", "Person", "Visit", "Record", c): record for c in ("A", "B")}
+    state = Inventory(cells, {"settings": {"frequency_protocol": {"oddball_rate_hz": 1.2}}}, ("Pz",))
+    monkeypatch.setattr(page, "inventory", lambda root: state)
+    host = QWidget()
+    qtbot.addWidget(host)
+    host.settings = SimpleNamespace(get_roi_pairs=lambda: {"Posterior": ["Pz"]})
+    host.show_home_page = lambda: None
+    host.currentProject = SimpleNamespace(project_root=tmp_path)
+    host.workspace_stack = SimpleNamespace(addWidget=lambda w: None)
+    host._show_workspace_page = lambda w: w.show()
+    calls = []
+
+    def prepare(root, selected, regions, opts, cancel, progress):
+        calls.append(selected)
+        times = np.arange(opts.start_ms, opts.stop_ms, 5.0)
+        return [
+            RunTrace(
+                *[group, person, visit, rec, c, "r", name],
+                times,
+                np.sin(times) * 1e-6,
+                1,
+                {"counts": {"accepted": 1}, "observed": 1, "duplicates": 0},
+            )
+            for group, person, visit, rec, c in selected
+            for name in regions
+        ], []
+
+    monkeypatch.setattr(page, "prepare", prepare)
+    MainWindow.open_oddball_waveforms(host)
+    w = host._oddball_waveforms_page
+    w.setWindowFlag(Qt.WindowType.Window, True)
+    w.resize(1200, 800)
+    w.show()
+    qtbot.waitUntil(lambda: w.job is None, timeout=20000)
+    assert w.state is state, w.status.text()
+
+    def btn(name):
+        return next(b for b in w.findChildren(QPushButton) if b.text() == name)
+
+    btn("Prepare / preview").click()
+    qtbot.waitUntil(lambda: w.job is None, timeout=20000)
+    assert w.result and not w.image.pixmap().isNull(), w.status.text()
+    assert "2 observed markers" in w.status.text()
+    assert w.rect().contains(w.export_button.geometry().center())
+    btn("Open live viewer").click()
+    v = w.viewer
+    assert v.isVisible()
+    assert all(not box.isChecked() for box in v.guide_boxes)
+    assert not v.band.isEnabled()
+    mean = w.result[3][("Group", "Posterior", "A")][0].copy()
+    np.testing.assert_array_equal(v.plots[0].traces["A"][0].get_ydata(), mean * 1e6)
+    v.conditions.checks["B"].click()
+    assert not v.plots[0].traces["B"][0].get_visible()
+    v.conditions.checks["A"].click()
+    assert v.plots[0].empty.get_visible()
+    v.conditions.checks["A"].click()
+    v.findChild(QTabWidget).setCurrentIndex(1)
+    for idx in (1, 2):
+        v.guide_boxes[idx].click()
+        assert v.plots[0].guide_artists[idx][0].get_visible()
+    assert [label.get_text() for _, label in v.plots[0].guide_artists if label.get_visible()] == ["N300", "P300 (P3b)"]
+    v.scale.setValue(3.5)
+    next(b for b in v.findChildren(QPushButton) if b.text() == "Apply scale").click()
+    assert v.plots[0].ax.get_ylim() == (-3.5, 3.5)
+    v.canvas.draw()
+    v.nav.zoom()
+
+    def position(x, y):
+        px, py = v.plots[0].ax.transData.transform((x, y)) / v.canvas.device_pixel_ratio
+        return QPoint(round(px), v.canvas.height() - round(py))
+
+    qtbot.mousePress(v.canvas, Qt.MouseButton.LeftButton, pos=position(100, 2))
+    qtbot.mouseRelease(v.canvas, Qt.MouseButton.LeftButton, pos=position(450, -2))
+    assert 90 < v.plots[0].ax.get_xlim()[0] < 110 and 440 < v.plots[0].ax.get_xlim()[1] < 460
+    limits = v.plots[0].ax.get_xlim()
+    v.guide_boxes[2].click()
+    assert not v.plots[0].guide_artists[2][0].get_visible() and v.plots[0].ax.get_xlim() == limits
+    v.nav.pan()
+    anchor, destination = position(200, 0), position(250, 0)
+    qtbot.mousePress(v.canvas, Qt.MouseButton.LeftButton, pos=anchor)
+    qtbot.mouseMove(v.canvas, pos=destination)
+    qtbot.mouseRelease(v.canvas, Qt.MouseButton.LeftButton, pos=destination)
+    qtbot.waitUntil(lambda: v.plots[0].ax.get_xlim()[0] < limits[0] - 40)
+    next(b for b in v.findChildren(QPushButton) if b.text() == "Fit view").click()
+    assert v.plots[0].ax.get_xlim() == (v.times[0], v.times[-1])
+    assert len(calls) == 1 and w.job is None
+    np.testing.assert_array_equal(w.result[3][("Group", "Posterior", "A")][0], mean)
+    assert w.export_button.isEnabled()
+    v.close()
+    btn("Open live viewer").click()
+    assert w.viewer is v and not v.plots[0].traces["B"][0].get_visible()
+    w.resize(1280, 900)
+    w.weight.setCurrentIndex(1)
+    assert w.viewer is None and not w.viewer_button.isEnabled()
+    assert not w.export_button.isEnabled()
+    btn("Prepare / preview").click()
+    qtbot.waitUntil(lambda: w.job is None, timeout=20000)
+    assert len(calls) == 1
+    btn("Export bundle").click()
+    qtbot.waitUntil(lambda: w.job is None, timeout=20000)
+    with ZipFile(tmp_path / "Oddball-Locked Waveforms" / "waveforms.zip") as z:
+        assert "groups.csv" in z.namelist()
+
+
+def test_live_viewer_preserves_sem_and_switches_regions(qtbot):
+    from Tools.Oddball_Waveforms.viewer import WaveformViewer
+
+    times = np.arange(200, 401, dtype=float)
+    mean = np.full(times.shape, 2e-6)
+    sem = np.full(times.shape, 1e-6)
+    curves = {("Group", region, "A"): (sign * mean, sem, 3, 45, 6) for region, sign in (("Pz", 1), ("Fz", -1))}
+    v = WaveformViewer(None, times, curves, "Participant mean", True)
+    qtbot.addWidget(v)
+    v.show()
+    assert v.plots[0].traces["A"][1].get_visible()
+    v.guide_boxes[2].setChecked(True)
+    span = v.plots[0].guide_artists[2][0]
+    assert span.get_x() == 300 and span.get_width() == 100
+    v.band.click()
+    assert not v.plots[0].traces["A"][1].get_visible()
+    v.panel.setCurrentIndex(1)
+    assert v.plots[0].guide_artists[2][0].get_visible()
+    assert not v.plots[0].traces["A"][1].get_visible()
+    np.testing.assert_array_equal(v.plots[0].traces["A"][0].get_ydata(), -mean * 1e6)
+
+
+def test_compare_rois_and_edit_condition_color(qtbot, monkeypatch):
+    from matplotlib.colors import to_hex
+    from PySide6.QtGui import QColor
+    from PySide6.QtWidgets import QColorDialog
+    from Tools.Oddball_Waveforms.viewer import WaveformViewer
+
+    times = np.arange(5.0)
+    unit = np.ones_like(times) * 1e-6
+    curves = {
+        ("Study", "LOT", "A"): (unit, unit, 3, 50, 5),
+        ("Study", "LOT", "B"): (unit, None, 1, 10, 1),
+        ("Study", "ROT", "A"): (-2 * unit, unit, 4, 60, 6),
+        ("Study", "Central", "C"): (unit, None, 1, 12, 1),
+        ("Other", "Pz", "A"): (unit, unit, 2, 30, 3),
+    }
+    v = WaveformViewer(None, times, curves, "Participant mean", True)
+    qtbot.addWidget(v)
+    v.show()
+    check = v.conditions.checks["A"]
+    button = v.conditions.swatches["A"]
+    assert check.text() == "A" and check.geometry().right() < button.geometry().left()
+    monkeypatch.setattr(QColorDialog, "getColor", lambda *args: QColor("#8844cc"))
+    button.click()
+    assert check.isChecked()
+    qtbot.mouseClick(v.mode, Qt.MouseButton.LeftButton, pos=v.mode.tabRect(1).center())
+    assert v.other_roi.isVisible() and v.other_roi.currentText() == "ROT"
+    assert list(v.conditions.checks) == ["A"]
+    assert [plot.ax.get_title() for plot in v.plots] == ["LOT", "ROT"]
+    for plot, expected in zip(v.plots, (unit, -2 * unit)):
+        line, band = plot.traces["A"]
+        np.testing.assert_array_equal(line.get_ydata(), expected * 1e6)
+        assert line.get_color() == "#8844cc" and to_hex(band.get_facecolor()[0]) == "#8844cc"
+    v.plots[1].ax.set_xlim(1, 3)
+    v.scale.setValue(4.0)
+    v.apply_scale()
+    assert all(plot.ax.get_xlim() == (1, 3) and plot.ax.get_ylim() == (-4, 4) for plot in v.plots)
+    v.conditions.checks["A"].click()
+    assert all(plot.empty.get_visible() for plot in v.plots)
+    monkeypatch.setattr(QColorDialog, "getColor", lambda *args: QColor())
+    v.conditions.swatches["A"].click()
+    assert v.styles["A"][0] == "#8844cc" and not v.conditions.checks["A"].isChecked()
+    v.other_roi.setCurrentText("Central")
+    assert not v.conditions.checks and "in common" in v.plots[0].empty.get_text()
+    v.panel.setCurrentIndex(3)
+    assert not v.other_roi.count() and "at least two ROIs" in v.plots[0].empty.get_text()
+    v.mode.setCurrentIndex(0)
+    assert not v.other_roi.isVisible() and not v.conditions.checks["A"].isChecked()
+    assert v.plots[0].traces["A"][0].get_color() == "#8844cc"

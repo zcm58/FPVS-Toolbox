@@ -482,6 +482,7 @@ def reset_project_context_workspace(host: Any, *, _retire_loreta: bool = True) -
         "_free_harmonic_clustering_page",
         "_individual_detectability_page",
         "_plot_generator_page",
+        "_oddball_waveforms_page",
         "_publication_maps_page",
     ):
         widget = getattr(host, attr_name, None)

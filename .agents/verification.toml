@@ -463,6 +463,12 @@ tests = ["tests/sequence_figure/test_sequence_figure_renderer.py", "tests/sequen
 include = ["src/Tools/Sequence_Figure/**", "tests/sequence_figure/**"]
 manual_smoke = ["With Beta Tools enabled, acknowledge the shared beta warning and open Sequence Figure in a visible 1200x800 Main App. Switch the default three conditions to one and four; verify every condition tab has five image pickers and a bounded label, hidden inputs return when the count increases, and setup/output controls fit without page-level scrolling or nested cards. Cancel image/output pickers and confirm prior selections remain. Export all active conditions with custom labels, grayscale-safe styling, and PDF transparency. Verify two oddball cycles per row, readable wrapped labels, matching 600-DPI PNG/PDF and retained SVG outputs, white PNG/SVG backgrounds, the unchanged selected output folder, and working shared information/Open Output Folder actions. Qt execution is CI-only locally unless the user explicitly approves a safe visible session."]
 
+[scopes.oddball-waveforms]
+audits = ["gui", "paths"]
+tests = ["tests/processing/test_oddball_waveforms.py", "tests/processing/test_oddball_project.py"]
+include = ["src/Main_App/processing/oddball_*.py", "src/Tools/Oddball_Waveforms/**", "tests/processing/test_oddball_*.py", "tests/gui/test_oddball_waveform_page.py"]
+manual_smoke = ["Open Tools > Oddball-Locked Waveforms on a reviewed project. At 1200x800 and 1280x900 select two conditions and two ROIs, then preview. Open the live viewer, recolor a condition, switch the Group / ROI selector and open Compare ROIs. Verify both panels use the selected colors, ERP overlays and linked zoom and scale. Change weighting on the page and check that the viewer closes. Prepare again, export and inspect counts and the zero marker. Cancel a replacement and confirm the original bundle survives."]
+
 [scopes.sensitivity-analysis]
 audits = ["gui"]
 tests = [
