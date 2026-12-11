@@ -8,11 +8,21 @@ Open a processed project and choose **Tools → Oddball-Locked Waveforms**. Sele
 | All epochs pooled | Weight every accepted epoch equally across people. |
 | Equal runs (S11) | Average each run's epochs, average runs within each person, then weight people equally. |
 
+**Plot regions** starts with the ROI definitions captured during project processing. Projects without a captured ROI definition use the current **Settings → ROIs** definitions.
+
+Open **Scalp map… → Individual electrodes** and click each electrode you want to plot separately. Under **Custom ROIs**, name a region and select its electrodes on the same BioSemi map used in Settings. Each named region produces one waveform averaged across its members. Channels absent from every reviewed recording are disabled. Recorded channels without a BioSemi map position appear under **Other recorded electrodes**.
+
+Choose **Apply to waveforms** to add the selections to Setup. Reopen the map to revise or remove them. These additions belong to the open project's waveform workspace and survive Reload while their inputs are available. The export ledger records the electrodes used in each run. To save a reusable Toolbox definition, use **Settings → ROIs**.
+
+The preview identifies the group and weighting above the artwork. The manuscript figures use condition names in the legend and **Time (ms)** on the x-axis. For figures with two different groups, the preview identifies the left and right columns and the bundle records their order in `settings.json`.
+
 **Paired conditions** includes people contributing to every selected condition for that group and ROI. **±1 SEM** shows between-participant uncertainty for participant-weighted curves with at least two people. **Counts** shows the contributing people, epochs and runs per curve and run-level exclusions. Check the ledger for original and mapped marker samples, rounding errors, excluded windows, electrode membership and reviewed repairs.
 
-**One cycle** sets the window from zero to the project's oddball period. Custom windows can include samples before zero. Window and baseline end times are exclusive. Baseline subtraction uses each epoch's selected pre-marker interval. Exact base removal subtracts DC and the specified base multiples over each full run, including harmonics shared with the oddball. Both transformations are off by default.
+Setup opens with a −50 to +600 ms epoch. Start can range from −100 to 0 ms and stop can extend to +830 ms. Stop times are exclusive. **Presets → One cycle (830 ms maximum)** starts at zero and ends at the shorter of the project's oddball period and 830 ms.
 
-**S11 settings** selects the 6/1.2 Hz study recipe with 120 s runs, 256 Hz EEG, a 0.1–50 Hz passband, base multiples through 48 Hz, a −125 to +700 ms window and a −125 to 0 ms baseline. The last included sample is +699.21875 ms. Matching the paper also requires the same reviewed ocular correction. Select the study's ROIs and conditions for its panel layout.
+**Subtract pre-marker mean** reveals the baseline interval and subtracts that interval's average from every sample in the same epoch. Exact base removal subtracts DC and the specified base multiples over each full run, including harmonics shared with the oddball. Both transformations are off by default.
+
+**S11 (100 ms baseline)** adapts the archived −125 to +700 ms recipe to the Setup limits. It uses a −100 to +700 ms epoch and a −100 to 0 ms baseline, equal-run weighting and two conditions per panel. The preset checks for 120 s runs, 256 Hz EEG, 6/1.2 Hz stimulation, a 0.1–50 Hz passband and base removal through 48 Hz. The shorter baseline can change the waveform level relative to the published analysis.
 
 Drag selected conditions or ROIs in their lists to arrange panels. **Export bundle** writes a ZIP under the active project's `Oddball-Locked Waveforms` folder. It contains matched vector PDF and 600-DPI PNG figures, participant and group CSVs, the run ledger and analysis settings. Large selections span numbered figure pages with shared amplitude limits. Replace or keep both when an export already exists.
 

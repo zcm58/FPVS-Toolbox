@@ -13,6 +13,9 @@ from Main_App.processing.condition_interpolation_executor import (
 from Main_App.processing.condition_interpolation_state import require_no_pending_condition_interpolation
 from Main_App.processing.oddball_recording import RecordingSelection
 from Main_App.processing.processing_ledger import load_ledger, raw_file_metadata
+from Main_App.processing.roi_coverage import (
+    ROI_COVERAGE_LEDGER_KEY, ROI_COVERAGE_STAGE_FINAL, ROI_COVERAGE_STAGE_PRE_REVIEW, RoiCoverageLedger,
+)
 from Main_App.projects import load_project_dataset_index, load_project_manifest_for_dataset_path
 
 
@@ -21,9 +24,10 @@ class Inventory:
     cells: dict
     snapshot: dict
     channels: tuple
+    saved_regions: dict | None = None
 
 
-def inventory(root):
+def inventory(root, *, load_regions=True):
     manifest = load_project_manifest_for_dataset_path(root) or {}
     if (manifest.get("tools") or {}).get("trial_recordings"):
         raise ValueError("Individual oddball markers unavailable for the sequence-onset trial recording route.")
@@ -35,7 +39,8 @@ def inventory(root):
             "Current reviewed waveform inputs are unavailable. Open Processing, reprocess the affected recordings, then reload."
         ) from exc
     index = load_project_dataset_index(root)
-    ledger = load_ledger(root)["entries"]
+    processing_ledger = load_ledger(root)
+    ledger = processing_ledger["entries"]
     if len({r["processing_id"] for r in snapshot["records"]}) != len(snapshot["records"]):
         raise ValueError("Duplicate recording identity in reviewed processing inputs.")
     records = {r["processing_id"]: r for r in snapshot["records"]}
@@ -67,7 +72,15 @@ def inventory(root):
         channels.update(entry.get("geometry", {}).get("retained_scalp_channels", ()))
     if not cells:
         raise ValueError("Run Processing to prepare reviewed waveform inputs for this project.")
-    return Inventory(cells, snapshot, tuple(sorted(channels)))
+    saved_regions = None
+    if load_regions:
+        stages = processing_ledger.get(ROI_COVERAGE_LEDGER_KEY, {})
+        for stage in (ROI_COVERAGE_STAGE_FINAL, ROI_COVERAGE_STAGE_PRE_REVIEW):
+            if stage in stages:
+                coverage = RoiCoverageLedger.from_payload(stages[stage])
+                saved_regions = {roi.name: roi.electrodes for roi in coverage.roi_snapshot.rois}
+                break
+    return Inventory(cells, snapshot, tuple(sorted(channels)), saved_regions)
 
 
 def source_matches(record):
@@ -83,7 +96,7 @@ def source_matches(record):
 def prepare(root, selected, regions, options, cancelled, progress):
     from Main_App.workers.process_runner import _recording_job_settings, _worker_init, prepare_waveform_recording
 
-    state = inventory(root)
+    state = inventory(root, load_regions=False)
     snapshot = state.snapshot
     batches = defaultdict(list)
     for cell in sorted(selected):

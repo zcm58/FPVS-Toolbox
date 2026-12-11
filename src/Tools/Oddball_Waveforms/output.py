@@ -24,12 +24,20 @@ def figure_pages(curves, pairs):
     per_panel = 2 if pairs else 6
     panels = [conditions[i : i + per_panel] for i in range(0, len(conditions), per_panel)]
     columns = [(group, subset) for group in groups for subset in panels]
-    return [
-        (regions[r : r + 3], columns[c : c + 2]) for r in range(0, len(regions), 3) for c in range(0, len(columns), 2)
-    ]
+    pages = []
+    for r in range(0, len(regions), 3):
+        rows = regions[r : r + 3]
+        for c in range(0, len(columns), 2):
+            panel_columns = columns[c : c + 2]
+            if any(
+                (group, roi, condition) in curves
+                for group, subset in panel_columns for roi in rows for condition in subset
+            ):
+                pages.append((rows, panel_columns))
+    return pages
 
 
-def figure_bytes(runs, curves, weighting, band, page, fmt, dpi):
+def figure_bytes(runs, curves, band, page, fmt):
     regions, columns = page
     with rc_context(matplotlib_figure_rcparams()):
         fig = Figure(figsize=(max(5, 3.2 * len(columns)), max(3, 2.1 * len(regions))), layout="constrained")
@@ -49,12 +57,12 @@ def figure_bytes(runs, curves, weighting, band, page, fmt, dpi):
                     curve = curves.get((group, region, condition))
                     if curve is None:
                         continue
-                    mean, sem, n, epochs, _ = curve
+                    mean, sem, *_ = curve
                     (line,) = ax.plot(
                         times,
                         mean * 1e6,
                         ls=("-", "--", "-.", ":")[idx % 4],
-                        label=f"{condition} (n={n}, {epochs} epochs)",
+                        label=condition,
                     )
                     if band and sem is not None:
                         ax.fill_between(
@@ -62,14 +70,11 @@ def figure_bytes(runs, curves, weighting, band, page, fmt, dpi):
                         )
                 if ax.get_legend_handles_labels()[0]:
                     ax.legend(fontsize=7)
-                if row == 0:
-                    ax.set_title(group)
                 if col == 0:
                     ax.set_ylabel(f"{region} (µV)")
-        fig.supxlabel("Time from digital oddball (ms)")
-        fig.suptitle(weighting + (" · ±1 SEM" if band and any(v[1] is not None for v in curves.values()) else ""))
+        fig.supxlabel("Time (ms)")
         buf = io.BytesIO()
-        fig.savefig(buf, format=fmt, dpi=dpi)
+        fig.savefig(buf, format=fmt, dpi=FIGURE_EXPORT_DPI)
         return buf.getvalue()
 
 
@@ -79,7 +84,7 @@ def summary(runs, weighting, paired, conditions, band, pairs, regions):
         key: curves[key]
         for key in sorted(curves, key=lambda key: (list(regions).index(key[1]), conditions.index(key[2]), key[0]))
     }
-    images = [figure_bytes(runs, curves, weighting, band, page, "png", 115) for page in figure_pages(curves, pairs)]
+    images = [figure_bytes(runs, curves, band, page, "png") for page in figure_pages(curves, pairs)]
     return subjects, curves, images
 
 
@@ -111,6 +116,8 @@ def publish(
     curves,
     cancelled,
     validate_inputs=None,
+    *,
+    prepared_pngs=None,
 ):
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -125,9 +132,11 @@ def publish(
                 for fmt in ("pdf", "png"):
                     if cancelled.is_set():
                         raise InterruptedError("Export cancelled.")
-                    archive.writestr(
-                        f"{stem}.{fmt}", figure_bytes(runs, curves, weighting, band, page, fmt, FIGURE_EXPORT_DPI)
+                    image = (
+                        prepared_pngs[i - 1] if fmt == "png" and prepared_pngs is not None
+                        else figure_bytes(runs, curves, band, page, fmt)
                     )
+                    archive.writestr(f"{stem}.{fmt}", image)
             common = ["group", "region", "condition"]
             write_table(
                 archive,

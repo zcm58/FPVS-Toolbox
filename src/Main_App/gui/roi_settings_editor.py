@@ -18,7 +18,7 @@ from PySide6.QtWidgets import (
 )
 
 from Main_App.gui.components import StatusBanner
-from Main_App.gui.roi_electrode_selector import ElectrodeMapWidget, ROIMembership
+from Main_App.gui.roi_electrode_selector import ElectrodeMapWidget, OtherElectrodes, ROIMembership
 from Main_App.gui.roi_electrode_selector_state import BIOSEMI64_LABELS
 from Main_App.gui.roi_settings_widgets import (
     ROI_COLOR_PALETTE,
@@ -44,6 +44,7 @@ class ROISettingsEditor(QWidget):
         default_rois: Sequence[tuple[str, Sequence[str]]],
         current_montage: str,
         montage_label: str = "BioSemi 64",
+        available_electrodes: Sequence[str] | None = None,
     ) -> None:
         super().__init__(parent)
         self._canonical_electrodes = tuple(canonical_electrodes) or BIOSEMI64_LABELS
@@ -83,7 +84,7 @@ class ROISettingsEditor(QWidget):
         self.map_scroll.setFocusPolicy(Qt.NoFocus)
         self.map_scroll.setWidgetResizable(True)
         self.map_scroll.setMinimumSize(280, 240)
-        self.map_widget = ElectrodeMapWidget(self._canonical_electrodes, self.map_scroll)
+        self.map_widget = ElectrodeMapWidget(self._canonical_electrodes, self.map_scroll, available=available_electrodes)
         self.map_scroll.setWidget(self.map_widget)
         self.map_scroll.viewport().setAutoFillBackground(False)
         self.map_widget.setAutoFillBackground(False)
@@ -105,6 +106,11 @@ class ROISettingsEditor(QWidget):
         self.splitter.setStretchFactor(1, 1)
         self.splitter.setSizes([620, 330])
         root_layout.addWidget(self.splitter, 1)
+        self.other_electrodes = None
+        if available_electrodes is not None:
+            self.other_electrodes = OtherElectrodes(available_electrodes, self)
+            root_layout.addWidget(self.other_electrodes)
+            self.other_electrodes.list.itemSelectionChanged.connect(self._on_other_selection_changed)
 
         self.status = StatusBanner("", self, variant="info")
         self.status.setObjectName("settings_rois_status")
@@ -175,7 +181,7 @@ class ROISettingsEditor(QWidget):
         self._refresh_all_list_items()
         self._sync_active_roi()
         self.show_status(
-            f"Removed {removed.display_name} from this Settings draft.", "info"
+            f"Removed {removed.display_name} from this draft.", "info"
         )
         self.draft_changed.emit()
 
@@ -197,7 +203,7 @@ class ROISettingsEditor(QWidget):
         entry.selection.clear()
         self._refresh_active_entry()
         self.show_status(
-            f"Cleared every electrode from {entry.display_name} in this Settings draft.",
+            f"Cleared every electrode from {entry.display_name} in this draft.",
             "info",
         )
         return "cleared"
@@ -364,12 +370,21 @@ class ROISettingsEditor(QWidget):
             return
         entry.selection.set_checked(label, checked)
         self._refresh_active_entry()
+        if self.other_electrodes is not None:
+            self.show_status("")
+            return
         action = "Added" if checked else "Removed"
         relation = "to" if checked else "from"
         self.show_status(
             f"{action} {label} {relation} {entry.display_name}.",
             "info",
         )
+
+    def _on_other_selection_changed(self):
+        entry = self._active_entry()
+        if entry is not None:
+            entry.selection.set_unmapped(self.other_electrodes.selected())
+            self._refresh_active_entry()
 
     def _refresh_active_entry(self) -> None:
         row = self.roi_list.currentRow()
@@ -410,7 +425,9 @@ class ROISettingsEditor(QWidget):
                     f"Occurrence {occurrence}: {label}. This value is preserved until explicitly removed."
                 )
                 self.unmapped_list.addItem(item)
-        self.unmapped_pane.setVisible(bool(unmapped))
+        self.unmapped_pane.setVisible(bool(unmapped) and self.other_electrodes is None)
+        if self.other_electrodes is not None:
+            self.other_electrodes.set_selected(unmapped)
         self.remove_unmapped_button.setEnabled(False)
         self._refresh_accessibility()
 

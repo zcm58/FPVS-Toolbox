@@ -5,9 +5,9 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 from html import escape
 
-from PySide6.QtCore import QPointF, QRectF, QSignalBlocker, QSize, Qt, Signal
+from PySide6.QtCore import QPointF, QRectF, QSignalBlocker, QSize, Qt, QVariantAnimation, Signal
 from PySide6.QtGui import QColor, QFontMetrics, QPainter, QPainterPath, QPen
-from PySide6.QtWidgets import QSizePolicy, QToolButton, QWidget
+from PySide6.QtWidgets import QApplication, QLabel, QListWidget, QAbstractItemView, QSizePolicy, QToolButton, QVBoxLayout, QWidget
 
 from Main_App.gui.components import font_for_role
 from Main_App.gui.typography import FONT_ROLES, css_font_weight
@@ -36,8 +36,27 @@ ROIMembership = tuple[str, str]
 class _ElectrodeButton(QToolButton):
     """Native electrode control with membership arcs painted inside its bounds."""
 
+    def nextCheckState(self) -> None:  # noqa: N802 - Qt override
+        super().nextCheckState()
+        if QApplication.isEffectEnabled(Qt.UIEffect.UI_AnimateCombo):
+            if not hasattr(self, "_feedback"):
+                self._feedback = QVariantAnimation(self)
+                self._feedback.setDuration(140)
+                self._feedback.setStartValue(1.0)
+                self._feedback.setEndValue(0.0)
+                self._feedback.valueChanged.connect(lambda _: self.update())
+            self._feedback.stop()
+            self._feedback.start()
+
     def paintEvent(self, event) -> None:  # noqa: N802 - Qt override
         super().paintEvent(event)
+        if hasattr(self, "_feedback") and self._feedback.currentValue():
+            painter = QPainter(self)
+            painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+            painter.setOpacity(self._feedback.currentValue())
+            painter.setPen(QPen(theme_color(FOCUS_COLOR), 2))
+            painter.drawEllipse(QRectF(self.rect()).adjusted(2, 2, -2, -2))
+            painter.end()
         colors = tuple(str(color) for color in (self.property("roiMembershipColors") or ()))
         if not colors:
             return
@@ -64,7 +83,7 @@ class ElectrodeMapWidget(QWidget):
 
     selection_changed = Signal(str, bool)
 
-    def __init__(self, canonical_electrodes: Sequence[str], parent: QWidget | None = None) -> None:
+    def __init__(self, canonical_electrodes: Sequence[str], parent: QWidget | None = None, *, available=None) -> None:
         super().__init__(parent)
         canonical_lookup = {
             str(label).strip().casefold(): str(label).strip()
@@ -83,6 +102,7 @@ class ElectrodeMapWidget(QWidget):
             raise ValueError("BioSemi64 selector catalog mismatch: " + "; ".join(details))
 
         self._canonical_lookup = canonical_lookup
+        retained = None if available is None else {ch.casefold() for ch in available}
         self._positions = {
             label: electrode_logical_position(theta, phi)
             for label, theta, phi in BIOSEMI64_POLAR_COORDINATES
@@ -100,6 +120,7 @@ class ElectrodeMapWidget(QWidget):
             button = _ElectrodeButton(self)
             button.setObjectName(f"roi_electrode_{label.casefold()}")
             button.setCheckable(True)
+            button.setEnabled(retained is None or label.casefold() in retained)
             button.setFocusPolicy(Qt.StrongFocus)
             button.setAccessibleName(f"Electrode {label}")
             button.setFont(font_for_role("caption", button.font()))
@@ -186,6 +207,7 @@ class ElectrodeMapWidget(QWidget):
         return self._memberships.get(str(label).strip().casefold(), ())
 
     def _on_button_toggled(self, label: str, checked: bool) -> None:
+        self.electrode_buttons[label].setProperty("activeRoiMember", checked)
         self._update_button_presentation(label)
         self.selection_changed.emit(self._canonical_lookup[label.casefold()], checked)
 
@@ -209,10 +231,13 @@ class ElectrodeMapWidget(QWidget):
             else "Not assigned to a defined ROI."
         )
         button.setText(label)
+        if not button.isEnabledTo(self):
+            plain_description = "Unavailable in the reviewed recordings."
         button.setAccessibleDescription(plain_description)
         button.setToolTip(
             f"{escape(label)}. {tooltip_membership} Editing {escape(self._active_roi_label)}; "
             f"click or press Space to {action} {escape(self._active_roi_label)}."
+            if button.isEnabledTo(self) else plain_description
         )
         # Use the membership swatch as-is in both themes.
         swatch = QColor(self._active_color)
@@ -242,6 +267,11 @@ class ElectrodeMapWidget(QWidget):
             }}
             QToolButton:focus {{
                 border: 3px {focus_border_style} {FOCUS_COLOR};
+            }}
+            QToolButton:disabled {{
+                background: {SURFACE_ALT_BG};
+                color: {TEXT_MUTED};
+                border: 1px dashed {BORDER_COLOR};
             }}
             """
         )
@@ -279,4 +309,34 @@ class ElectrodeMapWidget(QWidget):
             painter.drawText(rect, Qt.AlignCenter, text)
         painter.restore()
 
-__all__ = ["ElectrodeMapWidget", "ROIMembership"]
+class OtherElectrodes(QWidget):
+    """Recorded channels with no position on the BioSemi map."""
+
+    def __init__(self, available, parent=None):
+        super().__init__(parent)
+        mapped = {ch.casefold() for ch in BIOSEMI64_LABELS}
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        self.list = QListWidget()
+        self.list.setSelectionMode(QAbstractItemView.SelectionMode.MultiSelection)
+        self.list.setMaximumHeight(85)
+        self.list.addItems([ch for ch in available if ch.casefold() not in mapped])
+        label = QLabel("Other recorded electrodes")
+        label.setBuddy(self.list)
+        self.list.setAccessibleName(label.text())
+        layout.addWidget(label)
+        layout.addWidget(self.list)
+        self.setVisible(bool(self.list.count()))
+
+    def selected(self):
+        return [item.text() for item in self.list.selectedItems()]
+
+    def set_selected(self, members):
+        selected = {ch.casefold() for ch in members}
+        with QSignalBlocker(self.list):
+            for row in range(self.list.count()):
+                item = self.list.item(row)
+                item.setSelected(item.text().casefold() in selected)
+
+
+__all__ = ["ElectrodeMapWidget", "OtherElectrodes", "ROIMembership"]

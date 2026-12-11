@@ -56,15 +56,17 @@ def recording_traces(raw, request, settings, protocol, events, source, target):
         if not regions:
             continue
         data = raw.get_data(picks=picks, start=start, stop=stop)
-        gaps = []
+        annotated_gaps = []
         for a in raw.annotations:
             if a["description"].lower().startswith(("bad", "edge")):
                 begin, end = (
                     round((v - raw.first_time) * rate) - start for v in (a["onset"], a["onset"] + a["duration"])
                 )
                 if end > 0 and begin < stop - start:
-                    gaps.append((begin, end))
+                    annotated_gaps.append((begin, end, a.get("ch_names", ())))
         for name, electrodes in regions.items():
+            gaps = [(begin, end) for begin, end, channels in annotated_gaps
+                    if not channels or not set(electrodes).isdisjoint(channels)]
             signal = data[[picks.index(ch) for ch in electrodes]].mean(axis=0)
             times, total, count, evidence = epoch_sum(
                 signal,

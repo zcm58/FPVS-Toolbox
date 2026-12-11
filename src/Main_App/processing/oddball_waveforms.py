@@ -14,12 +14,13 @@ WEIGHTS = ("Participant mean", "All epochs pooled", "Equal runs (S11)")
 
 @dataclass(frozen=True)
 class EpochOptions:
-    start_ms: float = -125
-    stop_ms: float = 700
+    start_ms: float = -50
+    stop_ms: float = 600
     baseline: bool = False
     cutoff: float = 0
     s11: bool = False
     baseline_limits_ms: tuple[float, float] | None = None
+    s11_short_baseline: bool = False
 
 
 @dataclass
@@ -80,12 +81,17 @@ def epoch_sum(
         if first == last:
             raise ValueError("No pre-marker sample falls in the baseline interval.")
         baseline_slice = slice(first, last)
-    if options.s11 and not (
-        np.allclose([rate, base, oddball, highpass, lowpass], [256, 6, 1.2, 0.1, 50], atol=1e-7, rtol=0)
-        and len(y) == 30720
-        and (lo, hi, options.cutoff, options.baseline, baseline_slice) == (-32, 180, 48, True, slice(0, 32))
-    ):
-        raise ValueError("S11 requires its 120 s run, rates, filters, baseline and window.")
+    if options.s11 or options.s11_short_baseline:
+        if options.s11 and options.s11_short_baseline:
+            raise ValueError("Choose either the archived S11 window or the 100 ms baseline.")
+        first_sample = -25 if options.s11_short_baseline else -32
+        if not (
+            np.allclose([rate, base, oddball, highpass, lowpass], [256, 6, 1.2, 0.1, 50], atol=1e-7, rtol=0)
+            and len(y) == 30720
+            and (lo, hi, options.cutoff, options.baseline, baseline_slice)
+            == (first_sample, 180, 48, True, slice(0, -first_sample))
+        ):
+            raise ValueError("S11 requires its 120 s run, rates, filters, baseline and window.")
     removed = []
     unusable_run = ""
     if options.cutoff:

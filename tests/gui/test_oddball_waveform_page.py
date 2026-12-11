@@ -2,8 +2,8 @@ from types import SimpleNamespace
 from zipfile import ZipFile
 
 import numpy as np
-from PySide6.QtCore import QPoint, Qt
-from PySide6.QtWidgets import QPushButton, QTabWidget, QWidget
+from PySide6.QtCore import QPoint, Qt, QTimer
+from PySide6.QtWidgets import QApplication, QPushButton, QTabWidget, QWidget
 
 from Main_App.gui.main_window import MainWindow
 from Main_App.processing.oddball_waveforms import RunTrace
@@ -11,12 +11,31 @@ from Tools.Oddball_Waveforms import page
 from Tools.Oddball_Waveforms.project import Inventory
 
 
+def test_preview_status_preserves_region_specific_epoch_counts():
+    from dataclasses import replace
+
+    run = RunTrace("G", "P", "V", "Rec", "Faces", "R1", "O1", np.arange(1), np.zeros(1), 2,
+                   {"observed": 2, "duplicates": 0, "counts": {"accepted": 2}})
+    partial = replace(run, roi="O2", count=1,
+                      evidence={"observed": 2, "duplicates": 0, "counts": {"accepted": 1, "nonfinite": 1}})
+    loss = {"recording": "Rec", "condition": "Faces", "run": "R1", "region": "O2", "observed": 2}
+    for runs, omitted in (([run, partial], []), ([partial, run], []), ([run], [loss])):
+        summary = page.preview_marker_summary(runs, omitted)
+        assert "2 observed markers" in summary and "See Counts" in summary
+        assert "accepted" not in summary
+    assert "2 accepted" in page.preview_marker_summary([run], [])
+
+
 def test_tools_menu_to_native_bdf_export(qtbot, tmp_path, monkeypatch):
+    from Main_App.processing.roi_coverage import RoiCoverageLedger, persist_roi_coverage
+    from Main_App.processing.roi_settings import build_roi_definition_snapshot
     from tests.gui.test_main_window_layout_smoke import _build_window
     from tests.processing.test_oddball_project import reviewed_project
 
     root = tmp_path / "study"
     reviewed_project(root)
+    snapshot = build_roi_definition_snapshot({"Study midline": ["Pz"]})
+    persist_roi_coverage(root, RoiCoverageLedger("pre_review", "fixture", snapshot, ()))
     win = _build_window(tmp_path, qtbot, monkeypatch)
     win.currentProject = SimpleNamespace(project_root=root)
     win.tool_actions["btn_oddball_waveforms"].trigger()
@@ -24,14 +43,26 @@ def test_tools_menu_to_native_bdf_export(qtbot, tmp_path, monkeypatch):
     qtbot.waitUntil(lambda: w.job is None, timeout=20000)
     assert w.state is not None, w.status.text()
     regions = w.setup.lists[3]
+    assert [regions.item(i).text() for i in range(regions.count())] == ["Study midline"]
     regions.clearSelection()
-    regions.findItems("Pz", Qt.MatchFlag.MatchExactly)[0].setSelected(True)
+    def pick_pz():
+        dialog = QApplication.activeModalWidget()
+        dialog.map.electrode_buttons["Pz"].click()
+        dialog.tabs.setCurrentIndex(1)
+        dialog.editor.name_edit.setText("Midline")
+        dialog.editor.map_widget.electrode_buttons["Pz"].click()
+        dialog.accept()
+
+    QTimer.singleShot(0, pick_pz)
+    w.setup.map_button.click()
+    assert {item.text() for item in regions.selectedItems()} == {"Pz", "Midline"}
     w.setup.start.setValue(-50)
     w.setup.stop.setValue(200)
     w.preview()
     qtbot.waitUntil(lambda: w.job is None, timeout=60000)
     assert w.result and w.export_button.isEnabled(), w.status.text()
     assert w.result[0][0].count == 9
+    np.testing.assert_array_equal(w.result[3]["control", "Pz", "Faces"][0], w.result[3]["control", "Midline", "Faces"][0])
     assert win.workspace_stack.currentWidget() is w
     for width, height in ((1200, 800), (1280, 900)):
         win.resize(width, height)
@@ -45,6 +76,36 @@ def test_tools_menu_to_native_bdf_export(qtbot, tmp_path, monkeypatch):
     qtbot.waitUntil(lambda: w.job is None, timeout=20000)
     with ZipFile(root / "Oddball-Locked Waveforms" / "waveforms.zip") as archive:
         assert "waveforms.pdf" in archive.namelist()
+        assert archive.read("waveforms.png") == w.result[-1][0]
+    w.reload()
+    qtbot.waitUntil(lambda: w.job is None, timeout=20000)
+    assert w.saved_regions == {"Study midline": ("Pz",)}
+    assert w.plot_rois == {"Midline": ("Pz",)} and w.plot_electrodes == ("Pz",)
+
+
+def test_waveform_map_preserves_members_and_rejects_name_collisions(qtbot):
+    from Tools.Oddball_Waveforms.region_dialog import WaveformRegionDialog
+
+    saved = {"Posterior": ("O1", "O2")}
+    dialog = WaveformRegionDialog(("O1", "O2", "Extra"), saved, ("O2",), {})
+    qtbot.addWidget(dialog)
+    dialog.show()
+    assert dialog.map.electrode_buttons["O2"].isChecked()
+    assert not dialog.map.electrode_buttons["Pz"].isEnabled()
+    assert dialog.map.roi_memberships("O1") == ("Posterior",)
+    dialog.map.electrode_buttons["O1"].click()
+    dialog.tabs.setCurrentIndex(1)
+    editor = dialog.editor
+    qtbot.waitUntil(editor.isVisible)
+    editor.name_edit.setText("posterior")
+    editor.map_widget.electrode_buttons["O1"].click()
+    editor.other_electrodes.list.item(0).setSelected(True)
+    dialog.accept()
+    assert dialog.isVisible() and editor.status.isVisible()
+    editor.name_edit.setText("Plot average")
+    dialog.accept()
+    assert dialog.singles == ("O1", "O2") and dialog.custom == {"Plot average": ("O1", "Extra")}
+    assert saved == {"Posterior": ("O1", "O2")}
 
 
 def test_project_page_preview_and_export(qtbot, tmp_path, monkeypatch):
@@ -52,7 +113,9 @@ def test_project_page_preview_and_export(qtbot, tmp_path, monkeypatch):
     source.write_bytes(b"fixture")
     record = {"info": {"path": str(source)}, "raw_file_identity": {"raw_size": 7}}
     cells = {("Group", "Person", "Visit", "Record", c): record for c in ("A", "B")}
-    state = Inventory(cells, {"settings": {"frequency_protocol": {"oddball_rate_hz": 1.2}}}, ("Pz",))
+    cells["Other", "Other person", "Visit", "Other record", "C"] = record
+    channels = ("Pz", *(f"EEG {i}" for i in range(1, 64)))
+    state = Inventory(cells, {"settings": {"frequency_protocol": {"oddball_rate_hz": 1.2}}}, channels)
     monkeypatch.setattr(page, "inventory", lambda root: state)
     host = QWidget()
     qtbot.addWidget(host)
@@ -90,23 +153,57 @@ def test_project_page_preview_and_export(qtbot, tmp_path, monkeypatch):
     def btn(name):
         return next(b for b in w.findChildren(QPushButton) if b.text() == name)
 
+    groups, _, conditions, _ = w.setup.lists
+    groups.findItems("Other", Qt.MatchFlag.MatchExactly)[0].setSelected(False)
+    w.setup.paired.setChecked(True)
+    w.prepare_button.click()
+    assert w.job is None and "No recordings in this cohort for: C" in w.status.text()
+    conditions.findItems("C", Qt.MatchFlag.MatchExactly)[0].setSelected(False)
+    w.setup.paired.setChecked(False)
+
+    def cancel_map():
+        dialog = QApplication.activeModalWidget()
+        dialog.map.electrode_buttons["Pz"].click()
+        dialog.reject()
+
+    QTimer.singleShot(0, cancel_map)
+    w.setup.map_button.click()
+    assert w.plot_electrodes == () and w.plot_rois == {}
+
     assert not w.tabs.isTabEnabled(1) and not w.setup.baseline_start.isVisible()
-    btn("S11 settings").click()
+    presets = {action.text(): action for action in w.setup.presets.menu().actions()}
+    assert (w.setup.start.value(), w.setup.stop.value()) == (-50, 600)
+    assert (w.setup.start.minimum(), w.setup.stop.maximum()) == (-100, 830)
+    for option in (w.setup.baseline, w.setup.paired, w.setup.band, w.setup.pairs):
+        assert option.toolTip() == option.accessibleDescription() and option.toolTip()
+    presets["S11 (100 ms baseline)"].trigger()
     assert w.s11_selected and w.setup.baseline_start.isVisible()
-    btn("One cycle").click()
+    assert w.setup.start.value() == w.setup.baseline_start.value() == -100
+    groups, sessions, _, regions = w.setup.lists
+    for width, height in ((1200, 800), (1280, 900)):
+        w.resize(width, height)
+        assert regions.count() == 1 and regions.item(0).text() == "Posterior"
+        for box in (groups, sessions):
+            assert box.height() < (box.count() + 1) * box.sizeHintForRow(0)
+        last = regions.item(regions.count() - 1)
+        regions.scrollToItem(last)
+        assert regions.viewport().rect().contains(regions.visualItemRect(last).center())
+        assert w.setup.rect().contains(w.prepare_button.geometry())
+    presets["One cycle (830 ms maximum)"].trigger()
     assert w.setup.start.value() == 0 and not w.setup.baseline_stop.isVisible()
+    assert w.setup.stop.value() == 830 and not w.setup.baseline.isEnabled()
     w.setup.weight.setCurrentIndex(0)
-    w.setup.start.setValue(-125)
+    w.setup.start.setValue(-100)
     w.setup.stop.setValue(700)
     w.setup.cutoff.setValue(0)
-    regions = w.setup.lists[3]
     regions.clearSelection()
-    assert not w.prepare_button.isEnabled() and "Electrodes / ROIs" in w.status.text()
+    assert not w.prepare_button.isEnabled() and "Plot regions" in w.status.text()
     regions.item(0).setSelected(True)
     btn("Prepare preview").click()
     qtbot.waitUntil(lambda: w.job is None, timeout=20000)
     assert w.result and not w.image.pixmap().isNull(), w.status.text()
     assert "2 observed markers" in w.status.text()
+    assert w.figure_context.text() == f"Group · {w.setup.weight.currentText()}"
     assert w.tabs.currentIndex() == 1 and w.export_button.isVisible()
     w.tabs.setCurrentIndex(0)
     btn("View preview").click()

@@ -25,7 +25,7 @@ from PySide6.QtWidgets import (
 from Main_App.gui.components import SubsectionHeaderLabel
 from Main_App.processing.oddball_waveforms import EpochOptions, WEIGHTS
 from Main_App.processing.roi_settings import snapshot_rois_from_settings
-from .output import publish, stamp, summary
+from .output import figure_pages, publish, stamp, summary
 from .project import inventory, prepare, source_matches
 from .setup_panel import WaveformSetup
 
@@ -101,7 +101,25 @@ def analyze(root, cells, regions, opts, view, cached, revision, records, cancel,
     return (runs, omitted, subjects, curves, img), (covered | missing, stored, skipped)
 
 
-def export_current(root, revision, records, args, cancel, progress):
+def preview_marker_summary(runs, omitted):
+    unique = {(r.recording, r.condition, r.run): r for r in runs}
+    observed = {key: r.evidence["observed"] for key, r in unique.items()}
+    regions = {r.roi for r in runs}
+    for loss in omitted:
+        observed[loss["recording"], loss["condition"], loss["run"]] = loss["observed"]
+        if "region" in loss:
+            regions.add(loss["region"])
+    summary = f"{len(unique)} prepared runs · {sum(observed.values())} observed markers"
+    if len(regions) > 1:
+        return summary + " · See Counts for epochs per region"
+    counts = Counter()
+    for r in unique.values():
+        counts.update(r.evidence["counts"])
+        counts["duplicates"] += r.evidence["duplicates"]
+    return summary + " · " + ", ".join(f"{n} {reason}" for reason, n in counts.items() if n)
+
+
+def export_current(root, revision, records, args, pngs, cancel, progress):
     def validate():
         if not args[0].resolve().is_relative_to(root.resolve()):
             raise ValueError("The export destination must be inside the active project.")
@@ -111,7 +129,7 @@ def export_current(root, revision, records, args, cancel, progress):
             source_matches(record)
 
     validate()
-    publish(*args, cancel, validate_inputs=validate)
+    publish(*args, cancel, validate_inputs=validate, prepared_pngs=pngs)
     return args[0]
 
 
@@ -156,6 +174,9 @@ class WaveformPage(QWidget):
         self.key = None
         self.viewer = None
         self.s11_selected = False
+        self.plot_electrodes = ()
+        self.plot_rois = {}
+        self.regions = {}
         outer = QVBoxLayout(self)
         heading = QHBoxLayout()
         heading.addWidget(SubsectionHeaderLabel("Oddball-Locked Waveforms", self))
@@ -171,10 +192,15 @@ class WaveformPage(QWidget):
         self.setup.changed.connect(self.invalidate)
         self.setup.one_cycle.connect(self.cycle)
         self.setup.s11.connect(self.s11)
+        self.setup.map_button.clicked.connect(self.edit_regions)
         self.tabs.addTab(self.setup, "Setup")
         preview = QWidget()
         self.tabs.addTab(preview, "Figure preview")
         figure = QVBoxLayout(preview)
+        self.figure_context = QLabel()
+        self.figure_context.setTextFormat(Qt.TextFormat.PlainText)
+        self.figure_context.setWordWrap(True)
+        figure.addWidget(self.figure_context)
         self.image = FigurePreview()
         figure.addWidget(self.image, 1)
         self.page_number = QComboBox()
@@ -188,20 +214,19 @@ class WaveformPage(QWidget):
         self.count_button = QPushButton("Counts")
         self.export_button = QPushButton("Export bundle")
         self.viewer_button = QPushButton("Open live viewer")
-        self.prepare_button = QPushButton("Prepare preview")
+        self.prepare_button = self.setup.prepare_button
         footer.addWidget(self.page_number)
         footer.addWidget(self.count_button)
         footer.addStretch()
         for button, slot in (
             (self.export_button, self.export),
             (self.viewer_button, self.open_viewer),
-            (self.prepare_button, self.preview),
         ):
             footer.addWidget(button)
             button.clicked.connect(slot)
         self.count_button.clicked.connect(self.show_counts)
         self.viewer_button.setProperty("variant", "primary")
-        self.prepare_button.setProperty("variant", "primary")
+        self.prepare_button.clicked.connect(self.preview)
         self.tabs.currentChanged.connect(self.update_actions)
         self.invalidate()
         self.reload()
@@ -259,26 +284,42 @@ class WaveformPage(QWidget):
         if self.task == "Load waveform inputs":
             self.state = value
             try:
-                rois = snapshot_rois_from_settings(self.host.settings).rois
-                self.regions = {r.name: r.electrodes for r in rois}
-                for ch in value.channels:
-                    self.regions.setdefault(ch, (ch,))
+                self.saved_regions = value.saved_regions
+                if self.saved_regions is None:
+                    rois = snapshot_rois_from_settings(self.host.settings).rois
+                    self.saved_regions = {r.name: r.electrodes for r in rois}
+                available = set(value.channels)
+                reserved = {name.casefold() for name in (*self.saved_regions, *available)}
+                dropped = set(self.plot_electrodes) - available
+                self.plot_electrodes = tuple(ch for ch in self.plot_electrodes if ch in available)
+                retained_rois = {
+                    name: members for name, members in self.plot_rois.items()
+                    if name.casefold() not in reserved and available.issuperset(members)
+                }
+                dropped.update(self.plot_rois.keys() - retained_rois.keys())
+                self.plot_rois = retained_rois
                 for i, values in enumerate(
                     (
                         sorted({c[0] for c in value.cells}),
                         sorted({c[2] for c in value.cells}),
                         sorted({c[4] for c in value.cells}),
-                        self.regions,
                     )
                 ):
                     box = self.setup.lists[i]
                     with QSignalBlocker(box):
                         box.clear()
-                        for j, x in enumerate(values):
+                        for x in values:
                             item = QListWidgetItem(x or ("Ungrouped" if i == 0 else "Single session"))
                             item.setData(Qt.ItemDataRole.UserRole, x)
+                            item.setToolTip(item.text())
                             box.addItem(item)
-                            item.setSelected(i < 3 or j == 0)
+                            item.setSelected(True)
+                    box.updateGeometry()
+                self.refresh_regions()
+                if dropped:
+                    self.status.setText("Plot regions unavailable after reload: " + ", ".join(sorted(dropped)))
+                elif not self.regions:
+                    self.status.setText("Open the scalp map to choose an electrode or create a plot ROI.")
             except ValueError as exc:
                 self.state = None
                 self.status.setText(str(exc))
@@ -289,22 +330,28 @@ class WaveformPage(QWidget):
             runs, omitted, subjects, curves, images = self.result
             with QSignalBlocker(self.page_number):
                 self.page_number.clear()
-                self.page_number.addItems([f"Page {i + 1} of {len(images)}" for i in range(len(images))])
+                weight, _, band, pairs = self.view
+                for i, (regions, columns) in enumerate(figure_pages(curves, pairs), 1):
+                    groups = [group or "Ungrouped" for group, _ in columns]
+                    context = [
+                        groups[0] if len(set(groups)) == 1 else f"Left: {groups[0]} · Right: {groups[1]}",
+                        weight,
+                    ]
+                    if band and any(
+                        curves[key][1] is not None
+                        for group, conditions in columns
+                        for roi in regions
+                        for condition in conditions
+                        if (key := (group, roi, condition)) in curves
+                    ):
+                        context.append("±1 SEM")
+                    self.page_number.addItem(f"Page {i} of {len(images)}", " · ".join(context))
             self.tabs.setTabEnabled(1, True)
             self.tabs.setCurrentIndex(1)
             self.show_figure()
-            unique = {(r.recording, r.condition, r.run): r for r in runs}
-            observed = {k: r.evidence["observed"] for k, r in unique.items()}
-            for loss in omitted:
-                observed[loss["recording"], loss["condition"], loss["run"]] = loss["observed"]
-            counts = Counter()
-            for r in unique.values():
-                counts.update(r.evidence["counts"])
-                counts["duplicates"] += r.evidence["duplicates"]
             self.status.setText(
                 f"{len(curves)} curves · {len({key[3] for key in subjects})} participants · "
-                f"{len(unique)} prepared runs · {sum(observed.values())} observed markers · "
-                + ", ".join(f"{v} {k}" for k, v in counts.items() if v)
+                + preview_marker_summary(runs, omitted)
                 + (f" · {len(omitted)} unavailable run/region entries" if omitted else "")
             )
             self.update_actions()
@@ -322,6 +369,51 @@ class WaveformPage(QWidget):
         self.viewer.show()
         self.viewer.raise_()
         self.viewer.activateWindow()
+
+    def edit_regions(self):
+        from .region_dialog import WaveformRegionDialog
+
+        dialog = WaveformRegionDialog(self.state.channels, self.saved_regions, self.plot_electrodes, self.plot_rois, self)
+        if dialog.exec() and (dialog.singles != self.plot_electrodes or dialog.custom != self.plot_rois):
+            self.plot_electrodes, self.plot_rois = dialog.singles, dialog.custom
+            self.refresh_regions()
+            self.invalidate()
+        dialog.deleteLater()
+
+    def refresh_regions(self):
+        box = self.setup.lists[3]
+        previous = [box.item(i).text() for i in range(box.count())]
+        selected = {item.text() for item in box.selectedItems()}
+        regions = {**self.saved_regions, **self.plot_rois}
+        occupied = {name.casefold() for name in regions}
+        electrode_names = {}
+        for electrode in self.plot_electrodes:
+            label = electrode
+            while label.casefold() in occupied:
+                label += " (electrode)"
+            electrode_names[label] = electrode
+            regions[label] = (electrode,)
+            occupied.add(label.casefold())
+        new = set(regions) - set(previous)
+        if previous:
+            selected.update(new)
+        elif regions:
+            selected.add(next(iter(regions)))
+            selected.update(self.plot_rois)
+            selected.update(electrode_names)
+        order = [name for name in previous if name in regions] + [name for name in regions if name in new]
+        self.regions = regions
+        with QSignalBlocker(box):
+            box.clear()
+            for name in order:
+                item = QListWidgetItem(name)
+                item.setData(Qt.ItemDataRole.UserRole, name)
+                kind = "Saved ROI" if name in self.saved_regions else "Waveform ROI"
+                item.setToolTip(f"Individual electrode: {electrode_names[name]}" if name in electrode_names
+                                else f"{kind}: {', '.join(regions[name])}")
+                box.addItem(item)
+                item.setSelected(name in selected)
+        box.updateGeometry()
 
     def show_counts(self):
         from PySide6.QtWidgets import QDialog, QPlainTextEdit
@@ -353,6 +445,7 @@ class WaveformPage(QWidget):
     def show_figure(self):
         idx = self.page_number.currentIndex()
         if self.result and 0 <= idx < len(self.result[-1]):
+            self.figure_context.setText(self.page_number.itemData(idx))
             self.image.display(self.result[-1][idx])
 
     def reload(self):
@@ -375,11 +468,11 @@ class WaveformPage(QWidget):
 
     def s11(self):
         self.invalidate()
-        self.setup.start.setValue(-125)
+        self.setup.start.setValue(-100)
         self.setup.stop.setValue(700)
         self.setup.cutoff.setValue(48)
         self.setup.baseline.setChecked(True)
-        self.setup.baseline_start.setValue(-125)
+        self.setup.baseline_start.setValue(-100)
         self.setup.baseline_stop.setValue(0)
         self.setup.weight.setCurrentIndex(2)
         self.setup.pairs.setChecked(True)
@@ -406,6 +499,13 @@ class WaveformPage(QWidget):
         if not cells or not regions:
             self.status.setText("Select a cohort, condition and electrode or ROI.")
             return
+        if self.setup.paired.isChecked():
+            missing = set(chosen[2]) - {cell[4] for cell in cells}
+            if missing:
+                self.status.setText(
+                    "Cannot pair the selected conditions. No recordings in this cohort for: " + ", ".join(sorted(missing))
+                )
+                return
         opts = EpochOptions(
             self.setup.start.value(),
             self.setup.stop.value(),
@@ -417,7 +517,7 @@ class WaveformPage(QWidget):
             opts = replace(opts, baseline_limits_ms=limits)
         weight = self.setup.weight.currentText()
         opts = replace(
-            opts, s11=self.s11_selected and opts == EpochOptions(-125, 700, True, 48) and weight == WEIGHTS[2]
+            opts, s11_short_baseline=self.s11_selected and opts == EpochOptions(-100, 700, True, 48) and weight == WEIGHTS[2]
         )
         view = weight, self.setup.paired.isChecked(), self.setup.band.isChecked(), self.setup.pairs.isChecked()
         key = cells, regions, opts
@@ -451,10 +551,10 @@ class WaveformPage(QWidget):
                 path, expected = directory / f"waveforms-{n}.zip", None
             elif box.clickedButton() != rep:
                 return
-        runs, omitted, subjects, curves, _ = self.result
+        runs, omitted, subjects, curves, pngs = self.result
         cells, _, opts = self.key
         args = (path, expected, runs, omitted, opts, *self.view, subjects, curves)
         records = {c[3]: self.state.cells[c] for c in cells}
         self.launch(
-            "Export waveform bundle", partial(export_current, self.root, self.revision, tuple(records.values()), args)
+            "Export waveform bundle", partial(export_current, self.root, self.revision, tuple(records.values()), args, pngs)
         )

@@ -9,7 +9,7 @@ class RegionPlot:
         self.curves = curves
         self.traces = {}
         ax.set_title(title)
-        ax.set_xlabel("Time from digital oddball (ms)")
+        ax.set_xlabel("Time (ms)")
         ax.axvline(0, color=".35", ls=":", lw=1)
         ax.axhline(0, color=".7", lw=0.7)
         for name, (mean, sem, *_) in curves.items():
