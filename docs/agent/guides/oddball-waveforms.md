@@ -1,6 +1,6 @@
 # Oddball-locked group waveforms
 
-Open a processed project and choose **Tools → Oddball-Locked Waveforms**. Select groups, visits, conditions, and one or more electrodes or saved ROIs. Set the window in milliseconds and choose **Prepare / preview**. The vertical line marks the recorded digital oddball. The signal retains its sign and the figure reports amplitude in µV.
+Open a processed project and choose **Tools → Oddball-Locked Waveforms**. Select groups, visits, conditions, and one or more electrodes or saved ROIs. Set the epoch window in **Setup** and choose **Prepare preview**. The tool opens **Figure preview** when the waveforms are ready. Return to **Setup** to inspect the selection or adjust it before preparing another preview. The vertical line marks the recorded digital oddball. The signal retains its sign and the figure reports amplitude in µV.
 
 | Weighting | How each curve is calculated |
 | --- | --- |
@@ -18,11 +18,11 @@ Drag selected conditions or ROIs in their lists to arrange panels. **Export bund
 
 ## Explore the prepared waveforms
 
-After **Prepare / preview**, choose **Open live viewer**. In **Single ROI**, switch regions with the **Group / ROI** dropdown. Check a condition to show its curve, or click the color swatch after its name to change its line, legend and SEM color throughout the current viewer. Open **Counts** on the main page for participant and epoch totals.
+From **Figure preview**, choose **Open live viewer**. In **Single ROI**, switch regions with the **Group / ROI** dropdown. Check a condition to show its curve, or click the color swatch after its name to change its line, legend and SEM color throughout the current viewer. Open **Counts** on the main page for participant and epoch totals.
 
 In **Compare ROIs**, choose the first region in **Group / ROI** and the second in **Compare with**. Both regions must have been prepared for the same group. The panels show their shared conditions with linked time and amplitude axes. Each region retains its own contributing participants and epochs. Switches, colors and ERP overlays apply to both panels. Changing the analysis selection on the main page closes the viewer and requires a new preview.
 
-Use the magnifier to drag a zoom rectangle or the hand to pan. Enter a symmetric amplitude limit in µV and choose **Apply scale** to keep the current time range. **Fit view** restores the full epoch and scales to the visible curves and any displayed SEM. Viewer controls affect the inspection window only. **Export bundle** follows the selections on the main page.
+Use **Zoom** to drag a rectangle or **Pan** to move through the traces. Switching between prepared ROIs preserves a manually adjusted time or amplitude range. Drag the divider beside the condition list to give long names or the plots more space. Enter a symmetric amplitude limit in µV and choose **Apply scale** to keep the current time range. **Fit view** restores the full epoch and scales to the visible curves and any displayed SEM. Viewer controls affect the inspection window only. **Export bundle** follows the selections on the main page.
 
 ### ERP Overlays
 

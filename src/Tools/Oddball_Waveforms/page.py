@@ -6,22 +6,18 @@ from functools import partial
 from pathlib import Path
 from threading import Event
 
-from PySide6.QtCore import QObject, QRunnable, QThreadPool, Qt, Signal, Slot
+from PySide6.QtCore import QObject, QRunnable, QSignalBlocker, QThreadPool, Qt, Signal, Slot
 from PySide6.QtGui import QPixmap
 from PySide6.QtWidgets import (
-    QAbstractItemView,
-    QCheckBox,
     QComboBox,
-    QDoubleSpinBox,
-    QGridLayout,
     QHBoxLayout,
     QLabel,
-    QListWidget,
     QListWidgetItem,
     QMessageBox,
     QProgressDialog,
     QPushButton,
     QSizePolicy,
+    QTabWidget,
     QVBoxLayout,
     QWidget,
 )
@@ -31,6 +27,7 @@ from Main_App.processing.oddball_waveforms import EpochOptions, WEIGHTS
 from Main_App.processing.roi_settings import snapshot_rois_from_settings
 from .output import publish, stamp, summary
 from .project import inventory, prepare, source_matches
+from .setup_panel import WaveformSetup
 
 
 class Signals(QObject):
@@ -118,12 +115,36 @@ def export_current(root, revision, records, args, cancel, progress):
     return args[0]
 
 
-def number(value, minimum, maximum):
-    box = QDoubleSpinBox()
-    box.setDecimals(4)
-    box.setRange(minimum, maximum)
-    box.setValue(value)
-    return box
+class FigurePreview(QLabel):
+    def __init__(self):
+        super().__init__()
+        self.source = QPixmap()
+        self.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.setMinimumSize(1, 1)
+        self.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Ignored)
+
+    def display(self, data):
+        self.source = QPixmap()
+        self.source.loadFromData(data)
+        self.fit_image()
+
+    def clear(self):
+        self.source = QPixmap()
+        super().clear()
+
+    def fit_image(self):
+        if not self.source.isNull():
+            self.setPixmap(
+                self.source.scaled(
+                    self.contentsRect().size(),
+                    Qt.AspectRatioMode.KeepAspectRatio,
+                    Qt.TransformationMode.SmoothTransformation,
+                )
+            )
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self.fit_image()
 
 
 class WaveformPage(QWidget):
@@ -136,111 +157,80 @@ class WaveformPage(QWidget):
         self.viewer = None
         self.s11_selected = False
         outer = QVBoxLayout(self)
-        outer.addWidget(SubsectionHeaderLabel("Oddball-Locked Waveforms", self))
-        grid = QGridLayout()
-        outer.addLayout(grid)
-        self.lists = []
-        for col, title in enumerate(("Groups", "Sessions", "Conditions", "Electrodes / ROIs")):
-            box = QListWidget()
-            box.setAccessibleName(title)
-            box.setSelectionMode(QAbstractItemView.SelectionMode.MultiSelection)
-            box.setMaximumHeight(100)
-            if col >= 2:
-                box.setDragDropMode(QAbstractItemView.DragDropMode.InternalMove)
-                box.setToolTip("Drag items to set their order in the figure.")
-                box.model().rowsMoved.connect(self.invalidate)
-            box.itemSelectionChanged.connect(self.invalidate)
-            grid.addWidget(QLabel(title), 0, col)
-            grid.addWidget(box, 1, col)
-            self.lists.append(box)
-        self.start = number(-125, -10000, 0)
-        self.stop = number(700, 0.001, 10000)
-        self.cutoff = number(0, 0, 1000)
-        self.cutoff.setSpecialValueText("Off")
-        self.weight = QComboBox()
-        self.weight.addItems(WEIGHTS)
-        for col, (title, w) in enumerate(
-            (
-                ("Start (ms)", self.start),
-                ("Stop, exclusive (ms)", self.stop),
-                ("Remove base multiples through (Hz)", self.cutoff),
-                ("Weighting", self.weight),
-            )
-        ):
-            label = QLabel(title)
-            label.setBuddy(w)
-            grid.addWidget(label, 2, col)
-            grid.addWidget(w, 3, col)
-        self.baseline = QCheckBox("Subtract pre-marker mean")
-        self.paired = QCheckBox("Paired conditions")
-        self.band = QCheckBox("±1 SEM")
-        self.pairs = QCheckBox("Two conditions per panel")
-        for col, w in enumerate((self.baseline, self.paired, self.band, self.pairs)):
-            grid.addWidget(w, 4, col)
-            w.toggled.connect(self.invalidate)
-        self.baseline_start = number(-125, -10000, 0)
-        self.baseline_stop = number(0, -10000, 0)
-        for col, (label, w) in enumerate(
-            (("Baseline start (ms)", self.baseline_start), ("Baseline stop, exclusive (ms)", self.baseline_stop))
-        ):
-            grid.addWidget(QLabel(label), 5, col * 2)
-            grid.addWidget(w, 5, col * 2 + 1)
-            w.setEnabled(False)
-            self.baseline.toggled.connect(w.setEnabled)
-            w.valueChanged.connect(self.invalidate)
-        for box in (self.start, self.stop, self.cutoff):
-            box.valueChanged.connect(self.invalidate)
-        self.weight.currentIndexChanged.connect(self.invalidate)
-        actions = QHBoxLayout()
-        outer.addLayout(actions)
-        for label, fn in (
-            ("Reload", self.reload),
-            ("Open Processing", host.show_home_page),
-            ("One cycle", self.cycle),
-            ("S11 settings", self.s11),
-            ("Prepare / preview", self.preview),
-            ("Counts", self.show_counts),
-            ("Export bundle", self.export),
-        ):
-            button = QPushButton(label)
-            button.clicked.connect(fn)
-            actions.addWidget(button)
-            if label == "Export bundle":
-                self.export_button = button
-            if label == "Counts":
-                self.count_button = button
-        self.image = QLabel()
+        heading = QHBoxLayout()
+        heading.addWidget(SubsectionHeaderLabel("Oddball-Locked Waveforms", self))
+        heading.addStretch()
+        for title, slot in (("Open Processing", host.show_home_page), ("Reload", self.reload)):
+            button = QPushButton(title)
+            button.clicked.connect(slot)
+            heading.addWidget(button)
+        outer.addLayout(heading)
+        self.tabs = QTabWidget()
+        outer.addWidget(self.tabs, 1)
+        self.setup = WaveformSetup()
+        self.setup.changed.connect(self.invalidate)
+        self.setup.one_cycle.connect(self.cycle)
+        self.setup.s11.connect(self.s11)
+        self.tabs.addTab(self.setup, "Setup")
+        preview = QWidget()
+        self.tabs.addTab(preview, "Figure preview")
+        figure = QVBoxLayout(preview)
+        self.image = FigurePreview()
+        figure.addWidget(self.image, 1)
         self.page_number = QComboBox()
         self.page_number.setAccessibleName("Figure page")
-        actions.addWidget(self.page_number)
         self.page_number.currentIndexChanged.connect(self.show_figure)
-        self.image.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.image.setMinimumSize(1, 1)
-        self.image.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Ignored)
-        outer.addWidget(self.image, 1)
         self.status = QLabel()
         self.status.setWordWrap(True)
+        outer.addWidget(self.status)
         footer = QHBoxLayout()
-        self.viewer_button = QPushButton("Open live viewer")
-        self.viewer_button.clicked.connect(self.open_viewer)
-        footer.addWidget(self.viewer_button)
-        footer.addWidget(self.status, 1)
         outer.addLayout(footer)
+        self.count_button = QPushButton("Counts")
+        self.export_button = QPushButton("Export bundle")
+        self.viewer_button = QPushButton("Open live viewer")
+        self.prepare_button = QPushButton("Prepare preview")
+        footer.addWidget(self.page_number)
+        footer.addWidget(self.count_button)
+        footer.addStretch()
+        for button, slot in (
+            (self.export_button, self.export),
+            (self.viewer_button, self.open_viewer),
+            (self.prepare_button, self.preview),
+        ):
+            footer.addWidget(button)
+            button.clicked.connect(slot)
+        self.count_button.clicked.connect(self.show_counts)
+        self.viewer_button.setProperty("variant", "primary")
+        self.prepare_button.setProperty("variant", "primary")
+        self.tabs.currentChanged.connect(self.update_actions)
         self.invalidate()
         self.reload()
+
+    def update_actions(self):
+        preview = self.tabs.currentIndex() == 1 and self.result is not None
+        for button in (self.viewer_button, self.count_button, self.export_button):
+            button.setVisible(preview)
+            button.setEnabled(preview)
+        self.page_number.setVisible(preview and self.page_number.count() > 1)
+        self.prepare_button.setVisible(not preview)
+        self.prepare_button.setText("View preview" if self.result is not None else "Prepare preview")
+        self.prepare_button.setEnabled(self.state is not None and all(box.selectedItems() for box in self.setup.lists))
 
     def invalidate(self):
         if self.viewer is not None:
             self.viewer.close()
             self.viewer.deleteLater()
             self.viewer = None
-        self.viewer_button.setEnabled(False)
         self.result = None
-        self.page_number.hide()
+        self.tabs.setTabEnabled(1, False)
+        self.update_actions()
         self.image.clear()
-        self.export_button.setEnabled(False)
-        self.count_button.setEnabled(False)
         self.status.clear()
+        if self.state is not None:
+            for box in self.setup.lists:
+                if not box.selectedItems():
+                    self.status.setText(f"Make a selection in {box.accessibleName()}.")
+                    break
 
     def launch(self, task, fn):
         if self.job:
@@ -281,22 +271,27 @@ class WaveformPage(QWidget):
                         self.regions,
                     )
                 ):
-                    box = self.lists[i]
-                    box.clear()
-                    for j, x in enumerate(values):
-                        item = QListWidgetItem(x or ("Ungrouped" if i == 0 else "Single session"))
-                        item.setData(Qt.ItemDataRole.UserRole, x)
-                        box.addItem(item)
-                        item.setSelected(i < 3 or j == 0)
+                    box = self.setup.lists[i]
+                    with QSignalBlocker(box):
+                        box.clear()
+                        for j, x in enumerate(values):
+                            item = QListWidgetItem(x or ("Ungrouped" if i == 0 else "Single session"))
+                            item.setData(Qt.ItemDataRole.UserRole, x)
+                            box.addItem(item)
+                            item.setSelected(i < 3 or j == 0)
             except ValueError as exc:
                 self.state = None
                 self.status.setText(str(exc))
+            self.setup.setEnabled(self.state is not None)
+            self.update_actions()
         elif self.task == "Prepare waveform preview":
             self.result, self.cache = value
             runs, omitted, subjects, curves, images = self.result
-            self.page_number.clear()
-            self.page_number.addItems([f"Page {i + 1} of {len(images)}" for i in range(len(images))])
-            self.page_number.setVisible(len(images) > 1)
+            with QSignalBlocker(self.page_number):
+                self.page_number.clear()
+                self.page_number.addItems([f"Page {i + 1} of {len(images)}" for i in range(len(images))])
+            self.tabs.setTabEnabled(1, True)
+            self.tabs.setCurrentIndex(1)
             self.show_figure()
             unique = {(r.recording, r.condition, r.run): r for r in runs}
             observed = {k: r.evidence["observed"] for k, r in unique.items()}
@@ -309,12 +304,10 @@ class WaveformPage(QWidget):
             self.status.setText(
                 f"{len(curves)} curves · {len({key[3] for key in subjects})} participants · "
                 f"{len(unique)} prepared runs · {sum(observed.values())} observed markers · "
-                + ", ".join(f"{v} {k}" for k, v in counts.items())
-                + f" · {len(omitted)} unavailable run/region entries"
+                + ", ".join(f"{v} {k}" for k, v in counts.items() if v)
+                + (f" · {len(omitted)} unavailable run/region entries" if omitted else "")
             )
-            self.export_button.setEnabled(True)
-            self.count_button.setEnabled(True)
-            self.viewer_button.setEnabled(True)
+            self.update_actions()
         else:
             self.status.setText(f"Saved {value}")
 
@@ -360,24 +353,14 @@ class WaveformPage(QWidget):
     def show_figure(self):
         idx = self.page_number.currentIndex()
         if self.result and 0 <= idx < len(self.result[-1]):
-            pix = QPixmap()
-            pix.loadFromData(self.result[-1][idx])
-            self.image.setPixmap(
-                pix.scaled(
-                    self.image.size(), Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation
-                )
-            )
-
-    def resizeEvent(self, event):
-        super().resizeEvent(event)
-        if self.result:
-            self.show_figure()
+            self.image.display(self.result[-1][idx])
 
     def reload(self):
         if self.job:
             return
-        self.invalidate()
         self.state = self.cache = self.key = None
+        self.setup.setEnabled(False)
+        self.invalidate()
         self.revision = fingerprint(self.root)
         root = self.root
         self.launch("Load waveform inputs", lambda cancel, progress: inventory(root))
@@ -386,28 +369,32 @@ class WaveformPage(QWidget):
         if self.state:
             self.s11_selected = False
             hz = float(self.state.snapshot["settings"]["frequency_protocol"]["oddball_rate_hz"])
-            self.start.setValue(0)
-            self.stop.setValue(1000 / hz)
-            self.baseline.setChecked(False)
+            self.setup.start.setValue(0)
+            self.setup.stop.setValue(1000 / hz)
+            self.setup.baseline.setChecked(False)
 
     def s11(self):
-        self.start.setValue(-125)
-        self.stop.setValue(700)
-        self.cutoff.setValue(48)
-        self.baseline.setChecked(True)
-        self.baseline_start.setValue(-125)
-        self.baseline_stop.setValue(0)
-        self.weight.setCurrentIndex(2)
-        self.pairs.setChecked(True)
+        self.invalidate()
+        self.setup.start.setValue(-125)
+        self.setup.stop.setValue(700)
+        self.setup.cutoff.setValue(48)
+        self.setup.baseline.setChecked(True)
+        self.setup.baseline_start.setValue(-125)
+        self.setup.baseline_stop.setValue(0)
+        self.setup.weight.setCurrentIndex(2)
+        self.setup.pairs.setChecked(True)
         self.s11_selected = True
 
     def preview(self):
         if self.job or not self.state:
             return
+        if self.result is not None:
+            self.tabs.setCurrentIndex(1)
+            return
         self.invalidate()
         chosen = [
             [box.item(i).data(Qt.ItemDataRole.UserRole) for i in range(box.count()) if box.item(i).isSelected()]
-            for box in self.lists
+            for box in self.setup.lists
         ]
         cells = tuple(
             sorted(
@@ -419,15 +406,20 @@ class WaveformPage(QWidget):
         if not cells or not regions:
             self.status.setText("Select a cohort, condition and electrode or ROI.")
             return
-        opts = EpochOptions(self.start.value(), self.stop.value(), self.baseline.isChecked(), self.cutoff.value())
-        limits = self.baseline_start.value(), self.baseline_stop.value()
+        opts = EpochOptions(
+            self.setup.start.value(),
+            self.setup.stop.value(),
+            self.setup.baseline.isChecked(),
+            self.setup.cutoff.value(),
+        )
+        limits = self.setup.baseline_start.value(), self.setup.baseline_stop.value()
         if opts.baseline and limits != (opts.start_ms, 0):
             opts = replace(opts, baseline_limits_ms=limits)
-        weight = self.weight.currentText()
+        weight = self.setup.weight.currentText()
         opts = replace(
             opts, s11=self.s11_selected and opts == EpochOptions(-125, 700, True, 48) and weight == WEIGHTS[2]
         )
-        view = weight, self.paired.isChecked(), self.band.isChecked(), self.pairs.isChecked()
+        view = weight, self.setup.paired.isChecked(), self.setup.band.isChecked(), self.setup.pairs.isChecked()
         key = cells, regions, opts
         cached = self.cache if self.key and self.key[1:] == key[1:] else None
         self.key, self.cache = key, cached

@@ -14,6 +14,7 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QPushButton,
+    QSplitter,
     QTabBar,
     QTabWidget,
     QVBoxLayout,
@@ -89,10 +90,10 @@ class WaveformViewer(QDialog):
         self.band.toggled.connect(self.update_visibility)
         controls.addWidget(self.band)
 
-        body = QHBoxLayout()
-        layout.addLayout(body, 1)
+        body = QSplitter(Qt.Orientation.Horizontal)
+        body.setChildrenCollapsible(False)
+        layout.addWidget(body, 1)
         sidebar = QTabWidget()
-        sidebar.setMaximumWidth(290)
         body.addWidget(sidebar)
         self.conditions = ConditionControls()
         sidebar.addTab(self.conditions, "Conditions")
@@ -117,11 +118,16 @@ class WaveformViewer(QDialog):
         sources.setOpenExternalLinks(True)
         guides.addWidget(sources)
 
-        plot = QVBoxLayout()
-        body.addLayout(plot, 1)
+        chart = QWidget()
+        plot = QVBoxLayout(chart)
+        plot.setContentsMargins(0, 0, 0, 0)
+        body.addWidget(chart)
+        body.setStretchFactor(1, 1)
+        body.setSizes([215, 755])
         self.canvas = FigureCanvasQTAgg(Figure(layout="constrained"))
         plot.addWidget(self.canvas, 1)
         self.nav = Navigation(self.canvas, self, coordinates=False)
+        self.nav.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
         bar = QHBoxLayout()
         plot.addLayout(bar)
         bar.addWidget(self.nav)
@@ -144,6 +150,7 @@ class WaveformViewer(QDialog):
         self.other_roi.currentIndexChanged.connect(self.draw_regions)
         self.conditions.visibility_changed.connect(self.condition_changed)
         self.conditions.color_changed.connect(self.change_color)
+        self.plots = []
         self.set_panel()
 
     def set_panel(self):
@@ -162,6 +169,11 @@ class WaveformViewer(QDialog):
         self.draw_regions()
 
     def draw_regions(self):
+        old_limits = None
+        if self.plots and self.plots[0].traces:
+            old_axis = self.plots[0].ax
+            old_limits = (old_axis.get_xlim(), old_axis.get_ylim())
+            previous_fit = self.fitted_limits
         group, roi = self.panel.currentData()
         comparing = self.mode.currentIndex() == 1
         regions = [roi]
@@ -193,6 +205,11 @@ class WaveformViewer(QDialog):
         self.nav.update()
         self.update_visibility()
         self.fit_view()
+        if old_limits and names:
+            if old_limits[0] != previous_fit[0]:
+                axes[0].set_xlim(old_limits[0])
+            if old_limits[1] != previous_fit[1]:
+                axes[0].set_ylim(old_limits[1])
 
     def change_color(self, name, color):
         self.styles[name] = color, self.styles[name][1]
@@ -227,4 +244,5 @@ class WaveformViewer(QDialog):
         peak = max(plot.peak() for plot in self.plots)
         limit = peak * 1.08 if peak else 1.0
         ax.set_ylim(-limit, limit)
+        self.fitted_limits = ax.get_xlim(), ax.get_ylim()
         self.canvas.draw_idle()
