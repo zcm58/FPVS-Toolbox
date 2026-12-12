@@ -148,6 +148,13 @@ registration fingerprint stays unchanged by completion, and direct release
 checks remain read-only. Pending additions absent from the current plan still
 block release. Projects without this marker retain their existing behavior.
 
+Before frequency review, harmonic selection and waveform preparation, match
+every ready or partially retained QC-20 cell to its own participant, recording,
+condition and receipt path in the full project index. Check the trigger code
+when the project declares a map. Explicit project exclusions can account for
+a file while keeping it out of the analysis. Waveform preparation requires
+each requested condition and ROI to yield traces or an explicit omission.
+
 ## Canonical Harmonic Selection And Freshness
 
 Processing-end harmonic selection produces one immutable scientific result for
@@ -165,6 +172,14 @@ group-, ROI-, or participant-specific list. The compact
 `Quality Check/Harmonic_Selection_Summary.xlsx` workbook and the durable
 selection metadata under `tools.processing.harmonic_selection` in
 `project.json` remain the audit source for detected versus included harmonics.
+
+The managed Stats-ready writer checks its index covers the accepted spectral
+eligibility rows before publication. Its registry entry records
+`condition_identity_version` 1. An older Stats-ready entry for a project
+with number-leading or sanitized labels requires a rebuild because earlier
+discovery could omit or rename those results. Loading freshness leaves the
+original workbook and manifest untouched. Explicitly selected interactive
+subsets remain supported.
 
 The canonical selection builder applies the manifest's existing JSON conversion
 before fingerprinting, workbook generation, persistence, and report handoff.
@@ -458,6 +473,29 @@ cannot replace a prior complete XLSX file. It stores project labels, headers
 and notes as literal text, including values beginning with an equals sign.
 Calculated scientific results retain their numeric Excel types.
 
+### Late exclusions and numerical cancellation
+
+Resolve preprocessing exclusions from the saved project at participant,
+recording, participant-condition and recording-condition scope using the
+same aliases as preprocessing. Single-session recording keys fall back
+to the participant ID. Preserve excluded source workbooks for validation
+and audit. Omit their exact cells from provisional and final harmonic
+pooling. Record the affected source cell IDs separately from frequency
+review in final ROI coverage. Refuse stale release evidence when those
+IDs change. Keep an identified raw electrode audit row and blank the
+excluded ROI and normalized values, including downstream analysis tables.
+
+Sum the original selected terms with compensated summation at electrode,
+ROI and scalp level. Compute the signed ROI ratio from its compensated
+mean and the signed scalp mean. Summing rounded electrode ratios can erase
+a genuine residual. An exactly zero or unavailable denominator leaves
+the signed measure blank with a QC note. No near-zero cutoff is imposed.
+The harmonic-wise vector scaling and the complete ROI membership rule
+remain in force.
+
+See [workbook tests](../../../tests/processing/test_analysis_ready_workbook.py)
+and [ROI release tests](../../../tests/processing/test_roi_final_release.py).
+
 ## Project Protocol And Spectral Eligibility
 
 Current post-processing requires the immutable, ready project
@@ -542,7 +580,27 @@ Workbook sheets and column behavior must remain:
 
 All metric DataFrames insert `Electrode` as the first column. Target-frequency
 columns are formatted as `{frequency:.4f}_Hz`. FullSNR retains its established
-0.5-Hz to applied low-pass/Nyquist grid in 0.01-Hz steps.
+0.5-Hz origin and 0.01-Hz steps. Limit the last label to the greatest
+whole hundredth at or below both the applied low-pass limit and the final
+available FFT bin. This matters for odd sample counts and fractional caps.
+The compatibility helper for unresampled spectra labels the actual FFT bins
+at sufficient precision to distinguish adjacent frequencies.
+
+FullSNR uses the original vectorized reduction for ordinary data. If a
+discarded extreme dominates the sum or a mean is at risk of crossing the
+10^-12 microvolt cutoff through roundoff, recompute the mean from the actual
+retained neighbors. QC-14 resolves means at this cutoff by compensated
+summation of the 16 retained values in both its scalar and batched paths.
+No cutoff or endpoint normalization changes. See
+[FFT amplitude units](fft-crop-method.md#fft-amplitude-units).
+
+Each target-grid repetition must carry the intended on-bin step, valid
+marker count and disposition, ordered marker endpoints and a target span
+matching its sample count. A partially processed list of objects cannot
+publish an average. The default 64-channel cap is reordered by unique
+case-insensitive electrode name. Unknown, blank and duplicate names fail
+instead of assigning the default cap order to unidentified samples.
+Explicitly recorded channel geometries keep their own names and order.
 
 For the normal one-object condition export, FullSNR calculation may retain
 only the bins needed by the exported interpolation grid plus the unchanged

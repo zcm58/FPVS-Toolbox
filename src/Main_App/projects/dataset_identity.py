@@ -53,23 +53,13 @@ def infer_workbook_participant_id(
 
     Managed project scans can anchor the legacy fallback to the start of the
     generated workbook name so summary files cannot impersonate participants.
-    A final exact generated-name fallback preserves unregistered participant
-    IDs for strict manifest validation instead of silently dropping them.
+    Decode the exact generated suffix before legacy prefix matching. A
+    participant ID can itself contain another ID and the condition label.
     """
 
     stem = Path(workbook_path).stem.strip()
     if not stem:
         return None
-    stem_upper = stem.upper()
-    candidates = sorted(
-        {str(value).strip() for value in known_participant_ids if str(value).strip()},
-        key=len,
-        reverse=True,
-    )
-    for candidate in candidates:
-        candidate_upper = candidate.upper()
-        if stem_upper == candidate_upper or stem_upper.startswith(f"{candidate_upper}_"):
-            return candidate
     condition = str(generated_condition or "").strip()
     generated_suffix = f"_{condition}_Results"
     if (
@@ -80,6 +70,16 @@ def infer_workbook_participant_id(
         participant_prefix = stem[: -len(generated_suffix)].strip()
         if participant_prefix:
             return participant_prefix.upper()
+    stem_upper = stem.upper()
+    candidates = sorted(
+        {str(value).strip() for value in known_participant_ids if str(value).strip()},
+        key=len,
+        reverse=True,
+    )
+    for candidate in candidates:
+        candidate_upper = candidate.upper()
+        if stem_upper == candidate_upper or stem_upper.startswith(f"{candidate_upper}_"):
+            return candidate
     match = (
         _LEGACY_PARTICIPANT_PATTERN.match(stem)
         if require_leading_legacy_match

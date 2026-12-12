@@ -21,6 +21,7 @@ This file is used to calculate SNR using the +/- 10 bins method used in several 
 from __future__ import annotations
 
 from dataclasses import dataclass
+from math import fsum, isclose
 from typing import Sequence, Tuple
 
 import numpy as np
@@ -165,6 +166,8 @@ def compute_qc14_standard_metrics(
         raise RuntimeError("QC-14 trimming must retain exactly 16 noise bins.")
 
     noise_mean = float(retained_values.mean())
+    if isclose(noise_mean, zero_tolerance, rel_tol=1e-12):
+        noise_mean = fsum(retained_values) / 16
     noise_sd = float(retained_values.std(ddof=0))
     return _qc14_result_from_noise(
         target, candidates, retained_indices, target_value, target_amplitude_status,
@@ -213,6 +216,9 @@ def compute_qc14_standard_metrics_for_channels(
     retained = noise_values[keep].reshape(num_channels, 16)
     retained_indices = np.broadcast_to(candidates, noise_values.shape)[keep].reshape(num_channels, 16)
     means = retained.mean(axis=1)
+    # At this binary64 boundary one ulp can change whether SNR exists.
+    for row in np.flatnonzero(np.abs(means - QC14_EFFECTIVELY_ZERO_TOLERANCE) <= 1e-24):
+        means[row] = fsum(retained[row]) / 16
     standard_deviations = retained.std(axis=1, ddof=0)
     reasons = list(dict.fromkeys(str(value) for value in static_reason_codes if str(value)))
     return tuple(

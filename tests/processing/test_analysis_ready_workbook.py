@@ -1088,3 +1088,81 @@ def test_atomic_writer_preserves_previous_workbook_when_rebuild_fails(
 
     assert target.read_bytes() == b"previous complete workbook"
     assert not list(tmp_path.glob("*.tmp.xlsx"))
+
+
+@pytest.mark.parametrize("residual", [0.0, 1e-20])
+def test_compensated_signed_mean_includes_every_harmonic(tmp_path, monkeypatch, residual):
+    root = tmp_path / "Project"
+    _write_project(root)
+    _write_bca_workbook(
+        root, pid="P1", condition="Condition A", group_folder="Anxious",
+        values=[("O1", 0.1, 0.2), ("O2", -0.1, residual), ("Cz", 0.0, -0.2)],
+    )
+    index = load_project_dataset_index(root)
+    coverage = _released_coverage(index, rois={"All": ["O1", "O2", "Cz"]})
+    monkeypatch.setattr(export_module, "_require_analysis_ready_release",
+                        lambda _root: (coverage, "test-final-release"))
+    path = write_analysis_ready_workbook(
+        root, dataset_index=index, selection_metadata=_selection_metadata()
+    ).workbook_path
+    roi = pd.read_excel(path, sheet_name="ROI Long").iloc[0]
+    assert roi["Raw Summed BCA"] == pytest.approx(residual / 3, abs=1e-32)
+    if residual:
+        assert roi["Signed Mean Normalized BCA"] == pytest.approx(1.0)
+    whole = pd.read_excel(path, sheet_name="Whole Scalp Values").iloc[0]
+    assert whole["Whole Scalp Signed Mean Summed BCA"] == pytest.approx(residual / 3, abs=1e-32)
+    for sheet in ("ROI Long", "Electrode Long"):
+        rows = pd.read_excel(path, sheet_name=sheet)
+        assert rows["Raw Summed BCA"].notna().all()
+        assert rows["RMS Normalized BCA"].notna().all()
+        if residual:
+            assert rows["Signed Mean Normalized BCA"].notna().all()
+        else:
+            assert rows["Signed Mean Normalized BCA"].isna().all()
+            assert rows["QC Notes"].str.contains("signed mean was zero").all()
+
+
+@pytest.mark.parametrize("settings", [
+    {"manual_excluded_participant_conditions": {"P2": ["Condition A"]}},
+    {"excluded_participants": ["p2"]},
+    {"excluded_recordings": ["p2"]},
+    {"recording_condition_exclusions": {"p2": ["condition a"]}},
+])
+def test_late_manual_exclusion_applies_even_when_source_was_ready(tmp_path, monkeypatch, settings):
+    root = tmp_path / "Project"
+    _build_fixture_project(root)
+    project_file = root / "project.json"
+    project = json.loads(project_file.read_text(encoding="utf8"))
+    project["tools"]["frequency_domain_qc"] = {}
+    project["preprocessing"] = settings
+    project_file.write_text(json.dumps(project), encoding="utf8")
+    index = load_project_dataset_index(root)
+    coverage = _released_coverage(index, rois={"Left": ["O1"]})
+    monkeypatch.setattr(export_module, "_require_analysis_ready_release",
+                        lambda _root: (coverage, "test-final-release"))
+    path = write_analysis_ready_workbook(
+        root, dataset_index=index, selection_metadata=_selection_metadata()
+    ).workbook_path
+    for sheet in ("ROI Long", "Electrode Long", "Whole Scalp Values"):
+        rows = pd.read_excel(path, sheet_name=sheet)
+        affected = rows.loc[rows["PID"] == "P2"]
+        assert not affected.empty and set(affected["Current Toolbox Exclusion"]) == {"Yes"}
+        assert set(rows.loc[rows["PID"] == "P1", "Current Toolbox Exclusion"]) == {"No"}
+        assert affected["QC Notes"].str.contains("Manual preprocessing").all()
+        if sheet == "ROI Long":
+            assert affected["Raw Summed BCA"].isna().all()
+        elif sheet == "Electrode Long":
+            assert affected["Raw Summed BCA"].notna().all()
+            assert affected["Signed Mean Normalized BCA"].isna().all()
+
+
+def test_small_harmonic_survives_opposing_terms():
+    frame = pd.DataFrame({
+        "Electrode": ["O1", "O2"], "a": [0.1, 0.1], "b": [1e-20, 1.0], "c": [-0.1, -0.1],
+    })
+    prepared, _, _ = export_module._prepare_electrode_values(
+        frame, selected_columns=["a", "b", "c"], expected_scalp_channels=["O1", "O2"],
+        normalization_available=True,
+    )
+    assert prepared["Raw Summed BCA"].tolist() == [1e-20, 1.0]
+    assert prepared["RMS Normalized BCA"].tolist() == [1e-20, 1.0]

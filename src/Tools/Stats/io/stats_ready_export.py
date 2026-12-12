@@ -531,15 +531,33 @@ def _canonical_method_provenance_rows(
     ]
 
 
+def _pooling_cell_label(cell: Mapping[str, object]) -> str:
+    group = cell.get("group_id", "")
+    condition = cell.get("condition", "")
+    session = cell.get("session_id")
+    if session not in (None, ""):
+        return f"{group}::{session}::{condition}"
+    return f"{group}::{condition}"
+
+
 def _pooling_cell_counts(value: object) -> str:
     if not isinstance(value, (list, tuple)):
         return ""
     cells = [cell for cell in value if isinstance(cell, Mapping)]
     return "; ".join(
-        f"{cell.get('group_id', '')}::{cell.get('condition', '')}="
-        f"{_format_number(cell.get('participant_count'))}"
+        f"{_pooling_cell_label(cell)}={_format_number(cell.get('participant_count'))}"
         for cell in cells
     )
+
+
+def _condition_weight_text(cell: Mapping[str, object]) -> str:
+    if cell.get("session_id") not in (None, ""):
+        return (
+            f"session={_format_number(cell.get('session_weight'))}, "
+            f"condition={_format_number(cell.get('task_condition_weight'))}, "
+            f"session-condition={_format_number(cell.get('condition_weight'))}"
+        )
+    return f"condition={_format_number(cell.get('condition_weight'))}"
 
 
 def _pooling_cell_weights(value: object) -> str:
@@ -548,10 +566,10 @@ def _pooling_cell_weights(value: object) -> str:
     cells = [cell for cell in value if isinstance(cell, Mapping)]
     return "; ".join(
         (
-            f"{cell.get('group_id', '')}::{cell.get('condition', '')} "
+            f"{_pooling_cell_label(cell)} "
             f"participant={_format_number(cell.get('participant_weight_within_cell'))}, "
             f"group={_format_number(cell.get('group_weight_within_condition'))}, "
-            f"condition={_format_number(cell.get('condition_weight'))}, "
+            f"{_condition_weight_text(cell)}, "
             f"effective={_format_number(cell.get('effective_participant_weight'))}"
         )
         for cell in cells
@@ -603,12 +621,35 @@ def _selected_harmonic_indices(values: object, oddball_hz: object) -> list[int]:
     return sorted(index for index in indices if index > 0)
 
 
-def _missing_harmonic_indices(selected_indices: list[int], highest_index: object) -> list[int]:
-    highest = _numeric_or_nan(highest_index)
-    if not math.isfinite(highest) or highest <= 0:
-        return []
-    selected_set = set(selected_indices)
-    return [index for index in range(1, int(round(highest)) + 1) if index not in selected_set]
+def _harmonic_test_evidence(
+    metadata: Mapping[str, object], oddball_hz: object,
+) -> tuple[set[int], set[int]]:
+    """Read tested orders and shared bins from the saved decision evidence."""
+    overlaps = set(_selected_harmonic_indices(
+        metadata.get("excluded_base_harmonics_hz")
+        or metadata.get("base_overlap_excluded_harmonics_hz", []),
+        oddball_hz,
+    ))
+    scores = metadata.get("selection_z_by_harmonic")
+    tested = set(_selected_harmonic_indices(
+        [hz for hz, z in scores.items() if math.isfinite(_numeric_or_nan(z))]
+        if isinstance(scores, Mapping) else [],
+        oddball_hz,
+    ))
+    for row in metadata.get("selection_rows") or ():
+        if not isinstance(row, Mapping):
+            continue
+        index = _numeric_or_nan(row.get("harmonic_index"))
+        if not math.isfinite(index) or index <= 0 or not index.is_integer():
+            continue
+        order = int(index)
+        if row.get("excluded_base_rate"):
+            overlaps.add(order)
+        elif row.get("evaluated", True) and math.isfinite(_numeric_or_nan(row.get("z_score"))):
+            tested.add(order)
+        else:
+            tested.discard(order)
+    return tested - overlaps, overlaps
 
 
 def _group_significant_summary_rows(group_meta: Mapping[str, object]) -> list[dict[str, object]]:
@@ -626,9 +667,17 @@ def _group_significant_summary_rows(group_meta: Mapping[str, object]) -> list[di
         highest_index = _harmonic_index(highest_hz, oddball_hz)
     detected_indices = _selected_harmonic_indices(detected, oddball_hz)
     included_indices = _selected_harmonic_indices(included, oddball_hz)
-    missing_detected_indices = _missing_harmonic_indices(detected_indices, highest_index)
-    missing_included_indices = _missing_harmonic_indices(included_indices, highest_index)
-    included_nonsignificant = sorted(set(included_indices).difference(detected_indices))
+    tested, overlaps = _harmonic_test_evidence(group_meta, oddball_hz)
+    tested.update(detected_indices)
+    limit = max(detected_indices, default=0)
+    through_highest = set(range(1, limit + 1))
+    non_base = through_highest - overlaps
+    technical_domain = group_meta.get("eligible_harmonic_orders")
+    eligible = non_base & set(technical_domain) if technical_domain else non_base
+    unavailable = non_base - (tested & eligible)
+    negative = (tested & eligible) - set(detected_indices)
+    included_nonsignificant = sorted(set(included_indices) & negative)
+    missing_included = non_base - set(included_indices)
     harmonic_one_label = f"Harmonic 1 ({_format_number(oddball_hz)} Hz) significant?"
     rows = [
         _summary_row(
@@ -680,20 +729,35 @@ def _group_significant_summary_rows(group_meta: Mapping[str, object]) -> list[di
                 )
             ),
         ),
-        _summary_row(harmonic_one_label, _yes_no(1 in detected_indices)),
+        _summary_row(
+            harmonic_one_label,
+            _yes_no(1 in detected_indices) if 1 in tested else "Not evaluated",
+        ),
         _summary_row(
             "All harmonics 1 through highest index significant?",
-            _yes_no(not missing_detected_indices and bool(detected_indices)),
+            "Not evaluated"
+            if not negative and through_highest - tested
+            else _yes_no(not negative and bool(detected_indices)),
         ),
         _summary_row(
             "Non-significant harmonic indices within 1..highest",
-            _format_sequence_cell(missing_detected_indices)
-            if missing_detected_indices
-            else "None",
+            _format_sequence_cell(sorted(negative)) if negative else "None",
+        ),
+        _summary_row(
+            "Base-rate overlaps within 1..highest",
+            _format_sequence_cell(sorted(through_highest & overlaps)) or "None",
+        ),
+        _summary_row(
+            "Unavailable or unevaluated indices within 1..highest",
+            _format_sequence_cell(sorted(unavailable)) or "None",
         ),
         _summary_row(
             "All non-base harmonics 1 through highest included?",
-            _yes_no(not missing_included_indices and bool(included_indices)),
+            _yes_no(not missing_included and bool(included_indices)),
+        ),
+        _summary_row(
+            "All eligible non-base harmonics through highest included?",
+            _yes_no(not (missing_included & eligible) and bool(included_indices)),
         ),
         _summary_row(
             "Non-significant harmonic indices included in summation",
@@ -972,6 +1036,22 @@ def prepare_stats_ready_export(
         initial_fingerprint = initial_selection_metadata.get("selection_fingerprint")
         if project_root in (None, "") or not isinstance(initial_fingerprint, str) or not initial_fingerprint:
             raise ValueError("An initial harmonic selection requires a project and a selection fingerprint.")
+        # The managed full-project writer can reuse an index supplied by its
+        # caller. Verify it still covers the cells in the accepted selection.
+        # Interactive exports may intentionally request a smaller analysis.
+        selected_subjects = set(subjects)
+        selected_conditions = set(conditions)
+        for workbook in initial_selection_metadata.get("spectral_eligibility_workbooks", ()):
+            owner, label = workbook["subject"], workbook["condition"]
+            if (
+                owner not in selected_subjects
+                or label not in selected_conditions
+                or not subject_data.get(owner, {}).get(label)
+            ):
+                raise RuntimeError(
+                    f"Stats-ready is missing the reviewed result for {owner}/{label}. "
+                    "Reload the project before exporting."
+                )
     resolved_dv_policy = _resolve_stats_ready_dv_policy(
         dv_policy=dv_policy,
         project_root=project_root,

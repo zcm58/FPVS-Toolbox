@@ -20,11 +20,11 @@ The preview identifies the group and weighting above the artwork. The manuscript
 
 Setup opens with a −50 to +600 ms epoch. Start can range from −100 to 0 ms and stop can extend to +830 ms. Stop times are exclusive. **Presets → One cycle (830 ms maximum)** starts at zero and ends at the shorter of the project's oddball period and 830 ms.
 
-**Subtract pre-marker mean** reveals the baseline interval and subtracts that interval's average from every sample in the same epoch. Exact base removal subtracts DC and the specified base multiples over each full run, including harmonics shared with the oddball. Both transformations are off by default.
+**Subtract pre-marker mean** reveals the baseline interval and subtracts that interval's average from every sample in the same epoch. Exact base removal subtracts DC and the specified base multiples over each full run, including harmonics shared with the oddball. The cutoff includes exact decimal multiples, so 19.2 Hz includes the third harmonic of 6.4 Hz. Both transformations are off by default.
 
 **S11 (100 ms baseline)** adapts the archived −125 to +700 ms recipe to the Setup limits. It uses a −100 to +700 ms epoch and a −100 to 0 ms baseline, equal-run weighting and two conditions per panel. The preset checks for 120 s runs, 256 Hz EEG, 6/1.2 Hz stimulation, a 0.1–50 Hz passband and base removal through 48 Hz. The shorter baseline can change the waveform level relative to the published analysis.
 
-Drag selected conditions or ROIs in their lists to arrange panels. **Export bundle** writes a ZIP under the active project's `Oddball-Locked Waveforms` folder. It contains matched vector PDF and 600-DPI PNG figures, participant and group CSVs, the run ledger and analysis settings. Large selections span numbered figure pages with shared amplitude limits. Replace or keep both when an export already exists.
+Drag selected conditions or ROIs in their lists to arrange panels. **Export bundle** writes a ZIP under the active project's `Oddball-Locked Waveforms` folder. It contains matched vector PDF and 600-DPI PNG figures, participant and group CSVs, the run ledger and analysis settings. Large selections span numbered figure pages with shared amplitude limits. A missing curve leaves its place and color in the selected panel. A one-sample interval appears as a point. Replace or keep both when an export already exists.
 
 ## Explore the prepared waveforms
 
@@ -39,6 +39,14 @@ Use **Zoom** to drag a rectangle or **Pan** to move through the traces. Switchin
 Open **ERP Overlays** to shade published timing windows relative to the digital oddball. Each overlay starts switched off and spans only the part of the window covered by the prepared samples. The tab links directly to the papers discussing each component. [N170, P3b and N400 paper](https://doi.org/10.1016/j.neuroimage.2020.117465) · [N300 paper](https://doi.org/10.1093/texcom/tgab030)
 
 The tool uses the project's reviewed processing snapshot, the dataset index and individual oddball markers. **Open Processing** returns to Home if sources, settings or reviews need refreshing. Complete Processing for affected recordings, then choose **Reload**. A cache miss in a current reviewed project invokes canonical preprocessing on demand. Sequence-onset-only inputs lack individual marker times. [Processing contract](../architecture/preprocessing-contract.md)
+
+If the requested FIR cannot run, Toolbox stops before generating a waveform.
+Check the reported source and target rates and the approved processing settings.
+The acquisition header alone cannot establish that Toolbox filtering succeeded.
+For older results with a 512 Hz target, check the processing log for filter
+failures and reprocess affected recordings before using their exports. A
+replacement recording requires a fresh review. Older waveform caches rebuild
+on demand.
 
 ## Verification
 

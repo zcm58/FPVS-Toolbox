@@ -90,6 +90,20 @@ marker-to-marker interval so that `N % n_step == 0`. Do not replace this with "u
 available samples", "use the nearest second count", or a fixed epoch duration;
 those changes can leak oddball power into neighboring FFT bins.
 
+## FFT amplitude units
+
+The locked FullFFT export uses `2 * abs(FFT) / N` in microvolts at every
+retained bin of the averaged waveform. For an on-bin sinusoid at an interior
+frequency this is the peak amplitude. DC and the even-length Nyquist bin
+have no distinct negative-frequency partner. Their exported values are twice
+the usual physical one-sided amplitudes. The final bin of an odd-length FFT
+is an ordinary paired frequency. Preserve the established data on readback.
+A change to these units requires an explicit scientific method version.
+
+Standard spectral eligibility excludes DC and Nyquist from target and noise
+windows. Display-only FullSNR may use those endpoint values at a clipped
+edge. A displayed endpoint ratio does not establish standard eligibility.
+
 ## Repetition Blocks
 
 For each onset event whose id is in `onset_ids`:
@@ -100,19 +114,21 @@ For each onset event whose id is in `onset_ids`:
 - The result key is `(condition_id, repetition_index)`.
 
 Within each block, only rows whose event id matches the resolved oddball marker
-for that condition are treated as oddball events. The normal processing runner
-resolves this explicitly from the event stream: if a block contains at least
-two condition-specific oddball markers (`50 + condition_id`), that marker is
-used for the condition; otherwise the standard global marker `55` is used.
+for that condition are treated as oddball events. The normal runner uses
+the project's immutable marker code or condition map and the reviewed
+marker-integrity plan. The compatibility helper accepts an explicit code or
+mapping. Its default global code is `55`. Never infer a code from the
+relative number of observed pulses.
 
 ## Oddball-Marker Deduplication And Gap Warnings
 
 The expected oddball-marker interval is `fs / f_oddball`, evaluated from the
 exact project rate and represented on the source sample grid.
 
-- An oddball marker is dropped as a duplicate when it occurs less than half the expected interval after the previous retained marker.
+- Only another marker at the identical sample is collapsed as a duplicate.
+- A distinct marker less than half the expected interval after the preceding retained marker is kept and flagged for review.
 - A missing-gap warning is counted when a retained marker occurs more than 1.5 times the expected interval after the previous retained marker.
-- Per-block warning strings are exactly `dedup_dropped:{count}` and `missing_55_gaps:{count}`.
+- The crop helper emits `dedup_dropped:{count}`, `early_extra_markers:{count}` and `missing_55_gaps:{count}` for the corresponding nonzero counts.
 
 ## Crop Result Behavior
 

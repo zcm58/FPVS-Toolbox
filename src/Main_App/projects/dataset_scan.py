@@ -7,8 +7,9 @@ import re
 from pathlib import Path
 from typing import Iterable, Iterator
 
+from .grouping import condition_output_folder_name
+
 _IGNORED_WORKBOOK_FOLDERS = frozenset({".fif files", "loreta results"})
-_CONDITION_PREFIX_PATTERN = re.compile(r"^\d+\s*[-_]*\s*")
 
 
 def workbook_location(
@@ -27,7 +28,7 @@ def workbook_location(
             return None, "outside_excel_root", None
         if len(parts) < 2:
             return None, "excel_root_file", None
-        condition = clean_condition(parts[0])
+        condition = parts[0].strip() or None
         observed_group = str(parts[1]) if len(parts) >= 3 else None
         if len(parts) == 2:
             layout = "condition_flat"
@@ -42,7 +43,7 @@ def workbook_location(
         parts = path.parts
     raw_condition = parts[0] if len(parts) >= 2 else scan_root.name
     return (
-        clean_condition(raw_condition),
+        clean_condition(raw_condition, path),
         "nested" if len(parts) >= 2 else "flat",
         None,
     )
@@ -117,6 +118,14 @@ def casefold_set(values: Iterable[str] | None) -> set[str] | None:
     return {str(value).strip().casefold() for value in values if str(value).strip()}
 
 
-def clean_condition(value: object) -> str | None:
-    condition = _CONDITION_PREFIX_PATTERN.sub("", str(value).strip()).strip()
-    return condition or None
+def clean_condition(value: object, path: Path) -> str | None:
+    """Keep generated numeric names intact before considering old folder prefixes."""
+    raw = str(value).strip()
+    if path.stem.casefold().endswith(f"_{raw}_results".casefold()):
+        return raw or None
+    # Historical folders could be numbered independently of the filename.
+    # An underscore is part of a modern label unless the filename says otherwise.
+    legacy = re.sub(r"^\d+\s*_+\s*", "", raw)
+    if legacy and legacy != raw and path.stem.casefold().endswith(f"_{legacy}_results".casefold()):
+        return legacy
+    return condition_output_folder_name(raw) or None

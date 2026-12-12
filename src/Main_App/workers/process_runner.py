@@ -33,6 +33,7 @@ from Main_App.diagnostics import log_router
 from Main_App.diagnostics.crash_reporting import report_failure
 from Main_App.io.atomic_write import atomic_write
 from Main_App.io.buffered_fif import save_raw_fif
+from Main_App.io.recording_sources import file_revision, recording_revision
 from Main_App.io.safe_file import regular_file_info
 from Main_App.projects.studio_recording_identity import (
     STUDIO_SOURCE_APPROVALS_KEY,
@@ -109,15 +110,18 @@ from Main_App.processing.removed_electrode_detection import (
     manual_removed_electrodes_are_enabled,
     manual_removed_electrodes_for_recording,
     normalize_removed_electrode_detection_mode,
+    removed_electrode_agreement_status,
 )
 from Main_App.processing.raw_channel_qc import (
     RAW_CHANNEL_QC_METHOD_VERSION,
     evaluate_raw_channel_qc,
 )
 from Main_App.processing.raw_channel_qc_reuse import restore_raw_channel_qc
+from Main_App.processing.signal_admission import require_continuous_recording, signal_evidence
 from Main_App.processing.preprocessed_cache_info import (
     restore_preprocessed_filter_info,
     snapshot_preprocessed_filter_info,
+    validate_processed_filter,
 )
 from Main_App.projects.frequency_protocol import (
     FrequencyProtocol,
@@ -145,7 +149,7 @@ if TYPE_CHECKING:
 logger = logging.getLogger("Main_App.Performance.process_runner")
 _WORKER_FIR_CACHE: PreparedFirCache | None = None
 _WORKER_ADMISSION: ProcessingWorkerAdmission | None = None
-PREPROC_CACHE_VERSION = "preprocessed-raw-v14-float64-fif"
+PREPROC_CACHE_VERSION = "preprocessed-raw-v16-reference-grid-evidence"
 _KURTOSIS_REVIEW_AUDIT_KEYS = (
     "kurtosis_review_required_channels",
     "kurtosis_corroborated_channels",
@@ -640,6 +644,37 @@ def _apply_removed_electrode_review_metadata(
         settings[f"_fpvs_{key}"] = str(review.get(key, review.get(short_key)) or "")
 
 
+def _compare_removed_electrode_evidence(
+    settings: Dict[str, object], low_variance: object,
+) -> None:
+    """Compare against detector evidence before saved leads were hidden in the UI."""
+
+    prefix = "_fpvs_removed_electrode_"
+    if not settings.get("auto_detect_removed_electrodes"):
+        settings[prefix + "manual_only_missed_by_auto"] = []
+        settings[prefix + "auto_manual_overlap"] = []
+        settings[prefix + "agreement_status"] = "Not evaluated (disabled)"
+        return
+    confirmed = _string_list(settings.get(prefix + "final_confirmed_removed"))
+    original = _string_list(settings.get(prefix + "original_auto_flagged"))
+    if not original and not confirmed:
+        return
+    detected = {lead.casefold() for lead in _string_list(low_variance)}
+    # A saved channel that still meets the detector criterion was never offered
+    # again. Count the overlap without inventing an acceptance or dismissal.
+    evidence = original + [lead for lead in confirmed if lead.casefold() in detected]
+    matches = {lead.casefold() for lead in evidence}
+    settings[prefix + "manual_only_missed_by_auto"] = [
+        lead for lead in confirmed if lead.casefold() not in matches
+    ]
+    settings[prefix + "auto_manual_overlap"] = [
+        lead for lead in confirmed if lead.casefold() in matches
+    ]
+    settings[prefix + "agreement_status"] = removed_electrode_agreement_status(
+        original_auto_flagged=evidence, final_confirmed=confirmed,
+    )
+
+
 def _review_metadata_from_settings(settings: Dict[str, object]) -> dict[str, object]:
     payload: dict[str, object] = {}
     for key in REMOVED_ELECTRODE_REVIEW_LIST_KEYS:
@@ -929,6 +964,7 @@ def _preproc_cache_payload(
     mne_version: str,
     frequency_protocol: FrequencyProtocol | None = None,
     event_map: Mapping[str, int] | None = None,
+    source_revision: list[dict[str, object]] | None = None,
 ) -> Dict[str, object]:
     pipeline_identity = pipeline_fingerprint_payload(settings)
     stat = file_path.stat()
@@ -1045,6 +1081,7 @@ def _preproc_cache_payload(
         "version": PREPROC_CACHE_VERSION,
         "mne_version": mne_version,
         "source_path": str(file_path.resolve()),
+        "source_revision": recording_revision(file_path) if source_revision is None else source_revision,
         "source_size": int(stat.st_size),
         "source_mtime_ns": int(stat.st_mtime_ns),
         "loader_profile": {
@@ -1136,6 +1173,22 @@ def _prune_stale_preprocessed_cache(
     return pruned
 
 
+def _fif_revisions(raw_path: Path, parts) -> list[dict[str, object]]:
+    """Bind all MNE parts to the sidecar without rereading the EEG payload."""
+    revisions = []
+    for index, part in enumerate(parts):
+        expected = raw_path if index == 0 else raw_path.with_name(f"{raw_path.stem}-{index}.fif")
+        if Path(part).absolute() != expected.absolute():
+            raise ValueError("Unexpected split FIF cache file.")
+        stat = regular_file_info(expected)
+        if stat is None:
+            raise FileNotFoundError(expected)
+        revisions.append(file_revision(expected, stat))
+    if not revisions:
+        raise ValueError("Missing preprocessed FIF cache file.")
+    return revisions
+
+
 def _load_preprocessed_cache(
     *,
     file_path: Path,
@@ -1144,6 +1197,7 @@ def _load_preprocessed_cache(
     mne_module: Any,
     frequency_protocol: FrequencyProtocol | None = None,
     event_map: Mapping[str, int] | None = None,
+    source_revision: list[dict[str, object]] | None = None,
 ) -> Tuple[Optional[Any], Optional[Dict[str, Any]], int, str]:
     if not _preproc_cache_enabled(settings):
         return None, None, 0, "disabled"
@@ -1152,6 +1206,7 @@ def _load_preprocessed_cache(
         file_path,
         settings,
         mne_version=str(getattr(mne_module, "__version__", "unknown")),
+        source_revision=source_revision,
         frequency_protocol=frequency_protocol,
         event_map=event_map,
     )
@@ -1172,12 +1227,20 @@ def _load_preprocessed_cache(
         exact_filter_info = metadata.get("exact_filter_info")
         if not isinstance(exact_filter_info, Mapping):
             return None, None, 0, "miss_missing_filter_metadata"
+        revisions = metadata.get("fif_revisions")
+        if not isinstance(revisions, list) or not revisions:
+            return None, None, 0, "miss_missing_fif_identity"
+        if _fif_revisions(raw_path, [raw_path])[0] != revisions[0]:
+            return None, None, 0, "miss_fif_changed"
         memmap_path = str(_memmap_path_for_file(raw_path))
         raw = mne_module.io.read_raw_fif(
             str(raw_path),
             preload=memmap_path,
             verbose=False,
         )
+        if _fif_revisions(raw_path, raw.filenames) != revisions:
+            raw.close()
+            return None, None, 0, "miss_fif_changed"
         try:
             restore_preprocessed_filter_info(
                 raw, exact_filter_info, settings, cache_key=cache_key,
@@ -1185,6 +1248,13 @@ def _load_preprocessed_cache(
         except (KeyError, TypeError, ValueError, OverflowError):
             raw.close()
             return None, None, 0, "miss_filter_metadata_mismatch"
+        try:
+            proof = signal_evidence(raw, settings, restoring=True)
+            if proof != metadata.get("signal_evidence"):
+                raise ValueError("Missing or mismatched signal evidence.")
+        except (KeyError, TypeError, ValueError, OverflowError):
+            raw.close()
+            return None, None, 0, "miss_signal_evidence"
         cached_geometry = metadata.get("geometry")
         observed_geometry = restore_processed_geometry(raw, settings, cached_geometry)
         if (
@@ -1344,11 +1414,19 @@ def _load_preprocessed_cache(
         settings.pop("_fpvs_condition_interpolation_provenance", None)
         if condition_proof is not None:
             settings["_fpvs_condition_interpolation_provenance"] = condition_proof
-        for key in REMOVED_ELECTRODE_REVIEW_LIST_KEYS:
-            settings[f"_fpvs_{key}"] = _string_list(metadata.get(key))
-        for key in REMOVED_ELECTRODE_REVIEW_SCALAR_KEYS:
-            settings[f"_fpvs_{key}"] = str(metadata.get(key) or "")
+        # A cache hit reuses samples, never a prior operator decision. A direct
+        # historical cache read without a review still exposes the stored audit.
+        review_keys = (*REMOVED_ELECTRODE_REVIEW_LIST_KEYS, *REMOVED_ELECTRODE_REVIEW_SCALAR_KEYS)
+        if not any(f"_fpvs_{key}" in settings for key in review_keys):
+            for key in REMOVED_ELECTRODE_REVIEW_LIST_KEYS:
+                settings[f"_fpvs_{key}"] = _string_list(metadata.get(key))
+            for key in REMOVED_ELECTRODE_REVIEW_SCALAR_KEYS:
+                settings[f"_fpvs_{key}"] = str(metadata.get(key) or "")
         settings.update({f"_fpvs_{key}": metadata.get(key) for key in _KURTOSIS_REVIEW_AUDIT_KEYS})
+        settings["_fpvs_fir_applied"] = exact_filter_info["fir_applied"]
+        settings["_fpvs_average_reference_applied"] = True
+        settings["_fpvs_initial_ref_pair"] = tuple(proof["initial_reference_channels"])
+        settings["_fpvs_initial_ref_ok"] = bool(settings["_fpvs_initial_ref_pair"])
         return raw, audit_before, int(metadata.get("n_rejected", 0)), "hit"
     except Exception as exc:
         logger.warning(
@@ -1373,6 +1451,8 @@ def _store_preprocessed_cache(
     n_rejected: int,
     frequency_protocol: FrequencyProtocol | None = None,
     event_map: Mapping[str, int] | None = None,
+    source_revision: list[dict[str, object]] | None = None,
+    verified_signal: dict | None = None,
 ) -> str:
     if not _preproc_cache_enabled(settings):
         return "disabled"
@@ -1381,6 +1461,7 @@ def _store_preprocessed_cache(
         file_path,
         settings,
         mne_version=str(getattr(mne_module, "__version__", "unknown")),
+        source_revision=source_revision,
         frequency_protocol=frequency_protocol,
         event_map=event_map,
     )
@@ -1398,6 +1479,8 @@ def _store_preprocessed_cache(
         exact_filter_info = snapshot_preprocessed_filter_info(
             raw.info, settings, cache_key=cache_key,
         )
+        if verified_signal is None:
+            verified_signal = signal_evidence(raw, settings)
         if settings.get("_fpvs_require_analysis_spans", False) or settings.get("_fpvs_condition_interpolation_requests"):
             source_span_plan = settings.get("_fpvs_source_analysis_span_plan")
             target_span_plan = settings.get("_fpvs_realized_analysis_span_plan")
@@ -1432,13 +1515,9 @@ def _store_preprocessed_cache(
         regular_file_info(raw_path)
         for split_path in raw_path.parent.glob(f"{raw_path.stem}-*.fif"):
             regular_file_info(split_path)
-        # MNE encodes acquisition skips at buffer boundaries. Keep those
-        # boundaries and the condition-repair cache's established layout.
-        has_acquisition_skip = any(
-            label.lower().startswith("bad_acq_skip") for label in raw.annotations.description
-        )
-        buffer_size_sec = None if condition_proof is not None or has_acquisition_skip else 4.0
-        save_raw_fif(
+        # Keep the established layout for condition-local repairs.
+        buffer_size_sec = None if condition_proof is not None else 4.0
+        parts = save_raw_fif(
             raw, str(raw_path), fmt="double", buffer_size_sec=buffer_size_sec,
             overwrite=True, verbose=False,
         )
@@ -1446,6 +1525,8 @@ def _store_preprocessed_cache(
             "cache_key": cache_key,
             "payload": payload,
             "exact_filter_info": exact_filter_info,
+            "signal_evidence": verified_signal,
+            "fif_revisions": _fif_revisions(raw_path, parts),
             "geometry": geometry_identity,
             "retained_scalp_channels": list(
                 geometry_identity["retained_scalp_channels"]
@@ -1941,20 +2022,30 @@ def _run_full_pipeline_for_file(
         settings["_fpvs_require_analysis_spans"] = True
         stim = resolve_recording_contract(settings).stim_channel
 
+        if pipeline_plan.is_legacy_default:
+            backend_preprocess.check_temporal_filter_grid(
+                float(source_analysis_span_plan["source_grid"]["sfreq_hz"]), settings, file_path.name,
+            )
+
         # 1) Cache lookup, then load/preprocess only on misses.
         stage = "cache_lookup"
+        source_revision = recording_revision(file_path)
         if file_path.suffix.lower() in {".vhdr", ".bvrh"} and STUDIO_SOURCE_APPROVALS_KEY not in settings:
             settings[STUDIO_SOURCE_APPROVALS_KEY] = read_project_studio_source_approvals(project_root)
         logger.debug("[PIPELINE STAGE] file=%s stage=cache_lookup_start", file_path.name)
         section_started = time.perf_counter()
+        _apply_removed_electrode_review_metadata(file_path, settings)
         raw_proc, audit_before, n_rejected, cache_status = _load_preprocessed_cache(
             file_path=file_path,
+            source_revision=source_revision,
             settings=settings,
             project_root=project_root,
             mne_module=mne,
             frequency_protocol=frequency_protocol,
             event_map=event_map,
         )
+        if raw_proc is not None:
+            _compare_removed_electrode_evidence(settings, settings.get("_fpvs_raw_qc_low_variance_channels"))
         admitted_hashes = audit_before.get("source_sha256_by_file") if audit_before else None
         _record_timing("cache_lookup", section_started)
         logger.debug(
@@ -1984,6 +2075,7 @@ def _run_full_pipeline_for_file(
             _record_timing("load", section_started)
             if raw is None:
                 raise RuntimeError("load_eeg_file returned None")
+            require_continuous_recording(raw)
             approved = studio_source_approval(settings.get(STUDIO_SOURCE_APPROVALS_KEY), file_path)
             if approved is not None:
                 admitted_hashes = getattr(raw, "_studio_source_sha256_by_file", None)
@@ -2063,7 +2155,6 @@ def _run_full_pipeline_for_file(
                 file_path,
                 settings,
             )
-            _apply_removed_electrode_review_metadata(file_path, settings)
             settings["_fpvs_manual_removed_electrodes"] = (
                 _manual_removed_electrodes_for_file(file_path, settings)
             )
@@ -2079,6 +2170,7 @@ def _run_full_pipeline_for_file(
                 )
             else:
                 crop_logger.info("prepared_raw_channel_qc_reused file=%s", file_path.name)
+            _compare_removed_electrode_evidence(settings, raw_qc_result.low_variance_channels)
             if raw_qc_result.excluded:
                 logger.warning(
                     "raw_channel_qc_excluded file=%s reason=%s n_bad=%d n_channels=%d "
@@ -2289,6 +2381,12 @@ def _run_full_pipeline_for_file(
                     settings.get("_fpvs_preprocessing_error")
                     or "perform_preprocessing returned None"
                 )
+            # Cache I/O is optional. Scientific admission is mandatory even
+            # when replaying a waveform without writing any cache or spectra.
+            validate_processed_filter(raw_proc.info, settings)
+            verified_signal = signal_evidence(raw_proc, settings)
+            if recording_revision(file_path) != source_revision:
+                raise RuntimeError(f"{file_path.name} changed during preprocessing. Refresh Processing.")
             raw_target_span_plan = settings.get(
                 "_fpvs_realized_analysis_span_plan"
             )
@@ -2327,6 +2425,8 @@ def _run_full_pipeline_for_file(
             section_started = time.perf_counter()
             cache_status = _store_preprocessed_cache(
                 raw=raw_proc,
+                verified_signal=verified_signal,
+                source_revision=source_revision,
                 file_path=file_path,
                 settings=settings,
                 project_root=project_root,
@@ -2348,6 +2448,8 @@ def _run_full_pipeline_for_file(
             gc.collect()
         elif audit_before is None:
             raise RuntimeError("preprocessed cache hit missing audit metadata")
+        elif recording_revision(file_path) != source_revision:
+            raise RuntimeError(f"{file_path.name} changed during cache lookup. Refresh Processing.")
 
         if _WORKER_ADMISSION is not None:
             _WORKER_ADMISSION.before_tail(raw_proc)
@@ -2489,6 +2591,9 @@ def _run_full_pipeline_for_file(
             int(item["condition_code"])
             for item in raw_occurrences
         }
+        from Main_App.processing.window_diagnostics import window_diagnostics
+
+        analysis_windows = []
         epochs_dict: Dict[str, List[object]] = {}
         skipped_conditions: list[tuple[str, int, str]] = []
         total_epochs = 0
@@ -2683,6 +2788,14 @@ def _run_full_pipeline_for_file(
                 baseline=None,
                 verbose=False,
             )
+            for run_samples, metadata in zip(epoch_data, rep_metadata, strict=True):
+                analysis_windows.append(window_diagnostics(
+                    run_samples, channel_names=raw_proc.ch_names,
+                    scalp_names=geometry_identity["retained_scalp_channels"],
+                    condition=label, evidence=occurrence_evidence[metadata["occurrence_key"]],
+                    source_hz=float(source_analysis_span_plan["source_grid"]["sfreq_hz"]),
+                    nominal_hz=float(frequency_protocol.oddball_rate_hz),
+                ))
             epochs.metadata = pd.DataFrame(rep_metadata)
             epochs_dict[label] = [epochs]
             total_epochs += n_ep
@@ -2858,6 +2971,8 @@ def _run_full_pipeline_for_file(
             fif_written=fif_written,
             n_rejected=n_rejected,
         )
+        audit_after["fir_applied"] = settings.get("_fpvs_fir_applied") is True
+        audit_after["analysis_window_diagnostics"] = analysis_windows
         audit_after["geometry"] = geometry_identity
         audit_after["retained_scalp_channels"] = list(
             geometry_identity["retained_scalp_channels"]
@@ -2982,6 +3097,7 @@ def _run_full_pipeline_for_file(
             "stage": "done",
             "elapsed_ms": elapsed_ms,
             "audit": audit_after,
+            "source_revision": source_revision,
             **({"source_sha256_by_file": admitted_hashes} if admitted_hashes is not None else {}),
             "problems": problems,
             "events_info": events_info,

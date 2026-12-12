@@ -44,7 +44,7 @@ def test_unconditional_finish_barrier_preserves_native_samples_state_and_evidenc
     assert observed == [(21, 800, 80.0)]
 
 
-def test_disabled_kurtosis_still_observes_source_rate_fallback_before_finish(tmp_path, monkeypatch):
+def test_failed_resample_never_reaches_finish_even_with_disabled_kurtosis(tmp_path, monkeypatch):
     source = tmp_path / "P001.bdf"
     source.write_bytes(b"Immutable native failed-resample source")
 
@@ -54,10 +54,13 @@ def test_disabled_kurtosis_still_observes_source_rate_fallback_before_finish(tmp
     monkeypatch.setattr(preprocess, "resample_raw", unavailable)
     observed = []
     with threadpool_limits(limits=1):
-        baseline = _capture(source, reject=0)
-        actual = _capture(source, reject=0, callback=lambda raw: observed.append((raw.n_times, raw.info["sfreq"])))
-    assert actual == baseline
-    assert observed == [(1000, 100.0)]
+        params = dict(_params(source), downsample_rate=80., reject_thresh=0.)
+        with _source() as raw:
+            processed, _ = preprocess.perform_preprocessing(
+                raw, params, lambda *_: None, source.name, before_processing_finish=observed.append,
+            )
+    assert processed is None and "Injected native resample allocation failure" in params["_fpvs_preprocessing_error"]
+    assert observed == []
 
 
 def test_warm_checkpoint_observes_same_finish_barrier_without_changing_values(tmp_path):
@@ -73,8 +76,8 @@ def test_warm_checkpoint_observes_same_finish_barrier_without_changing_values(tm
     assert observed == [(800, 80.0)]
 
 
-@pytest.mark.parametrize("fir_succeeds", [False, True])
-def test_preprocessing_notch_gate_uses_applied_fir_cutoff(tmp_path, monkeypatch, fir_succeeds):
+@pytest.mark.parametrize("fir_succeeds, low_pass", [(False, 50.0), (True, 50.0), (True, 80.0)])
+def test_preprocessing_notch_gate_uses_applied_fir_cutoff(tmp_path, monkeypatch, fir_succeeds, low_pass):
     source = tmp_path / "P001.bdf"
     source.write_bytes(b"Immutable native FFT barrier source")
 
@@ -94,14 +97,21 @@ def test_preprocessing_notch_gate_uses_applied_fir_cutoff(tmp_path, monkeypatch,
             raw.info["lowpass"] = 100.0
         params = _params(source)
         params.pop("_fpvs_source_analysis_span_plan")
-        params.update(downsample_rate=200.0, low_pass=50.0, reject_thresh=0.0,
+        params.update(downsample_rate=200.0, low_pass=low_pass, reject_thresh=0.0,
                       line_noise_filter_enabled=True, enable_kurtosis_checkpoint_cache=False,
                       _fpvs_require_analysis_spans=False, _fpvs_stop_before_kurtosis_interpolation=True)
         try:
             processed, _ = preprocess.perform_preprocessing(
                 raw, params, lambda *_: None, source.name, before_notch=before_notch,
             )
+            if not fir_succeeds:
+                assert processed is None
+                assert "Injected FIR allocation failure" in params["_fpvs_preprocessing_error"]
+                assert not params.get("_fpvs_fir_applied")
+                assert not params.get("_fpvs_fft_multinotch_applied_centers_hz")
+                return None
             assert processed is not None, params.get("_fpvs_preprocessing_error")
+            assert params["_fpvs_fir_applied"] is True
             return _bits({
                 "samples": processed._data,
                 "requested": params["_fpvs_fft_multinotch_requested_centers_hz"],
@@ -116,4 +126,4 @@ def test_preprocessing_notch_gate_uses_applied_fir_cutoff(tmp_path, monkeypatch,
         actual = run(lambda *shape: observed.append(shape))
 
     assert actual == baseline
-    assert observed == ([] if fir_succeeds else [(21, 1000, 200.0)])
+    assert observed == ([(21, 1000, 200.0)] if fir_succeeds and low_pass > 60 else [])

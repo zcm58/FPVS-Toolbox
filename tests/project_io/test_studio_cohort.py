@@ -817,3 +817,52 @@ def test_studio_managed_files_reject_linked_parents(tmp_path, parent):
     with pytest.raises(ValueError, match="must stay inside"):
         archive_reviewed_result(root, root / "not-needed.xlsx", "a" * 64, None)
     assert not list(elsewhere.iterdir())
+
+
+@pytest.mark.parametrize("locked", [False, True])
+@pytest.mark.parametrize("restore", [False, True])
+def test_reviewed_relocation_keeps_deferred_ownership_and_locks(tmp_path, locked, restore):
+    from Main_App.projects.project import Project
+    from Main_App.processing.processing_controller import prepare_batch_files
+
+    source = make_source()
+    source["visits"] = source["visits"][:2]
+    folder = tmp_path / "original"
+    folder.mkdir()
+    for n in (1, 2):
+        (folder / f"P{n:03}.bdf").write_bytes(bytes([n]))
+    imported = write_source(tmp_path, source)
+    decisions = {"exec-1": ("matched", "P001.bdf"), "exec-2": ("matched", "P002.bdf")}
+
+    def commit(folder, current=None):
+        return commit_study_review(
+            tmp_path / "projects", imported, review_study(imported, folder, current),
+            existing=current, decisions=decisions, omissions={},
+            versions=[source["visits"][0]["protocol_version_id"]], hardware="biosemi",
+        )
+
+    project = commit(folder)
+    if locked:
+        project.groups_locked = True
+        project.groups_locked_at = "2026-01-01T00:00:00Z"
+        project.save()
+    decisions["exec-2"] = ("awaiting_eeg", None)
+    project = commit(folder, project)
+    assert len(selected_recording_ids(project.manifest)) == 1
+    if restore:
+        decisions["exec-2"] = ("matched", "P002.bdf")
+    moved = folder.rename(tmp_path / "relocated")
+    project = Project.load(commit(moved, project).project_root)
+    assert project.groups_locked == locked
+    assert {Path(row["raw_file"]).parent for row in project.recordings.values()} == {moved}
+    assert set(prepare_batch_files(project)) == {moved / "P001.bdf"} | (
+        {moved / "P002.bdf"} if restore else set()
+    )
+    assert project.manifest["tools"]["studio_cohort"]["history"][-1]["raw_folder"] == str(folder)
+    if locked:
+        assert project.manifest["groups_lock_fingerprint"]
+        assert project.manifest["recordings_lock_fingerprint"]
+        broken = deepcopy(project.manifest)
+        broken["groups"]["cohort"]["label"] = "Unauthorized change"
+        with pytest.raises(ValueError, match="Locked project group"):
+            Project(project.project_root, broken)

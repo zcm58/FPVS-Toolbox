@@ -798,6 +798,67 @@ def test_workbook_file_scope_indexes_only_that_workbook(tmp_path: Path) -> None:
     assert [record.path for record in index.workbooks] == [selected]
 
 
+def test_late_whole_participant_exclusion_keeps_evidence_and_uses_exact_ids(tmp_path):
+    root = tmp_path / "Project"
+    excel = _write_project(root, groups={}, participants={})
+    removed = {_workbook(excel, label, None, f"P1_{label}_Results.xlsx") for label in ("A", "B")}
+    kept = _workbook(excel, "A", None, "P10_A_Results.xlsx")
+    path = root / "project.json"
+    manifest = json.loads(path.read_text(encoding="utf-8"))
+    manifest["preprocessing"] = {
+        "manual_excluded_participants": {" p1 ": True, "P10": False},
+        "manual_excluded_participant_conditions": {"P1": ["B"]},
+    }
+    path.write_text(json.dumps(manifest), encoding="utf-8")
+
+    index = load_project_dataset_index(root)
+    assert index.participant_ids == ("P10",)
+    assert index.conditions == ("A",)
+    assert index.subject_data() == {"P10": {"A": str(kept)}}
+    assert {row.path for row in index.excluded_workbooks} == removed
+    assert {diag.paths[0] for diag in index.diagnostics if diag.code == "excluded_participant"} == removed
+    for workbook in removed:
+        direct = load_project_dataset_index(workbook)
+        assert direct.workbooks == ()
+        assert [row.path for row in direct.excluded_workbooks] == [workbook]
+        assert workbook.is_file()
+
+
+@pytest.mark.parametrize(("setting", "canonical", "value", "code"), [
+    ("participant_exclusions", "manual_excluded_participants", ["p1"], "excluded_participant"),
+    ("manually_excluded_participants", "manual_excluded_participants", ["p1"], "excluded_participant"),
+    ("excluded_participants", "manual_excluded_participants", ["p1"], "excluded_participant"),
+    ("recording_exclusions", "manual_excluded_recordings", ["p1"], "excluded_recording"),
+    ("excluded_recordings", "manual_excluded_recordings", ["p1"], "excluded_recording"),
+    ("recording_condition_exclusions", "manual_excluded_recording_conditions",
+     {"p1": ["a"]}, "excluded_recording_condition"),
+    ("excluded_recording_conditions", "manual_excluded_recording_conditions",
+     {"p1": ["a"]}, "excluded_recording_condition"),
+    ("participant_condition_exclusions", "manual_excluded_participant_conditions",
+     {"p1": ["a"]}, "excluded_participant_condition"),
+])
+def test_single_session_omission_aliases_follow_preprocessing_precedence(
+    tmp_path, setting, canonical, value, code,
+):
+    root = tmp_path / "Project"
+    excel = _write_project(root, groups={}, participants={})
+    target = _workbook(excel, "A", None, "P1_A_Results.xlsx")
+    other = _workbook(excel, "B", None, "P1_B_Results.xlsx")
+    path = root / "project.json"
+    manifest = json.loads(path.read_text(encoding="utf-8"))
+    for key in (setting, canonical):
+        manifest["preprocessing"] = {key: value}
+        path.write_text(json.dumps(manifest), encoding="utf-8")
+        index = load_project_dataset_index(root)
+        assert {row.path for row in index.excluded_workbooks} == (
+            {target} if code.endswith("_condition") else {target, other}
+        )
+        assert code in {row.code for row in index.diagnostics}
+    manifest["preprocessing"] = {setting: value, canonical: type(value)()}
+    path.write_text(json.dumps(manifest), encoding="utf-8")
+    assert load_project_dataset_index(root).excluded_workbooks == ()
+
+
 def test_project_dataset_index_filters_participant_condition_exclusions(
     tmp_path: Path,
 ) -> None:
@@ -934,3 +995,18 @@ def test_project_directory_scope_rejects_siblings_outside_excel(
 
     with pytest.raises(DatasetIndexError, match="outside"):
         load_project_dataset_index(stats_root)
+
+
+def test_exact_generated_identity_precedes_a_longer_participant_prefix(tmp_path):
+    excel = _write_project(
+        tmp_path,
+        groups={"control": ("Controls", "Control")},
+        participants={"P01": "control", "P01_01": "control"},
+    )
+    paths = {
+        owner: _workbook(excel, "01", "Control", f"{owner}_01_Results.fpvs")
+        for owner in ("P01", "P01_01")
+    }
+    index = load_project_dataset_index(tmp_path)
+    assert {r.participant_id: r.path for r in index.workbooks} == paths
+    assert not index.diagnostics

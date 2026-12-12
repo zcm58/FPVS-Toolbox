@@ -341,8 +341,10 @@ Rules:
   selection reads every available recording but performs no adaptive pooling.
   Repeated cache/provenance identity includes recording-to-participant,
   stable-group, session, source, and visit assignments plus every source
-  workbook fingerprint. The single-session v2.1 pooling and fingerprints are
-  unchanged.
+  workbook fingerprint. Repeated-visit summary counts and weights use
+  `group::session::condition` keys. Each weight row reports the visit and task
+  factors separately and the combined cell factor. Single-session summary
+  keys remain `group::condition`. The weighting formula is unchanged.
 - Non-legacy adaptive profiles select over all retained scalp electrodes by
   default or one nonempty frozen a-priori electrode mask stored with project
   state and provenance. They cannot derive their mask from mutable Stats ROIs.
@@ -356,8 +358,14 @@ Rules:
   condition spectrum and eligible candidate, compute
   `(target_amplitude - noise_mean) / noise_std`. Use +/-10 FFT bins around the
   target, exclude target-1, target, and target+1, require at least four finite
-  noise bins, drop one finite minimum and maximum when more than two remain,
-  and calculate the population SD (`ddof=0`). Detection is strict `z > 1.64`.
+  noise bins, drop one finite minimum and a distinct maximum when more than
+  two remain, and calculate the population SD (`ddof=0`). Constant flanks
+  lose two indices and have zero variance. Their Z is undefined. Detection
+  is strict `z > 1.64` using the computed score before display rounding.
+  A decimal tie can fall to either side in floating point. No tie margin
+  is applied. Both provisional and final managed project readers use
+  the v1 threshold and tolerances even if a manifest contains unregistered
+  overrides.
   Never switch to workbook `Z Score` sheets, SNR, nearest-bin matching,
   inclusive `>=`, sample SD, or a different noise rule without an explicitly
   scoped statistical-method change. Candidate and BCA columns remain exact
@@ -366,6 +374,10 @@ Rules:
   effective notch is unavailable. Adaptive profiles skip that hole without
   counting it as a detection or failure; fixed/preregistered profiles preserve
   the declaration and fail rather than silently shrinking it.
+- Summary workbooks list shared base-rate orders and unavailable or
+  unevaluated orders separately from tested non-detections. Full non-base
+  coverage and technically eligible non-base coverage are distinct. An
+  unavailable spectral order can create a gap only in the former.
 - The project harmonic-cache identity includes the named profile/version,
   profile parameters, canonical group assignments, frozen/all-scalp/Legacy
   electrode scope, eligible cohort, event/preprocessing signature, exact
@@ -374,6 +386,16 @@ Rules:
   processing. Recalculation reads existing FullFFT/BCA workbooks and resumes
   selection-dependent exports; it never requires EEG preprocessing or FFT
   regeneration.
+- An active frozen mask is part of the disk key for every adaptive profile,
+  including Legacy. Check the saved scope and mask against the requested
+  electrodes during cache lookup, canonical publication and canonical load.
+  Earlier Legacy frozen entries without this proof require recalculation.
+  Unfrozen Legacy retains its existing identity. In-memory selection keys
+  account for subject-level electrode exclusions and condition overrides.
+  When supplied independently, provisional and direct constraints on
+  exclusions, expected scalp membership, groups and spectral orders are
+  hashed into a separate disk identity. A missing required scalp roster
+  cannot bypass the source checks through a cached result.
 - Within one processing-time adaptive selection, the memory-cache key and
   canonical metadata can use the workbook identities verified after frequency
   exclusions. Before publishing, Toolbox independently verifies the companions,
@@ -415,6 +437,13 @@ Rules:
   preflight happens in the Stats worker before QC screening, grand-average
   amplitude row loading, and `BCA (uV)` aggregation, so an off-grid FullFFT
   workbook should not trigger expensive downstream sheet reads.
+  On a validated uniform zero-based FullFFT grid, multiply the integer
+  fundamental bin by the eligible harmonic order. A recurring rational
+  frequency at that exact position can have a four-decimal display label
+  such as `1.3333_Hz` for 8/6 Hz. Match the unique expected label, never
+  the nearest numeric column. Swapped, duplicated and missing bins fail.
+  Fixed selections also require one unambiguous formatted BCA column
+  after checking the requested order against canonical eligibility.
 - `analysis/dv_policy_group_significant.py` may reuse pure frequency-column
   parsing for eight ordered headers, each limited to 32,768 built-in string
   labels of at most 128 characters. Keys include every ordered label; reuse
@@ -452,6 +481,10 @@ Rules:
   `ui/repeated_session_dialog.py` loads the canonical full-audit `ROI Long`
   sheet through `io/repeated_session_project.py` in a background task and
   requires canonical participant, recording, group, session, and visit fields.
+  Preserve literal workbook text through identity validation, including `NA`,
+  leading zeros, and distinct labels such as `+01` and `+1`. Convert only
+  declared numeric and decision fields. Empty identifiers and malformed
+  numeric values block analysis.
   The GUI reports manifest-level recording-pair coverage and requires explicit
   Condition x ROI outcome selection before running inference.
 - `analysis/repeated_session_contracts.py` and
@@ -463,6 +496,12 @@ Rules:
   all declared outcomes; non-estimable declared tests conservatively remain in
   the family. Secondary two-sided one-sample tests of paired deltas use one
   separate Holm family across both groups and outcomes and report Cohen's dz.
+- For exactly constant finite samples, response tests and repeat-visit
+  comparisons use the common value and zero sample SD when N is at least two.
+  One-sample inference with zero variance and Welch inference with both groups
+  constant are non-estimable. Welch can still estimate a difference with
+  variation in one group. This guard uses exact equality and introduces no
+  new cutoff for small differences.
 - Repeated inference is complete-pair per declared outcome with no imputation,
   no cross-outcome complete-case deletion, and no model or test fallback.
   Participant-session, outcome-pair, delta, coverage, method, schema, and long-

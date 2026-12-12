@@ -19,6 +19,8 @@ class RecordingSelection:
 
 
 def recording_traces(raw, request, settings, protocol, events, source, target):
+    if any(a["description"].strip().casefold().startswith("bad_acq_skip") for a in raw.annotations):
+        raise ValueError("BAD_ACQ_SKIP indicates missing samples. Use a continuous recording.")
     scalp = set(settings["_fpvs_retained_scalp_channels"]) - set(raw.info["bads"])
     regions = {name: members for name, members in request.regions.items() if members and set(members) <= scalp}
     picks = sorted({ch for members in regions.values() for ch in members})

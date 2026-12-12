@@ -11,6 +11,7 @@ The resulting values can be saved to Excel alongside other metrics.
 
 from __future__ import annotations
 
+from math import fsum
 from typing import Sequence
 
 import numpy as np
@@ -74,6 +75,25 @@ def _compute_snr_matrix_for_amplitudes(
     np.subtract(noise_sum, noise_max, out=noise_sum, where=enough_bins)
     np.divide(noise_sum, counts - 2, out=noise_sum, where=enough_bins)
 
+    # Ordinary bins keep their established reduction order. When a removed
+    # peak overwhelms the retained mean or rounding can switch availability,
+    # sum the actual retained values. The zero-signal fast path stays vectorized.
+    unstable = enough_bins & (
+        (noise_max > noise_sum * 65536)
+        | (np.abs(noise_sum - 1e-12) <= 1e-22)
+    )
+    if unstable.any():
+        constant = unstable & (noise_min == noise_max)
+        noise_sum[constant] = noise_min[constant]
+        for ch, i in zip(*np.nonzero(unstable & ~constant), strict=True):
+            neighbors = sorted(
+                amplitudes[ch, j]
+                for j in range(max(0, i - window_size), min(num_bins, i + window_size + 1))
+                if abs(i - j) > 1
+            )
+            retained = neighbors[1:-1]
+            noise_sum[ch, i] = fsum(retained) / len(retained)
+
     return np.divide(
         amplitudes,
         noise_sum,
@@ -109,12 +129,10 @@ def compute_full_snr_df(
     Returns
     -------
     pandas.DataFrame
-        DataFrame indexed by ``electrode_names`` with columns named
-        ``"{freq:.1f}_Hz"``.
+        DataFrame indexed by electrode name with unique FFT frequency labels.
     """
     num_times = data_uv.shape[1]
-    num_bins = num_times // 2 + 1
-    freqs = np.linspace(0, sfreq / 2.0, num=num_bins, endpoint=True)
+    freqs = np.fft.rfftfreq(num_times, d=1.0 / sfreq)
 
     _ = exclude_radius
     amplitudes = _fft_amplitudes(data_uv)
@@ -123,7 +141,7 @@ def compute_full_snr_df(
         window_size=window_size,
     )
 
-    col_names = [f"{f:.1f}_Hz" for f in freqs]
+    col_names = [f"{f:.1f}_Hz" if float(f"{f:.1f}") == f else f"{f}_Hz" for f in freqs]
     df = pd.DataFrame(snr_matrix, index=list(electrode_names), columns=col_names)
     df.insert(0, "Electrode", df.index)
     return df

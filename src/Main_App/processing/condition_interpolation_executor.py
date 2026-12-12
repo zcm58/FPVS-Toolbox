@@ -19,6 +19,7 @@ from Main_App.processing.condition_interpolation_state import (
     reconcile_condition_interpolation_sources,
     project_processing_identity,
 )
+from Main_App.io.recording_sources import recording_revision
 from Main_App.processing.pipeline_plan import PREPARED_RAW_QC_BY_FILE
 from Main_App.projects.studio_recording_identity import STUDIO_SOURCE_APPROVALS_KEY, studio_source_approval
 
@@ -92,6 +93,7 @@ def persist_condition_interpolation_run_snapshot(project_root, snapshot) -> None
     for record in payload["records"]:
         source = Path(record["info"]["path"]).resolve()
         stat = source.stat()
+        record["source_revision"] = recording_revision(source)
         record["raw_file_identity"] = {
             "raw_file": str(source), "raw_size": stat.st_size, "raw_mtime_ns": stat.st_mtime_ns,
         }
@@ -298,7 +300,10 @@ def execute_pending_condition_interpolations(project_root, *, log_func=None) -> 
                 f"The reviewed inputs for {identity} differ from its approved Studio source. Run Processing again."
             )
         stat = Path(raw["raw_file"]).stat()
-        if stat.st_size != raw["raw_size"] or stat.st_mtime_ns != raw["raw_mtime_ns"]:
+        revision = recording_revision(Path(raw["raw_file"]))
+        if (stat.st_size != raw["raw_size"] or stat.st_mtime_ns != raw["raw_mtime_ns"]
+                or any("source_revision" in evidence and evidence["source_revision"] != revision
+                       for evidence in (record, entry))):
             raise ConditionInterpolationProcessingRequired(f"The source recording changed for {identity}. Run Processing again.")
     # Persist intent before any output changes. Errors/cancellation leave it pending.
     for identity in needed:
@@ -362,6 +367,7 @@ def execute_pending_condition_interpolations(project_root, *, log_func=None) -> 
         ).casefold() == identity.casefold()]
         entry["expected_outputs"] = [cell.expected_workbook for cell in updated_recording.cells]
         entry["condition_electrode_interpolation"] = result.get("condition_electrode_interpolation", {})
+        _refresh_analysis_windows(entry, result.get("audit") or {}, updated_recording, conditions)
         for key in ("source_derivative_status", "source_derivative_manifest", "source_derivative_outputs", "source_derivative_warning"):
             if key in result:
                 entry[key] = result[key]
@@ -372,6 +378,37 @@ def execute_pending_condition_interpolations(project_root, *, log_func=None) -> 
         save_condition_interpolation_state(root, state, expected_state=baseline)
         baseline = deepcopy(state)
     return True
+
+
+def _refresh_analysis_windows(entry, audit, recording, repaired) -> None:
+    """Keep window evidence from the same export as each recording-condition result."""
+    from Main_App.processing.expected_processing_ledger import EXPECTED_CELL_ACTION_PROCESS
+
+    key = "analysis_window_diagnostics"
+    # A focused worker may measure every condition. Only trust its rows for
+    # newly exported conditions, even when a previously measured run is absent.
+    indexed = {}
+    for source, fresh in ((entry, False), (audit, True)):
+        for row in source.get(key) or ():
+            if not isinstance(row, Mapping):
+                continue
+            label, run = row.get("condition"), row.get("run")
+            if isinstance(label, str) and type(run) is int and (label in repaired) == fresh:
+                indexed[label, run] = row
+
+    rows = []
+    for cell in recording.cells:
+        if cell.planned_cell_action != EXPECTED_CELL_ACTION_PROCESS:
+            continue
+        for occurrence in cell.occurrences:
+            if occurrence.plans_workbook_contribution:
+                row = indexed.get((cell.condition_label, occurrence.repetition_index + 1))
+                if row is not None:
+                    rows.append(row)
+    if rows:
+        entry[key] = rows
+    else:
+        entry.pop(key, None)
 
 
 def _repair_source_matches(snapshot, source, evidence) -> bool:

@@ -20,6 +20,7 @@ from Tools.Stats.analysis.inference_contracts import (
     HarmonicProvenance,
 )
 from Tools.Stats.analysis.multiple_comparisons import apply_family_correction
+from Tools.Stats.analysis.sample_moments import sample_mean_sd
 from Tools.Stats.reporting.stats_export import _auto_format_and_write_excel
 
 
@@ -234,8 +235,7 @@ def run_baseline_vs_zero_tests(
         values = numeric_values[finite_mask]
         n = int(values.size)
         n_nonfinite = int((~finite_mask).sum())
-        mean = float(np.mean(values)) if n else np.nan
-        sd = float(np.std(values, ddof=1)) if n >= 2 else np.nan
+        mean, sd = sample_mean_sd(values)
 
         row: dict[str, object] = {
             "condition": condition,

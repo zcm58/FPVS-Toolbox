@@ -234,6 +234,56 @@ def _mean_epochs_float64(epoch_data: np.ndarray) -> np.ndarray:
     return np.mean(averaging_data, axis=0)
 
 
+def _full_snr_grid(max_hz: float) -> np.ndarray:
+    """Keep the original interpolation points, capped at the final whole hundredth."""
+    last = int(Fraction(str(max_hz)) * 100)
+    return np.arange(0.5, max_hz + 0.01, 0.01)[:max(0, last - 49)]
+
+
+def _biosemi64_indices(names: list[str]) -> list[int]:
+    """Never assign a canonical name to an unrelated channel by position."""
+    positions = {name.strip().casefold(): i for i, name in enumerate(names)}
+    if len(positions) != len(DEFAULT_ELECTRODE_NAMES_64):
+        raise SpectralEligibilityError("Expected unique BioSemi64 scalp electrodes.")
+    try:
+        return [positions[name.casefold()] for name in DEFAULT_ELECTRODE_NAMES_64]
+    except KeyError as exc:
+        raise SpectralEligibilityError(f"Missing BioSemi64 electrode {exc.args[0]}.") from exc
+
+
+def _validate_target_epoch_metadata(
+    rows: pd.DataFrame, n_epochs: int, n_samples: int, sfreq: float, rate: Fraction,
+) -> None:
+    """Validate every retained row before reducing the metadata across repetitions."""
+    _, step, error = compute_onbin_step(sfreq, rate)
+    if error or not step or len(rows) != n_epochs or not rows.columns.is_unique:
+        raise SpectralEligibilityError("Invalid target epoch grid or metadata dimensions.")
+    seen = set()
+    for row in rows.to_dict("records"):
+        def integer(key: str) -> int:
+            value = row.get(key)
+            if (isinstance(value, bool) or not isinstance(value, (int, float))
+                    or not np.isfinite(value) or int(value) != value):
+                raise SpectralEligibilityError(f"Invalid or missing {key} in approved epoch.")
+            return int(value)
+
+        if (row.get("crop_mode") != "project_marker_plan_target_grid_v2"
+                or integer("N_step") != step or integer("n55") < 2
+                or integer("first55_samp") >= integer("last55_samp")
+                or integer("target_stop_sample") - integer("target_start_sample") != n_samples
+                or integer("source_stop_sample") <= integer("source_start_sample")
+                or row.get("marker_disposition") not in {
+                    "complete", "automatic_clean", "retain_full_occurrence", "use_verified_contiguous_span",
+                }):
+            raise SpectralEligibilityError("Contradictory approved epoch crop or disposition.")
+        if "marker_retained_count" in row and integer("marker_retained_count") != integer("n55"):
+            raise SpectralEligibilityError("Contradictory approved epoch marker count.")
+        identity = (row.get("approved_span_fingerprint"), row.get("target_start_sample"))
+        if identity in seen:
+            raise SpectralEligibilityError("Duplicate approved epoch in one recording.")
+        seen.add(identity)
+
+
 def _amplitude_spectrum(
     averaged_microvolts: np.ndarray, sampling_rate_hz: float,
 ) -> tuple[np.ndarray, np.ndarray]:
@@ -994,36 +1044,19 @@ def post_process(app: Any, condition_labels_present: List[str]) -> None:
                         object_index=data_idx + 1,
                     )
                 num_channels, num_times = avg_data.shape
-                # ...
+                channel_keys = {str(name).strip().casefold() for name in current_ch_names_from_obj}
+                if "" in channel_keys or len(channel_keys) != num_channels:
+                    raise SpectralEligibilityError("Each retained EEG channel must have one unique name.")
                 ordered_electrode_names_for_df = []
 
                 if resolve_recording_contract(
                     app.settings if isinstance(getattr(app, "settings", None), dict) else {}
                 ).recorded_channel_geometry:
                     ordered_electrode_names_for_df = current_ch_names_from_obj
-                elif num_channels == len(DEFAULT_ELECTRODE_NAMES_64) and set(
-                    current_ch_names_from_obj
-                ) == set(DEFAULT_ELECTRODE_NAMES_64):
-                    ordered_electrode_names_for_df = [
-                        name
-                        for name in DEFAULT_ELECTRODE_NAMES_64
-                        if name in current_ch_names_from_obj
-                    ]
-                    name_to_idx_map = {
-                        name: i for i, name in enumerate(current_ch_names_from_obj)
-                    }
-                    reorder_indices = [
-                        name_to_idx_map[name] for name in ordered_electrode_names_for_df
-                    ]
-                    avg_data = avg_data[reorder_indices, :]
-                    app.log(
-                        f"    Standardized channel order to {len(ordered_electrode_names_for_df)} channels."
-                    )
                 elif num_channels == len(DEFAULT_ELECTRODE_NAMES_64):
-                    app.log(
-                        f"    Warn: Found {num_channels} channels, names don't match default. Using default order/names."
-                    )
-                    ordered_electrode_names_for_df = DEFAULT_ELECTRODE_NAMES_64
+                    avg_data = avg_data[_biosemi64_indices(current_ch_names_from_obj), :]
+                    ordered_electrode_names_for_df = list(DEFAULT_ELECTRODE_NAMES_64)
+                    app.log(f"    Standardized channel order to {num_channels} channels.")
                 else:
                     app.log(
                         f"    Warn: Found {num_channels} channels. Using actual names/order."
@@ -1037,8 +1070,9 @@ def post_process(app: Any, condition_labels_present: List[str]) -> None:
                     num_channels != final_num_channels
                     or ordered_electrode_names_for_df != final_electrode_names_ordered
                 ):
-                    app.log("    Error: Channel mismatch. Skipping object.")
-                    continue
+                    raise SpectralEligibilityError(
+                        "Inconsistent EEG channels across objects. A partial average is not permitted."
+                    )
 
                 sfreq = (
                     data_object.info["sfreq"]
@@ -1117,6 +1151,10 @@ def post_process(app: Any, condition_labels_present: List[str]) -> None:
                     metadata_started = perf_counter()
                     md = data_object.metadata
                     crop_modes = [m for m in md.get("crop_mode", pd.Series(dtype=object)).dropna().astype(str).tolist() if m]
+                    if "project_marker_plan_target_grid_v2" in crop_modes:
+                        _validate_target_epoch_metadata(
+                            md, len(ep_data), num_times, sfreq, frequency_protocol.oddball_rate_hz,
+                        )
                     supported_crop_modes = {
                         "55_onbin",
                         "project_marker_plan_target_grid_v2",
@@ -1312,11 +1350,7 @@ def post_process(app: Any, condition_labels_present: List[str]) -> None:
                         full_snr_max_frequency,
                         float(fft_frequencies[-1]),
                     )
-                    full_snr_grid = np.arange(
-                        0.5,
-                        full_snr_max_freq + 0.01,
-                        0.01,
-                    )
+                    full_snr_grid = _full_snr_grid(full_snr_max_freq)
                     highest_full_snr_frequency = (
                         float(full_snr_grid[-1])
                         if len(full_snr_grid)
@@ -1571,6 +1605,18 @@ def post_process(app: Any, condition_labels_present: List[str]) -> None:
                 del data_eeg
                 gc.collect()
 
+        if 0 < valid_data_count < len(data_list):
+            reason = (
+                f"Only {valid_data_count} of {len(data_list)} objects for "
+                f"{cond_label_from_keys} were valid. A partial average is not permitted."
+            )
+            export_receipts.append(
+                _blocked_export_receipt(
+                    app, pid=pid, condition_label=cond_label_from_keys,
+                    path=full_excel_path, stage="spectral_eligibility", reason=reason,
+                )
+            )
+            raise SpectralEligibilityError(reason)
         if valid_data_count > 0 and final_electrode_names_ordered:
             if condition_eligibility is None:
                 raise SpectralEligibilityError(
@@ -1656,7 +1702,7 @@ def post_process(app: Any, condition_labels_present: List[str]) -> None:
             if full_snr_avg is not None and full_snr_frequencies is not None:
                 full_snr_dataframe_started = perf_counter()
                 max_freq = min(full_snr_max_frequency, float(fft_frequencies[-1]))
-                freq_grid = np.arange(0.5, max_freq + 0.01, 0.01)
+                freq_grid = _full_snr_grid(max_freq)
 
                 interp_snr = np.zeros((full_snr_avg.shape[0], len(freq_grid)))
                 for ch_idx in range(full_snr_avg.shape[0]):

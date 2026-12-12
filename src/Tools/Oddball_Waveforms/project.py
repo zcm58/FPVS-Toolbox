@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from multiprocessing import get_context
 from pathlib import Path
 
+from Main_App.io.recording_sources import recording_revision
 from Main_App.processing.condition_interpolation_executor import (
     ConditionInterpolationProcessingRequired,
     _load_snapshot as load_condition_interpolation_run_snapshot,
@@ -13,6 +14,7 @@ from Main_App.processing.condition_interpolation_executor import (
 from Main_App.processing.condition_interpolation_state import require_no_pending_condition_interpolation
 from Main_App.processing.oddball_recording import RecordingSelection
 from Main_App.processing.processing_ledger import load_ledger, raw_file_metadata
+from Main_App.processing.recording_condition_outcomes import require_indexed_condition_outputs
 from Main_App.processing.roi_coverage import (
     ROI_COVERAGE_LEDGER_KEY, ROI_COVERAGE_STAGE_FINAL, ROI_COVERAGE_STAGE_PRE_REVIEW, RoiCoverageLedger,
 )
@@ -40,6 +42,7 @@ def inventory(root, *, load_regions=True):
         ) from exc
     index = load_project_dataset_index(root)
     processing_ledger = load_ledger(root)
+    require_indexed_condition_outputs(index, processing_ledger)
     ledger = processing_ledger["entries"]
     if len({r["processing_id"] for r in snapshot["records"]}) != len(snapshot["records"]):
         raise ValueError("Duplicate recording identity in reviewed processing inputs.")
@@ -68,7 +71,10 @@ def inventory(root, *, load_regions=True):
             raise ValueError(f"Ambiguous processed condition for {owner}: {w.condition}")
         if any(entry.get(k) != v for k, v in record["raw_file_identity"].items()):
             raise ValueError(f"{owner}: raw recording identity differs from the completed processing ledger.")
-        cells[key] = {**record, "companions": entry.get("recording_sources")}
+        cells[key] = {
+            **record, "companions": entry.get("recording_sources"),
+            "processed_revision": entry.get("source_revision"),
+        }
         channels.update(entry.get("geometry", {}).get("retained_scalp_channels", ()))
     if not cells:
         raise ValueError("Run Processing to prepare reviewed waveform inputs for this project.")
@@ -86,9 +92,11 @@ def inventory(root, *, load_regions=True):
 def source_matches(record):
     source = Path(record["info"]["path"])
     identity = raw_file_metadata(source)
-    if any(identity.get(k) != v for k, v in record["raw_file_identity"].items()) or (
-        record.get("companions") != identity.get("recording_sources")
-    ):
+    revision = recording_revision(source)
+    if (any(identity.get(k) != v for k, v in record["raw_file_identity"].items())
+            or record.get("companions") != identity.get("recording_sources")
+            or any(record.get(key) is not None and record[key] != revision
+                   for key in ("source_revision", "processed_revision"))):
         raise ValueError(f"{source.name} has changed since marker review. Refresh Processing.")
     return source
 
@@ -118,6 +126,20 @@ def prepare(root, selected, regions, options, cancelled, progress):
                 prepare_waveform_recording, root, path, settings, snapshot["event_map"], request
             ).result()
             source_matches(record)
+            # Missing sensors and rejected occurrences are explicit outcomes.
+            # A mislabeled or absent condition must never silently shrink a plot.
+            expected = {(label, roi) for label in conditions for roi in regions}
+            accounted = {(run.condition, run.roi) for run in result["traces"]}
+            for omission in result["omitted"]:
+                if omission.get("reason") == "excluded occurrence":
+                    accounted.update((omission["condition"], roi) for roi in regions)
+                else:
+                    accounted.add((omission["condition"], omission["region"]))
+            if expected != accounted:
+                raise ValueError(
+                    f"{owner}: waveform results disagree with the selected conditions "
+                    f"and regions {sorted(expected ^ accounted)}. Refresh Processing."
+                )
             runs.extend(result["traces"])
             omitted.extend(result["omitted"])
     if cancelled.is_set():

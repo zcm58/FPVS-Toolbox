@@ -1750,6 +1750,44 @@ def build_pre_review_roi_coverage(
     return coverage
 
 
+def _preprocessing_omissions(root: Path, outcomes: RecordingConditionOutcomeLedger) -> list[str]:
+    """Resolve explicit preprocessing decisions at the exact source-cell grain.
+
+    These decisions are separate from the subsequent frequency review. A late
+    omission never excuses an unvalidated source or changes its measurements.
+    """
+    from Main_App.projects import load_project_manifest_for_dataset_path
+    from Main_App.projects.preprocessing_settings import normalize_preprocessing_exclusions
+
+    if not (root / "project.json").is_file():
+        return []
+    manifest = load_project_manifest_for_dataset_path(root) or {}
+    settings = manifest.get("preprocessing", {})
+    if not isinstance(settings, Mapping):
+        raise RoiCoverageGateError("Invalid preprocessing settings for ROI release.")
+    try:
+        exclusions = normalize_preprocessing_exclusions(settings)
+    except ValueError as exc:
+        raise RoiCoverageGateError(str(exc)) from exc
+    participants = _decision_set(exclusions["manual_excluded_participants"])
+    recordings = _decision_set(exclusions["manual_excluded_recordings"])
+    by_person = exclusions["manual_excluded_participant_conditions"]
+    by_recording = exclusions["manual_excluded_recording_conditions"]
+    people_pairs = {(pid.casefold(), name.casefold()) for pid, names in by_person.items() for name in names}
+    recording_pairs = {(rid.casefold(), name.casefold()) for rid, names in by_recording.items() for name in names}
+    omitted = []
+    for cell in outcomes.cells:
+        if cell.status not in {CELL_READY, CELL_PARTIALLY_RETAINED}:
+            continue
+        person = cell.participant_id.casefold()
+        recording = cell.processing_id.casefold()
+        condition = cell.condition_label.casefold()
+        if (person in participants or recording in recordings
+                or (person, condition) in people_pairs or (recording, condition) in recording_pairs):
+            omitted.append(cell.cell_id)
+    return sorted(omitted)
+
+
 def build_final_roi_coverage(
     project: Any,
     *,
@@ -1784,6 +1822,11 @@ def build_final_roi_coverage(
             "Final ROI coverage requires completed QC-03/QC-17 review decisions."
         )
     pre_by_id = {cell.cell_id.casefold(): cell for cell in pre_review_coverage.cells}
+    decision_payload = _decision_payload(frequency_decisions)
+    omitted_ids = _preprocessing_omissions(root, outcome_ledger)
+    if omitted_ids:
+        decision_payload["preprocessing_excluded_cell_ids"] = omitted_ids
+    omitted = set(omitted_ids)
     final_cells: list[RecordingConditionRoiCoverage] = []
     for outcome_cell in outcome_ledger.cells:
         pre_cell = pre_by_id[outcome_cell.cell_id.casefold()]
@@ -1797,6 +1840,9 @@ def build_final_roi_coverage(
             condition_label=outcome_cell.condition_label,
             canonical_channels=pre_cell.source_evidence.expected_scalp_channels if isinstance(pre_cell.source_evidence.retained_scalp_identity, RecordedScalpIdentity) else BIOSEMI64_CHANNELS,
         )
+        if outcome_cell.cell_id in omitted:
+            downstream_excluded = True
+            reasons = (*reasons, "manual_preprocessing_exclusion")
         final_cells.append(
             RecordingConditionRoiCoverage(
                 cell_id=pre_cell.cell_id,
@@ -1828,7 +1874,7 @@ def build_final_roi_coverage(
         cells=tuple(final_cells),
         decision_fingerprint=decision_fingerprint,
         review_complete=True,
-        decision_payload=_decision_payload(frequency_decisions),
+        decision_payload=decision_payload,
     )
     _require_coverage_matrix(outcome_ledger, coverage)
     if persist:
@@ -1929,6 +1975,7 @@ def require_final_release_readiness(
         key in final_coverage.decision_payload
         for key in ("excluded_participant_conditions", "excluded_recording_conditions")
     )
+    omitted = set(final_coverage.decision_payload.get("preprocessing_excluded_cell_ids", ()))
     for cell in final_coverage.cells:
         if cell.outcome_status == CELL_BLOCKED:
             raise RoiCoverageGateError(
@@ -1952,7 +1999,7 @@ def require_final_release_readiness(
                 condition_label=cell.condition_label,
                 canonical_channels=cell.source_evidence.expected_scalp_channels if isinstance(cell.source_evidence.retained_scalp_identity, RecordedScalpIdentity) else BIOSEMI64_CHANNELS,
             )
-            if cell.downstream_cell_excluded != excluded:
+            if cell.downstream_cell_excluded != (excluded or cell.cell_id in omitted):
                 raise RoiCoverageGateError(
                     "Saved ROI coverage does not match the reviewed condition exclusions "
                     f"for {cell.recording_id}/{cell.condition_label}. "
@@ -2138,6 +2185,10 @@ def require_current_final_release(
     coverage = _roi_coverage_from_ledger(ledger, stage=ROI_COVERAGE_STAGE_FINAL)
     if coverage is None:
         raise RoiCoverageGateError("QC-21 final ROI coverage has not been recorded.")
+    if coverage.decision_payload.get("preprocessing_excluded_cell_ids", []) != _preprocessing_omissions(root, outcomes):
+        raise RoiCoverageGateError(
+            "Preprocessing exclusions differ from the saved ROI coverage. Rerun reviewed post-processing."
+        )
     expected_receipt = require_final_release_readiness(
         outcomes,
         coverage,
@@ -2180,7 +2231,11 @@ def require_project_final_release(
             _resolved_project_root(project_root), expected_decision_fingerprint=decisions.decision_fingerprint,
         )
     current_decision_payload = _decision_payload(decisions)
-    if current_decision_payload != dict(coverage.decision_payload):
+    # require_current_final_release checks the separate preprocessing evidence
+    # against the project. Only QC-17 decisions belong to this comparison.
+    saved_frequency_decisions = dict(coverage.decision_payload)
+    saved_frequency_decisions.pop("preprocessing_excluded_cell_ids", None)
+    if current_decision_payload != saved_frequency_decisions:
         raise RoiCoverageGateError(
             "QC-20 final release is stale because its durable QC-03/QC-17 "
             "decision evidence changed. Rerun reviewed post-processing."

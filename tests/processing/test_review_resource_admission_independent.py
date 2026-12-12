@@ -80,7 +80,7 @@ def test_permitted_admission_keeps_full_native_array_and_scientific_metadata_bit
     assert requests[0][4:] == (False, 0)
 
 
-def test_supported_resample_failure_requests_full_rate_credit_and_preserves_values(tmp_path, monkeypatch):
+def test_resample_failure_stops_before_requesting_scoring_credit(tmp_path, monkeypatch):
     source = tmp_path / "P001.bdf"
     source.write_bytes(b"Immutable source for the native resample-error route")
 
@@ -90,13 +90,9 @@ def test_supported_resample_failure_requests_full_rate_credit_and_preserves_valu
     monkeypatch.setattr(preprocess, "resample_raw", unavailable_resample)
     requests = []
     with threadpool_limits(limits=1):
-        before = _capture(source)
-        after = _capture(source, callback=lambda *request: requests.append(request))
-    assert after == before
-    assert len(requests) == 1
-    assert requests[0][:3] == (21, 1000, 20)
-    assert requests[0][3] > 0
-    assert requests[0][4:] == (False, 0)
+        with pytest.raises(RuntimeError, match="Injected native allocation failure"):
+            _capture(source, callback=lambda *request: requests.append(request))
+    assert requests == []
 
 
 def test_warm_native_checkpoint_still_observes_admission_before_scoring_copy(tmp_path):

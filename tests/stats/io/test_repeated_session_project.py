@@ -259,3 +259,60 @@ def test_recording_pair_coverage_keeps_manifest_participants_without_rows(
     assert coverage.loc["birth_control", "n_complete_recording_pairs"] == 2
     assert coverage.loc["birth_control", "n_missing_visit_1_recording"] == 1
     assert coverage.loc["birth_control", "n_missing_visit_2_recording"] == 1
+
+
+@pytest.mark.parametrize("first, second", [("+01", "+1"), ("01", "1"), ("NA", "N/A")])
+def test_project_adapter_retains_literal_labels_and_never_creates_false_pairs(tmp_path, first, second):
+    root = _write_project(tmp_path / "Project")
+    rows = _audit_rows()
+    rows["Condition"] = rows["Visit Index"].map({1: first, 2: second})
+    rows["ROI"] = "003"
+    rows.loc[0, "Raw Summed BCA"] = float("nan")
+    rows.loc[0, "Current Toolbox Exclusion"] = "Yes"
+    source = root / "audit.xlsx"
+    rows.to_excel(source, sheet_name=ROI_LONG_SHEET, index=False, engine="openpyxl")
+
+    loaded = load_repeated_session_project_data(root, analysis_ready_workbook=source)
+    assert {(item.condition, item.roi) for item in loaded.available_outcomes} == {
+        (first, "003"), (second, "003"),
+    }
+    assert loaded.data.iloc[0].excluded and pd.isna(loaded.data.iloc[0].summed_bca_uv)
+    results = analyze_repeated_session_project(loaded, outcomes=loaded.available_outcomes)
+    assert set(results.primary_results["n_pairs_group_a"]) == {0}
+    assert set(results.primary_results["n_pairs_group_b"]) == {0}
+    assert set(results.primary_results["inference_status"]) == {"not_estimable"}
+
+
+@pytest.mark.parametrize("ids", [("001", "002", "003", "004"), ("NA", "N/A", "True", "False")])
+def test_project_adapter_retains_literal_manifest_ids(tmp_path, ids):
+    root = _write_project(tmp_path / "Project")
+    path = root / "project.json"
+    manifest = json.loads(path.read_text(encoding="utf-8"))
+    rows = _audit_rows()
+    mapping = dict(zip(manifest["participants"], ids))
+    manifest["participants"] = {mapping[key]: info for key, info in manifest["participants"].items()}
+    for item in manifest["recordings"].values():
+        item["participant_id"] = mapping[item["participant_id"]]
+    path.write_text(json.dumps(manifest), encoding="utf-8")
+    rows["PID"] = rows["PID"].map(mapping)
+    source = root / "audit.xlsx"
+    rows.to_excel(source, sheet_name=ROI_LONG_SHEET, index=False, engine="openpyxl")
+
+    loaded = load_repeated_session_project_data(root, analysis_ready_workbook=source)
+    assert set(loaded.data.participant_id) == set(ids)
+
+
+@pytest.mark.parametrize("column, value, message", [
+    ("Condition", "", "condition values must be non-empty"),
+    ("Raw Summed BCA", "unknown", "summed_bca_uv must be numeric"),
+    ("Visit Index", "??", "visit_index must contain"),
+    ("QC Flag", "unknown", "Expected a Yes/No"),
+])
+def test_literal_reader_still_rejects_malformed_audit_rows(tmp_path, column, value, message):
+    root = _write_project(tmp_path / "Project")
+    rows = _audit_rows().astype(object)
+    rows.loc[0, column] = value
+    path = root / "audit.xlsx"
+    rows.to_excel(path, sheet_name=ROI_LONG_SHEET, index=False, engine="openpyxl")
+    with pytest.raises(ValueError, match=message):
+        load_repeated_session_project_data(root, analysis_ready_workbook=path)

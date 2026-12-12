@@ -1014,6 +1014,30 @@ def normalize_manual_excluded_recording_conditions(
     return normalize_manual_excluded_participant_conditions(value)
 
 
+_EXCLUSION_NORMALIZERS = {
+    _MANUAL_EXCLUDED_PARTICIPANTS: normalize_manual_excluded_participants,
+    _MANUAL_EXCLUDED_RECORDINGS: normalize_manual_excluded_recordings,
+    _MANUAL_EXCLUDED_PARTICIPANT_CONDITIONS: normalize_manual_excluded_participant_conditions,
+    _MANUAL_EXCLUDED_RECORDING_CONDITIONS: normalize_manual_excluded_recording_conditions,
+}
+
+
+def normalize_preprocessing_exclusions(settings: Mapping[str, Any]) -> dict[str, Any]:
+    """Read the four omission scopes without validating unrelated hardware settings."""
+    result: dict[str, Any] = {}
+    for field in _FIELDS:
+        if field.type not in _EXCLUSION_NORMALIZERS:
+            continue
+        try:
+            result[field.name] = _EXCLUSION_NORMALIZERS[field.type](
+                _first_value(settings, field.aliases)
+            )
+        except ValueError as exc:
+            key = next((key for key in field.aliases if key in settings), field.name)
+            raise ValueError(f"Invalid preprocessing setting '{key}': {exc}") from exc
+    return result
+
+
 def is_participant_condition_excluded(
     exclusions: Mapping[str, Iterable[str]] | None,
     participant_id: str,
@@ -1140,18 +1164,8 @@ def normalize_preprocessing_settings(
             normalized[field.name] = normalize_manual_removed_electrodes_map(raw_value)
         elif field.type == _MANUAL_REMOVED_ELECTRODES_BY_RECORDING:
             normalized[field.name] = normalize_manual_removed_electrodes_map(raw_value)
-        elif field.type == _MANUAL_EXCLUDED_PARTICIPANTS:
-            normalized[field.name] = normalize_manual_excluded_participants(raw_value)
-        elif field.type == _MANUAL_EXCLUDED_RECORDINGS:
-            normalized[field.name] = normalize_manual_excluded_recordings(raw_value)
-        elif field.type == _MANUAL_EXCLUDED_PARTICIPANT_CONDITIONS:
-            normalized[field.name] = (
-                normalize_manual_excluded_participant_conditions(raw_value)
-            )
-        elif field.type == _MANUAL_EXCLUDED_RECORDING_CONDITIONS:
-            normalized[field.name] = (
-                normalize_manual_excluded_recording_conditions(raw_value)
-            )
+        elif field.type in _EXCLUSION_NORMALIZERS:
+            normalized[field.name] = _EXCLUSION_NORMALIZERS[field.type](raw_value)
         elif field.type == _INTERPOLATION_BURDEN_REVIEW_DECISIONS:
             normalized[field.name] = normalize_interpolation_burden_review_decisions(
                 raw_value
@@ -1369,6 +1383,7 @@ __all__ = [
     "new_project_preprocessing_settings",
     "normalize_electrode_mapping_profile",
     "normalize_electrode_montage",
+    "normalize_preprocessing_exclusions",
     "normalize_preprocessing_settings",
     "removed_electrode_detection_choice_requires_confirmation",
     "removed_electrode_detection_choice_was_saved",

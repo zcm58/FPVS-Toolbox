@@ -14,7 +14,10 @@ class RegionPlot:
         ax.axhline(0, color=".7", lw=0.7)
         for name, (mean, sem, *_) in curves.items():
             color, style = styles[name]
-            (line,) = ax.plot(times, mean * 1e6, color=color, ls=style, label=name)
+            (line,) = ax.plot(
+                times, mean * 1e6, color=color, ls=style, label=name,
+                marker="o" if len(times) == 1 else None,
+            )
             band = None
             if sem is not None:
                 band = ax.fill_between(times, (mean - sem) * 1e6, (mean + sem) * 1e6, color=color, alpha=0.15)
@@ -51,7 +54,7 @@ class RegionPlot:
         if self.ax.legend_:
             self.ax.legend_.remove()
         if legend and 0 < len(visible) <= 8:
-            self.ax.legend(handles=visible, loc="lower right", fontsize="small")
+            self.ax.legend(visible, [line.get_label() for line in visible], loc="lower right", fontsize="small")
         self.empty.set_visible(not visible)
         for enabled, artists in zip(overlays, self.guide_artists):
             for artist in artists:

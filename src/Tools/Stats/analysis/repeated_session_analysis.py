@@ -24,6 +24,7 @@ from Tools.Stats.analysis.repeated_session_contracts import (
     SESSION_PHASE_AT_VISIT_TERM,
     RepeatedSessionInferenceContract,
 )
+from Tools.Stats.analysis.sample_moments import sample_mean_sd
 
 
 REPEATED_SESSION_ANALYSIS_SCHEMA_VERSION = "1.0.0"
@@ -758,10 +759,8 @@ def _welch_delta_statistics(
 ) -> dict[str, object]:
     n_a = int(values_a.size)
     n_b = int(values_b.size)
-    mean_a = float(np.mean(values_a)) if n_a else np.nan
-    mean_b = float(np.mean(values_b)) if n_b else np.nan
-    sd_a = float(np.std(values_a, ddof=1)) if n_a >= 2 else np.nan
-    sd_b = float(np.std(values_b, ddof=1)) if n_b >= 2 else np.nan
+    mean_a, sd_a = sample_mean_sd(values_a)
+    mean_b, sd_b = sample_mean_sd(values_b)
     difference = mean_a - mean_b if n_a and n_b else np.nan
     result: dict[str, object] = {
         "n_pairs_group_a": n_a,
@@ -841,8 +840,7 @@ def _paired_delta_statistics(
     alpha: float,
 ) -> dict[str, object]:
     n = int(values.size)
-    mean_delta = float(np.mean(values)) if n else np.nan
-    sd_delta = float(np.std(values, ddof=1)) if n >= 2 else np.nan
+    mean_delta, sd_delta = sample_mean_sd(values)
     result: dict[str, object] = {
         "n_complete_pairs": n,
         "mean_visit_1": float(np.mean(visit_1_values)) if n else np.nan,

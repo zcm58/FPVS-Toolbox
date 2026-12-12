@@ -130,7 +130,12 @@ def _write_expected_output_for_first_participant(plan) -> None:
         output_path.write_text("ok", encoding="utf-8")
 
 
-def test_disabled_raw_signal_screen_is_not_reported_as_passed(tmp_path):
+def test_disabled_raw_signal_screen_is_not_reported_as_passed(tmp_path, monkeypatch):
+    monkeypatch.setattr(
+        "Main_App.processing.qc_summary_export._review_flags_by_identity",
+        lambda _: {"p01": {"rare_burst": ["P10"], "high_amplitude": ["O2"],
+                           "spatial_outlier": ["O1"], "warning_rules": ["old"]}},
+    )
     project, infos = _project_with_raws(tmp_path)
     plan = classify_processing_inputs(project, infos[:1], _settings(), project.event_map)
     _write_expected_output_for_first_participant(plan)
@@ -151,6 +156,10 @@ def test_disabled_raw_signal_screen_is_not_reported_as_passed(tmp_path):
     for results in ([result], []):
         row = build_processing_qc_rows(project, plan, results)[0]
         assert row["Raw Baseline QC"] == "Not evaluated (disabled)"
+        assert row["Flagged Removed-Electrode Candidates (High Amplitude)"] == "None"
+        assert row["Flagged Removed-Electrode Candidates (Rare Burst)"] == "None"
+        assert row["Flagged Removed-Electrode Candidates (Spatial Consistency)"] == "None"
+        assert row["Raw QC Warnings"] == "None"
         assert row["Raw Baseline Median STD (uV)"] == "None"
 
 
@@ -918,3 +927,38 @@ def test_processing_qc_summary_treats_legacy_missing_condition_as_included(
 
     assert rows[0]["Missing Conditions"] == "Condition B"
     assert rows[0]["Preprocessing Status"] == "Not recorded (legacy result)"
+
+
+@pytest.mark.parametrize("current_source", ["audit", "ledger", "raw_channel_qc"])
+def test_current_empty_review_never_restores_previous_cache(tmp_path, current_source):
+    project, infos = _project_with_raws(tmp_path)
+    plan = classify_processing_inputs(project, infos[:1], _settings(), project.event_map)
+    raw = infos[0].path
+    prior = {
+        "removed_electrode_accepted_auto_flagged": ["O2"],
+        "removed_electrode_rejected_auto_flagged": ["P10"],
+        "removed_electrode_agreement_status": "partial",
+        "raw_qc_low_variance_channels": ["O2"],
+        "raw_qc_baseline_warning": True, "n_rejected": 2,
+    }
+    current = {
+        "removed_electrode_accepted_auto_flagged": [],
+        "removed_electrode_agreement_status": "Not evaluated (disabled)",
+        "raw_qc_low_variance_channels": [],
+        "raw_qc_baseline_warning": False,
+    }
+    cache = project.project_root / ".fpvs_cache" / "preprocessed"
+    cache.mkdir(parents=True, exist_ok=True)
+    (cache / "previous.json").write_text(json.dumps({
+        **prior, "payload": {"source_path": str(raw), "source_size": raw.stat().st_size,
+                             "source_mtime_ns": raw.stat().st_mtime_ns},
+    }), encoding="utf8")
+    entry = {"participant_id": "P01", "raw_file": str(raw),
+             "raw_size": raw.stat().st_size, "raw_mtime_ns": raw.stat().st_mtime_ns,
+             **(current if current_source == "ledger" else prior)}
+    results = [] if current_source == "ledger" else [{"file": str(raw), current_source: current}]
+    row, = build_processing_qc_rows(project, plan, results, ledger={"entries": {"P01": entry}})
+    assert row["Accepted FPVS Auto-Flagged Electrodes"] == "None"
+    assert row["Rejected FPVS Auto-Flagged Electrodes"] == "None"
+    assert row["Auto-Detected Removed Electrodes (Low SD)"] == "None"
+    assert row["Auto/Manual Removed-Electrode Agreement"] == "Not evaluated (disabled)"

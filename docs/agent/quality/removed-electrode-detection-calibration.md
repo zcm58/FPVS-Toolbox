@@ -245,3 +245,18 @@ recording. The rare-burst channel rule
 looks for the top-ranked STD outliers with STD at least 8,000 uV and compressed
 P2P99 or a very large full-window/P2P99 ratio; those channels are surfaced in
 preflight review and QC exports rather than silently interpolated.
+
+
+## Review evidence across reprocessing
+
+The current recording review supplies one set of decisions, even on a
+preprocessed cache hit. An empty selection clears the previous choice. Old cache
+sidecars cannot supply an acceptance, dismissal or manual addition. When a
+saved lead is hidden from suggestions, its persistent low-variance finding
+still counts toward automatic overlap. It remains a manual entry. With Auto
+disabled, agreement is **Not evaluated (disabled)** and no detector miss is
+inferred. These comparisons provide no independent proof of a disconnection.
+
+Confirming a removal requests interpolation. Dismissing a suggestion clears
+the physical-removal label. Automatic low-variance screening can still request
+interpolation. Check the actual interpolation outcome separately.

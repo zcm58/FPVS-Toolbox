@@ -29,13 +29,14 @@ from Main_App.processing.kurtosis_qc import (
     CURRENT_KURTOSIS_CORROBORATOR_REGISTRY, KURTOSIS_AUTHORITY_POLICY_VERSION,
     KURTOSIS_QC_METHOD_VERSION, KurtosisQCEvidence,
 )
+from Main_App.processing.preprocessed_cache_info import fir_requested
 from Main_App.processing.prepared_raw_codec import decode_state, encode_state, raw_state, restore_raw
 from Main_App.workers.review_resource_budget import admitted_checkpoint_snapshot
 
 logger = logging.getLogger(__name__)
-CHECKPOINT_VERSION = "prepared_kurtosis_float64_v2_native_threads"
+CHECKPOINT_VERSION = "prepared_kurtosis_float64_v3_reference_grid"
 _PREFIX_STATE_KEYS = (
-    "_fpvs_initial_ref_ok", "_fpvs_initial_ref_pair",
+    "_fpvs_initial_ref_ok", "_fpvs_initial_ref_pair", "_fpvs_fir_applied",
     "_fpvs_fft_multinotch_requested_centers_hz", "_fpvs_fft_multinotch_applied_centers_hz",
     "_fpvs_fft_multinotch_skipped_centers", "_fpvs_realized_analysis_span_plan",
     "_fpvs_analysis_scoring_sample_count", "_fpvs_geometry",
@@ -302,6 +303,9 @@ def load_checkpoint(identity: CheckpointIdentity | None, *, should_cancel=None,
         raw, state = restored
         evidence = state["evidence"]
         if _stat(identity.source) != identity.source_stat or (should_cancel and should_cancel()):
+            raw.close()
+            return None
+        if settings is not None and fir_requested(settings) and state["params"].get("_fpvs_fir_applied") is not True:
             raw.close()
             return None
         if read_raw_eeg_geometry(raw) != state["params"]["_fpvs_geometry"]:

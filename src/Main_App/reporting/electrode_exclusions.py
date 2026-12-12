@@ -134,7 +134,12 @@ def build_electrode_exclusions(project, plan, entries: Mapping, dataset_id: str,
             ):
                 raise ValueError("A recording differs from the reviewed Studio visit. Review the cohort again.")
             source, execution = "completed_session", key
-            studio_channels = electrode_labels(visit.get("manual_removed_electrodes"))
+            labels = visit.get("manual_removed_electrodes")
+            # Studio historically used a lone N/A for missing evidence. Keep
+            # malformed mixed lists invalid and never rewrite the source visit.
+            if not (isinstance(labels, (list, tuple)) and len(labels) == 1
+                    and isinstance(labels[0], str) and labels[0].strip().casefold() == "n/a"):
+                studio_channels = electrode_labels(labels)
         output.append(
             {
                 **identity,

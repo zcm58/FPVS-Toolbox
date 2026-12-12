@@ -17,6 +17,7 @@ from Main_App.processing.spectral_eligibility import (
     resolve_spectral_eligibility,
 )
 from Main_App.projects.frequency_protocol import FrequencyProtocol
+from tests.processing.processed_signal_fixture import finish_signal_fixture
 
 
 def _cache_case(tmp_path, *, high_pass=0.1, low_pass=50.0, sfreq=256.0):
@@ -24,18 +25,20 @@ def _cache_case(tmp_path, *, high_pass=0.1, low_pass=50.0, sfreq=256.0):
     source.write_bytes(b"Synthetic source identity")
     project = tmp_path / "Project"
     settings = {
-        "stim_channel": "Status", "max_idx_keep": 1,
+        "stim_channel": "Status", "max_idx_keep": 2,
         "high_pass": high_pass, "low_pass": low_pass, "downsample_rate": sfreq,
+        "_fpvs_fir_applied": True,  # Synthetic output of a completed FIR stage.
     }
-    values = np.zeros((2, 256), dtype=np.float64)
+    values = np.zeros((3, 256), dtype=np.float64)
     values[0] = np.linspace(-30e-6, 25e-6, values.shape[1])
     raw = mne.io.RawArray(
-        values, mne.create_info(["Fp1", "Status"], sfreq, ["eeg", "stim"]), verbose=False,
+        values, mne.create_info(["Fp1", "AF7", "Status"], sfreq, ["eeg", "eeg", "stim"]), verbose=False,
     )
     raw.set_montage(mne.channels.make_standard_montage("biosemi64"))
     with raw.info._unlock():
         raw.info["highpass"] = high_pass
         raw.info["lowpass"] = low_pass
+    finish_signal_fixture(raw, settings)
     kwargs = {"file_path": source, "settings": settings, "project_root": project, "mne_module": mne}
     assert process_runner._store_preprocessed_cache(
         raw=raw, audit_before={"original": True}, n_rejected=0, **kwargs,
@@ -223,7 +226,7 @@ def test_legacy_single_precision_cache_misses_before_float64_rebuild(tmp_path, m
         loaded.close()
 
 
-def test_acquisition_skip_keeps_default_fif_buffer(tmp_path, monkeypatch):
+def test_acquisition_skip_cannot_write_a_preprocessed_cache(tmp_path, monkeypatch):
     raw, kwargs, _key, _fif_path, _meta_path = _cache_case(tmp_path)
     raw.set_annotations(mne.Annotations([0.25], [0.125], ["Bad_Acq_Skip"]))
     save = process_runner.save_raw_fif
@@ -234,11 +237,10 @@ def test_acquisition_skip_keeps_default_fif_buffer(tmp_path, monkeypatch):
         return save(raw, path, buffer_size_sec=buffer_size_sec, **kwargs)
 
     monkeypatch.setattr(process_runner, "save_raw_fif", observe_save)
-    with pytest.warns(RuntimeWarning, match="Acquisition skips"):
-        assert process_runner._store_preprocessed_cache(
-            raw=raw, audit_before={}, n_rejected=0, **kwargs,
-        ) == "stored"
-    assert buffer_sizes == [None]
+    assert process_runner._store_preprocessed_cache(
+        raw=raw, audit_before={}, n_rejected=0, **kwargs,
+    ) == "write_error"
+    assert buffer_sizes == []
 
 
 def test_cache_does_not_certify_mismatched_cold_filter_info(tmp_path):

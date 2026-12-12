@@ -413,6 +413,45 @@ def test_frequency_domain_qc_sync_clears_stale_automatic_exclusions(tmp_path):
     ) == synced["review_evidence"]
 
 
+def test_late_whole_participant_exclusion_updates_qc_and_harmonic_cohort(tmp_path):
+    from Main_App.processing.harmonic_selection_qc import resolve_processing_harmonic_selection_inputs
+    from Main_App.processing.processing_ledger import save_ledger
+    from Main_App.processing.roi_coverage import RoiCoverageGateError
+    from Main_App.projects import load_project_dataset_index
+
+    project = _make_project(tmp_path)
+    root = project.project_root
+    save_ledger(root, {"entries": {pid: {"status": "completed"} for pid in ("P1", "P2")}})
+    before = load_project_dataset_index(root)
+    original = run_frequency_domain_qc_review(project, dataset_index=before)
+    assert original["subjects"] == ["P1", "P2"]
+    assert original["flags"]
+
+    project.update_preprocessing({**project.preprocessing, "manual_excluded_participants": ["p1"]})
+    project.save()
+    inputs = resolve_processing_harmonic_selection_inputs(project)
+    assert inputs.subjects == ("P2",)
+    assert set(inputs.subject_data) == {"P2"}
+    assert inputs.preprocessing_excluded_cells == {("p1", "conda"), ("p1", "condb")}
+    with pytest.raises(RoiCoverageGateError, match="stale"):
+        run_frequency_domain_qc_review(project, dataset_index=before)
+    after = run_frequency_domain_qc_review(project)
+    assert after["subjects"] == ["P2"]
+    assert after["conditions"] == ["CondA", "CondB"]
+    assert len(after["source_workbooks"]) == 2
+    assert after["source_fingerprint"] != original["source_fingerprint"]
+    assert after["flags"] == []
+    assert after["qc_complete"]
+    assert active_frequency_domain_exclusions(root).manual_excluded_participants == frozenset()
+
+    project.update_preprocessing({**project.preprocessing, "manual_excluded_participants": []})
+    project.save()
+    restored = run_frequency_domain_qc_review(project)
+    assert restored["subjects"] == original["subjects"]
+    assert restored["source_fingerprint"] == original["source_fingerprint"]
+    assert restored["flags"]
+
+
 def test_condition_electrode_decision_does_not_widen_to_other_condition(tmp_path):
     project = _make_project(tmp_path)
     project.update_experimental_qc_settings(
@@ -1143,3 +1182,38 @@ def _decisions(report, decision: str, *, reason: str = ""):
         }
         for item in report["review_findings"]
     }
+
+
+@pytest.mark.parametrize("exclude_all", [False, True])
+def test_preprocessing_exclusion_reconciles_exact_source_keys(tmp_path, monkeypatch, exclude_all):
+    project = _make_project(tmp_path)
+    omitted = ["P1", "P2"] if exclude_all else ["P1"]
+    settings = dict(project.preprocessing)
+    settings["manual_excluded_participant_conditions"] = {pid: ["CondA"] for pid in omitted}
+    project.update_preprocessing(settings)
+    project.save()
+    context = frequency_qc._IndependentQcContext(
+        source_identity={"status": "current", "fingerprint": "source-fingerprint"},
+        cells={
+            (pid.casefold(), condition.casefold()): {
+                "participant_id": pid, "recording_id": pid, "condition_label": condition,
+                "source_evidence": {"expected_scalp_channels": ["O2", "Pz"]},
+            }
+            for pid in ("P1", "P2") for condition in ("CondA", "CondB")
+        },
+        processing_entries={},
+    )
+    monkeypatch.setattr(frequency_qc, "_load_independent_qc_context", lambda _root, **_options: context)
+    original = frequency_qc._provisional_harmonics
+    calls = []
+
+    def capture(**kwargs):
+        calls.append(kwargs)
+        return original(**kwargs)
+
+    monkeypatch.setattr(frequency_qc, "_provisional_harmonics", capture)
+    report = run_frequency_domain_qc_review(project)
+    expected = set(context.cells) - {(pid.casefold(), "conda") for pid in omitted}
+    assert set(calls[0]["expected_scalp_channels_by_subject_condition"]) == expected
+    assert report["conditions"] == (["CondB"] if exclude_all else ["CondA", "CondB"])
+    assert report.get("conditions_removed_by_preprocessing", []) == (["CondA"] if exclude_all else [])

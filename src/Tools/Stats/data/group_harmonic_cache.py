@@ -8,7 +8,7 @@ import json
 import logging
 import math
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -26,6 +26,8 @@ from Main_App.projects.frequency_protocol import (
 )
 from Main_App.processing.harmonic_settings import (
     DVPolicySettings,
+    GROUP_SIGNIFICANT_ELECTRODE_SCOPE_FROZEN,
+    frozen_selection_matches,
     HARMONIC_PROFILE_FIXED_ID,
     HARMONIC_PROFILE_LEGACY_ID,
     LOCKED_ODDBALL_FREQUENCY_HZ,
@@ -111,6 +113,14 @@ class GroupHarmonicCacheRequest:
     project_processing_signature: dict[str, object]
     project_processing_signature_hash: str
     ledger_warnings: tuple[str, ...] = ()
+
+    def with_calculation_constraints(self, **constraints: object) -> GroupHarmonicCacheRequest:
+        """Separate a constrained request from the project's canonical selection."""
+        identity = {
+            **self.fingerprint,
+            "calculation_constraints_hash": _hash_payload(constraints),
+        }
+        return replace(self, fingerprint=identity, cache_key=_hash_payload(identity))
 
     def matches_scientific_inputs(self, other: GroupHarmonicCacheRequest) -> bool:
         """Apply the same ordering and workflow compatibility as durable lookup."""
@@ -250,6 +260,13 @@ def build_group_harmonic_cache_request(
         "electrode_scope": str(settings.group_significant_electrode_scope),
         "summation_method": str(settings.group_significant_summation_method),
     }
+    # Frozen Legacy selections do not derive their mask from ROI definitions.
+    # Keep the historical cache identity for unfrozen Legacy workflows.
+    if (
+        settings.harmonic_selection_profile != HARMONIC_PROFILE_LEGACY_ID
+        or settings.group_significant_electrode_scope == GROUP_SIGNIFICANT_ELECTRODE_SCOPE_FROZEN
+    ):
+        stats_settings["selection_electrodes"] = list(settings.group_significant_selection_electrodes)
     if settings.harmonic_selection_profile != HARMONIC_PROFILE_LEGACY_ID:
         if not repeated_session:
             selection_inputs.update(
@@ -262,9 +279,6 @@ def build_group_harmonic_cache_request(
                     settings.harmonic_selection_profile_version
                 ),
                 "pooling_method": settings.profile.pooling_method,
-                "selection_electrodes": list(
-                    settings.group_significant_selection_electrodes
-                ),
             }
         )
         if repeated_session and settings.harmonic_selection_profile != HARMONIC_PROFILE_FIXED_ID:
@@ -394,7 +408,12 @@ def lookup_cached_group_harmonic_selection(
     entries = cache.get("entries")
     if not isinstance(entries, Mapping):
         return GroupHarmonicCacheLookup(hit=None, reason="No saved group-significant harmonics.")
-    exact_hit = _cache_hit_from_entry(request.cache_key, entries.get(request.cache_key))
+    requested = request.fingerprint.get("stats_settings")
+    if not isinstance(requested, Mapping):
+        return GroupHarmonicCacheLookup(hit=None, reason="Missing harmonic selection settings.")
+    exact_hit = _cache_hit_from_entry(
+        request.cache_key, entries.get(request.cache_key), requested,
+    )
     if exact_hit is not None:
         return GroupHarmonicCacheLookup(
             hit=exact_hit,
@@ -415,7 +434,7 @@ def lookup_cached_group_harmonic_selection(
             != current_scientific_fingerprint
         ):
             continue
-        compatible_hit = _cache_hit_from_entry(str(saved_key), candidate)
+        compatible_hit = _cache_hit_from_entry(str(saved_key), candidate, requested)
         if compatible_hit is not None:
             return GroupHarmonicCacheLookup(
                 hit=compatible_hit,
@@ -434,11 +453,14 @@ def lookup_cached_group_harmonic_selection(
 def _cache_hit_from_entry(
     cache_key: str,
     entry: object,
+    requested: Mapping[str, object],
 ) -> GroupHarmonicCacheHit | None:
     if not isinstance(entry, Mapping):
         return None
     selection_metadata = entry.get("selection_metadata")
-    if not isinstance(selection_metadata, Mapping):
+    if not isinstance(selection_metadata, Mapping) or not frozen_selection_matches(
+        requested.get("electrode_scope"), requested.get("selection_electrodes"), selection_metadata,
+    ):
         return None
     return GroupHarmonicCacheHit(
         cache_key=str(cache_key),

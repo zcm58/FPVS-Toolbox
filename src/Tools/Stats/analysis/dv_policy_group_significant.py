@@ -14,6 +14,7 @@ from types import BuiltinFunctionType
 from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional, Sequence
 
 import numpy as np
+from Tools.Stats.analysis.sample_moments import complete_roi_mean
 import pandas as pd
 
 from Main_App.processing.roi_settings import build_roi_definition_snapshot
@@ -240,7 +241,11 @@ class GroupSignificantHarmonicSelection:
             "pooling_method": self.pooling_method,
             "pooling_cells": [cell.to_metadata() for cell in self.pooling_cells],
             "pooling_cell_sample_sizes": {
-                f"{cell.group_id}::{cell.condition}": cell.participant_count
+                (
+                    f"{cell.group_id}::{cell.session_id}::{cell.condition}"
+                    if cell.session_id is not None
+                    else f"{cell.group_id}::{cell.condition}"
+                ): cell.participant_count
                 for cell in self.pooling_cells
             },
             "declared_group_ids": list(self.declared_group_ids),
@@ -443,6 +448,7 @@ class GroupSignificantSelectionCacheKey:
     declared_session_ids: tuple[str, ...] = ()
     eligible_harmonic_orders: tuple[int, ...] = ()
     spectral_eligibility_fingerprint: str | None = None
+    requires_scalp_membership: bool = False
     electrode_exclusions_by_subject_condition: tuple[
         tuple[str, str, tuple[str, ...]], ...
     ] = ()
@@ -702,6 +708,7 @@ def _group_significant_selection_cache_key(
                 ).items()
             )
         ),
+        requires_scalp_membership=expected_scalp_channels_by_subject_condition is not None,
         expected_scalp_channels_by_subject_condition=tuple(
             sorted(
                 (
@@ -1422,6 +1429,16 @@ def build_group_significant_harmonic_selection(
     if cache_request is not None and _on_cache_request is not None:
         _on_cache_request(cache_request)
     _log_project_cache_warnings(cache_request, log_func)
+    # Mirror the loader's condition-first, subject-fallback precedence in
+    # the in-memory key, including a deliberately empty cell override.
+    if resolved_electrode_exclusions:
+        for subject in subjects:
+            identity = str(subject).upper()
+            if identity in resolved_electrode_exclusions:
+                for condition in conditions:
+                    resolved_condition_electrode_exclusions.setdefault(
+                        (identity, str(condition).casefold()), resolved_electrode_exclusions[identity],
+                    )
     cache_key = _group_significant_selection_cache_key(
         subjects=subjects,
         conditions=conditions,
@@ -1442,6 +1459,8 @@ def build_group_significant_harmonic_selection(
         ),
         expected_scalp_channels_by_subject_condition=(
             resolved_expected_scalp_channels
+            if expected_scalp_channels_by_subject_condition is not None
+            else None
         ),
         project_processing_signature_hash=(
             cache_request.project_processing_signature_hash
@@ -1450,6 +1469,28 @@ def build_group_significant_harmonic_selection(
         ),
         cache_request=cache_request if _on_cache_request is not None else None,
     )
+    # Publication binds the released coverage and spectral domain in the
+    # processing input fingerprint. Provisional and direct calls may instead
+    # override the manifest. Never take their result from the final disk slot
+    # (or let them write into it) solely because the same workbooks were used.
+    if cache_request is not None and _on_cache_request is None and (
+        electrode_exclusions_by_subject
+        or electrode_exclusions_by_subject_condition
+        or expected_scalp_channels_by_subject_condition is not None
+        or eligible_harmonic_orders is not None
+        or spectral_eligibility_fingerprint
+        or participant_group_ids
+        or declared_group_ids
+    ):
+        cache_request = cache_request.with_calculation_constraints(
+            exclusions=cache_key.electrode_exclusions_by_subject_condition,
+            scalp=cache_key.expected_scalp_channels_by_subject_condition,
+            requires_scalp_membership=cache_key.requires_scalp_membership,
+            orders=cache_key.eligible_harmonic_orders,
+            eligibility=cache_key.spectral_eligibility_fingerprint,
+            groups=cache_key.group_assignments,
+            declared_groups=cache_key.declared_group_ids,
+        )
     if force_recalculate:
         log_func(
             "Forced harmonic recalculation requested; existing in-memory and "
@@ -3044,12 +3085,6 @@ def _plan_required_full_fft_columns(
     )
     canonical_domain = eligible_harmonic_orders is not None
     if canonical_domain:
-        if not canonical_orders:
-            raise RuntimeError(
-                "Canonical spectral eligibility contains no harmonics available for "
-                "standard local-Z selection. Regenerate the workbooks and inspect "
-                "their Spectral Eligibility sheets."
-            )
         harmonic_orders: Sequence[int] = canonical_orders
     else:
         max_limit = (
@@ -3061,13 +3096,17 @@ def _plan_required_full_fft_columns(
     excluded_base_indices: list[int] = []
     required_indices: set[int] = set()
     all_indices = {int(idx) for _freq, _column, idx in frequency_columns}
+    grid = _locked_full_fft_grid_identity(frequency_columns, oddball_frequency_hz=oddball)
 
     for harmonic_index in harmonic_orders:
         target_freq = _canonical_harmonic_frequency_for_index(
             harmonic_index,
             oddball,
         )
-        exact_match = _find_exact_frequency_column(frequency_columns, target_freq)
+        exact_match = _find_exact_frequency_column(
+            frequency_columns, target_freq,
+            target_bin=grid[0] * harmonic_index if grid is not None else None,
+        )
         if exact_match is None:
             if canonical_domain:
                 raise RuntimeError(
@@ -3250,6 +3289,14 @@ def _normalize_eligible_harmonic_orders(
         if order <= 0 or float(order) != float(value):
             raise RuntimeError("Eligible harmonic orders must be positive integers.")
         orders.add(order)
+    # An explicitly empty technical domain must stop before a cache lookup.
+    # Only a missing domain may use legacy workbook-derived candidates.
+    if not orders:
+        raise RuntimeError(
+            "Canonical spectral eligibility contains no harmonics available for "
+            "standard local-Z selection. Regenerate the workbooks and inspect "
+            "their Spectral Eligibility sheets."
+        )
     return tuple(sorted(orders))
 
 
@@ -3324,6 +3371,10 @@ def _preflight_required_full_fft_columns(
                 )
 
             workbook_frequency_columns = _parse_frequency_columns(header_columns)
+            # The reference header already passed the complete grid check.
+            # Equality includes every numeric label, original string and index.
+            if workbook_frequency_columns == required.frequency_columns:
+                continue
             workbook_grid = _locked_full_fft_grid_identity(
                 workbook_frequency_columns,
                 oddball_frequency_hz=required.oddball_frequency_hz,
@@ -3833,16 +3884,9 @@ def _aggregate_bca_for_all_rois(
                 f"ROI {roi_name!r} has a nonfinite computable selected-harmonic "
                 f"BCA value in {file_path}; partial harmonic sums are forbidden."
             )
-        bca_vals = df_roi.sum(axis=1, min_count=len(cols_to_sum))
-        bca_vals = pd.to_numeric(bca_vals, errors="coerce").replace([np.inf, -np.inf], np.nan)
-        if len(bca_vals) != len(roi_chans) or not np.isfinite(
-            bca_vals.to_numpy(dtype=float)
-        ).all():
-            raise RuntimeError(
-                f"ROI {roi_name!r} did not produce one finite complete-harmonic "
-                f"sum per configured electrode in {file_path}."
-            )
-        values[roi_name] = float(bca_vals.mean(skipna=False))
+        values[roi_name] = complete_roi_mean(
+            df_roi.to_numpy(dtype=float), len(roi_chans), roi=roi_name,
+        )
         if provenance_enabled:
             provenance[roi_name] = {
                 "source_file": file_path,
@@ -4003,6 +4047,10 @@ def _compute_noise_stats_for_planned_bin(
         noise_vals = np.asarray([value for _idx, value in used_pairs], dtype=float)
         max_idx = int(noise_vals.argmax())
         min_idx = int(noise_vals.argmin())
+        if max_idx == min_idx:
+            # Constant flanks still lose two distinct bins. The population
+            # variance remains zero, so this target has no defined local Z.
+            max_idx = len(used_pairs) - 1
         used_pairs = [
             pair
             for pair_index, pair in enumerate(used_pairs)
@@ -4115,14 +4163,19 @@ def _locked_full_fft_grid_identity(
     """Return the exact oddball-bin index and spacing for one valid FullFFT grid."""
 
     frequencies = [float(freq) for freq, _column, _idx in frequency_columns]
+    # Parsed columns are sorted by value. A swapped pair must not be repaired
+    # implicitly when the stored bin indices no longer match that ordering.
+    if any(idx != i for i, (_, _, idx) in enumerate(frequency_columns)):
+        return None
     if len(frequencies) < 2 or abs(frequencies[0]) > 5e-5:
         return None
 
     oddball_hz = float(oddball_frequency_hz)
+    displayed = float(f"{oddball_hz:.4f}")
     target_positions = [
         index
         for index, frequency in enumerate(frequencies)
-        if abs(frequency - oddball_hz) <= 5e-5
+        if frequency == displayed or abs(frequency - oddball_hz) <= 5e-5
     ]
     if len(target_positions) != 1 or target_positions[0] <= 0:
         return None
@@ -4130,7 +4183,9 @@ def _locked_full_fft_grid_identity(
     oddball_bin = int(target_positions[0])
     spacing_hz = oddball_hz / oddball_bin
     if any(
-        abs(frequency - index * spacing_hz) > 6e-5
+        not _frequency_isfinite(frequency)
+        or abs(frequency - index * spacing_hz) > 6e-5
+        or (index and frequency <= frequencies[index - 1])
         for index, frequency in enumerate(frequencies)
     ):
         return None
@@ -4140,7 +4195,20 @@ def _locked_full_fft_grid_identity(
 def _find_exact_frequency_column(
     frequency_columns: Sequence[tuple[float, str, int]],
     target_freq: float,
+    *,
+    target_bin: int | None = None,
 ) -> tuple[float, str, int] | None:
+    if target_bin is not None:
+        # Only a verified zero-based grid authorizes resolving a rounded
+        # workbook label. The eligible order fixes one integer FFT index.
+        if not 0 < target_bin < len(frequency_columns):
+            return None
+        freq, column, idx = frequency_columns[target_bin]
+        if idx == target_bin and (
+            abs(freq - target_freq) <= 1e-9 or column == f"{target_freq:.4f}_Hz"
+        ):
+            return freq, column, idx
+        return None
     for freq, column, idx in frequency_columns:
         if abs(float(freq) - float(target_freq)) <= 1e-9:
             return float(freq), str(column), int(idx)

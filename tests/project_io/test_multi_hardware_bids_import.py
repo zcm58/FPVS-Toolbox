@@ -116,6 +116,19 @@ def test_mobile_bids_cache_key_includes_explicit_event_policy(tmp_path):
     assert second.manifest_path != first.manifest_path
 
 
+@pytest.mark.parametrize("onset", ["+0.1", "+2"])
+def test_mobile_bids_rejects_native_acquisition_skip_before_reader_clipping(tmp_path, onset):
+    from Main_App.io.bdf_format import inspect_bdf_format
+
+    tal = f"{onset}\x150.1\x14  Bad_Acq_Skip lost data\x14\x00".encode()
+    source = _fixture(tmp_path / "skip.bdf", variant="BDF+C", annotations=((tal,),))
+    evidence = inspect_bdf_format(source)
+    assert any(entry.text == "  Bad_Acq_Skip lost data" for entry in evidence.annotations)
+    assert any("BAD_ACQ_SKIP" in detail for detail in evidence.processing_blockers)
+    with pytest.raises(ValueError, match="BAD_ACQ_SKIP"):
+        prepare_bids_recording(source, project_root=tmp_path, settings=_project_settings(tmp_path))
+
+
 def test_mobile_bids_rejects_discontinuous_storage(tmp_path):
     source = _fixture(tmp_path / "input.bdf", variant="BDF+D")
     with pytest.raises(ValueError, match="discontinuous|BDF.D"):
@@ -173,3 +186,26 @@ def test_active_three_auxiliary_reference_keeps_voltage_calibration(tmp_path):
         np.testing.assert_array_equal(raw.get_data(picks=["AUX1"]), np.full((1, 256), 100))
     finally:
         close_brain_products_raw(raw)
+
+
+def test_mobile_bdf_legacy_receipt_rechecks_original_and_derivative(tmp_path, monkeypatch):
+    from Main_App.io import bids_import
+
+    source = _fixture(tmp_path / "old.bdf")
+    settings = _project_settings(tmp_path)
+    descriptor = prepare_bids_recording(source, project_root=tmp_path, settings=settings)
+    manifest = json.loads(descriptor.manifest_path.read_text(encoding="utf-8"))
+    assert manifest.pop("native_clock_checked") is True
+    descriptor.manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+    checked = []
+
+    def fail_clock(path, _size):
+        checked.append(path)
+        raise ValueError("invalid native mobile clock")
+
+    monkeypatch.setattr(bids_import, "validate_bdf_record_extent", fail_clock)
+    with pytest.raises(ValueError, match="invalid native mobile clock"):
+        prepare_bids_recording(source, project_root=tmp_path, settings=settings)
+    with pytest.raises(ValueError, match="invalid native mobile clock"):
+        bids_import.read_bids_recording(descriptor)
+    assert checked == [source, descriptor.header_path]

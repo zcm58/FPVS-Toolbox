@@ -8,7 +8,7 @@ from dataclasses import dataclass
 import hashlib
 import json
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from Main_App.processing.expected_processing_ledger import (
     EXPECTED_CELL_ACTION_EXCLUDE_CONDITION,
@@ -17,6 +17,10 @@ from Main_App.processing.expected_processing_ledger import (
     EXPECTED_PLANNING_STATE_PLANNED,
     ExpectedRecordingConditionPlan,
 )
+
+
+if TYPE_CHECKING:
+    from Main_App.projects import ProjectDatasetIndex
 
 
 RECORDING_CONDITION_OUTCOME_VERSION = "recording_condition_outcome_v1"
@@ -782,6 +786,53 @@ def require_pre_review_readiness(
         )
 
 
+def require_indexed_condition_outputs(
+    index: ProjectDatasetIndex, ledger: Mapping[str, Any],
+) -> None:
+    """Reconcile every contributed condition against the project-wide index.
+
+    A legacy project may predate QC-20. A later explicit exclusion still
+    accounts for a workbook and must never revive it as an active observation.
+    """
+    outcomes = load_recording_condition_outcomes(ledger)
+    if outcomes is None:
+        return
+    from Main_App.projects.condition_trigger_maps import validate_project_trigger_maps
+
+    manifest = index.manifest or {}
+    maps = validate_project_trigger_maps(manifest)
+    event_map = manifest.get("event_map") or {}
+    resolved_maps = {}
+    entries = ledger.get("entries") or {}
+    indexed = {
+        ((row.recording_id or row.participant_id).casefold(), row.condition): row
+        for row in (*index.workbooks, *index.excluded_workbooks)
+    }
+    for cell in outcomes.cells:
+        if cell.status not in {CELL_READY, CELL_PARTIALLY_RETAINED}:
+            continue
+        if maps is not None:
+            if cell.processing_id not in resolved_maps:
+                resolved_maps[cell.processing_id] = maps.resolve(cell.processing_id).event_map
+            event_map = resolved_maps[cell.processing_id]
+        row = indexed.get((cell.processing_id.casefold(), cell.condition_label))
+        receipt = cell.export_receipt or {}
+        entry = entries.get(cell.processing_id) or {}
+        if (
+            row is None
+            or (event_map and event_map.get(cell.condition_label) != cell.condition_code)
+            or cell.condition_label in (entry.get("missing_condition_labels") or ())
+            or (entries and entry.get("status") != "completed")
+            or row.participant_id.casefold() != cell.participant_id.casefold()
+            or row.path != Path(str(receipt.get("path", "")))
+        ):
+            raise RecordingConditionOutcomeError(
+                f"Processed result for {cell.processing_id}/{cell.condition_label} "
+                "is missing or has changed identity. Check the condition names, "
+                "trigger codes and result paths, then refresh Processing."
+            )
+
+
 def load_recording_condition_outcomes(
     ledger: Mapping[str, Any],
 ) -> RecordingConditionOutcomeLedger | None:
@@ -811,4 +862,5 @@ __all__ = [
     "reconcile_recording_condition_outputs",
     "load_recording_condition_outcomes",
     "require_pre_review_readiness",
+    "require_indexed_condition_outputs",
 ]

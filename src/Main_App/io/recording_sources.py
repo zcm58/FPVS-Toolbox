@@ -9,6 +9,10 @@ from pathlib import Path
 
 def bdf_change_identity(path: Path, info: os.stat_result) -> dict[str, int]:
     """Identify replaced/changed BDFs in roster review without reading signal samples."""
+    return _change_identity(path, info, precise=False)
+
+
+def _change_identity(path: Path, info: os.stat_result, *, precise: bool) -> dict[str, int]:
     identity = {"device": info.st_dev, "inode": info.st_ino, "ctime_ns": info.st_ctime_ns}
     if os.name != "nt":
         return identity
@@ -28,11 +32,14 @@ def bdf_change_identity(path: Path, info: os.stat_result) -> dict[str, int]:
                                      win32con.OPEN_EXISTING, win32con.FILE_ATTRIBUTE_NORMAL, None)
         with closing(handle):
             change = win32file.GetFileInformationByHandleEx(handle, win32file.FileBasicInfo)["ChangeTime"]
-            identity["windows_change_ms"] = round(change.timestamp() * 1000)
+            if precise:
+                identity["windows_change_us"] = round(change.timestamp() * 1_000_000)
+            else:
+                identity["windows_change_ms"] = round(change.timestamp() * 1000)
     except pywintypes.error as exc:
         if exc.winerror not in {winerror.ERROR_INVALID_FUNCTION, winerror.ERROR_INVALID_PARAMETER,
                                 winerror.ERROR_NOT_SUPPORTED}:
-            raise OSError(f"Cannot read BDF file identity for {path.name}: {exc}") from exc
+            raise OSError(f"Cannot read file identity for {path.name}: {exc}") from exc
     return identity
 
 
@@ -43,6 +50,23 @@ def recording_source_files(path: str | Path) -> tuple[Path, ...]:
 
         return tuple(source_files(source))
     return (source,)
+
+
+def file_revision(path: Path, info: os.stat_result) -> dict[str, object]:
+    """Cheap local revision, including replace and preserved-mtime writes."""
+    revision: dict[str, object] = {
+        **_change_identity(path, info, precise=True), "size": info.st_size, "mtime_ns": info.st_mtime_ns,
+    }
+    if os.name == "nt" and "windows_change_us" not in revision:
+        # Filesystems without FileBasicInfo lack a modification witness.
+        with path.open("rb") as stream:
+            revision["sha256"] = hashlib.file_digest(stream, "sha256").hexdigest()
+    return revision
+
+
+def recording_revision(source: Path) -> list[dict[str, object]]:
+    """Keep the legacy three-field raw identity stable and add this separately."""
+    return [file_revision(path, path.stat()) for path in recording_source_files(source)]
 
 
 def recording_content_identity(source: Path) -> tuple[dict, ...]:

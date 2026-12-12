@@ -267,6 +267,15 @@ def test_project_page_preview_and_export(qtbot, tmp_path, monkeypatch):
     with ZipFile(tmp_path / "Oddball-Locked Waveforms" / "waveforms.zip") as z:
         assert "groups.csv" in z.namelist()
 
+    # C belongs only to another cohort. Keep its panel slot even when there
+    # are no candidate runs for it, and disclose that the selection is sparse.
+    w.tabs.setCurrentIndex(0)
+    conditions.findItems("C", Qt.MatchFlag.MatchExactly)[0].setSelected(True)
+    w.preview()
+    qtbot.waitUntil(lambda: w.job is None, timeout=20000)
+    assert w.result and "No curves for C" in w.status.text()
+    assert w.result[3].condition_order == ("A", "B", "C")
+
 
 def test_live_viewer_preserves_sem_and_switches_regions(qtbot):
     from Tools.Oddball_Waveforms.viewer import WaveformViewer
@@ -343,3 +352,19 @@ def test_compare_rois_and_edit_condition_color(qtbot, monkeypatch):
     v.mode.setCurrentIndex(0)
     assert not v.other_roi.isVisible() and not v.conditions.checks["A"].isChecked()
     assert v.plots[0].traces["A"][0].get_color() == "#8844cc"
+
+
+def test_waveform_jobs_keep_failures_and_committed_receipts_distinct(qtbot, tmp_path):
+    def fail(cancel, progress):
+        raise MemoryError()
+
+    def committed(cancel, progress):
+        cancel.set()
+        return tmp_path / "waveforms.zip"
+
+    for fn, expected in ((fail, (None, "MemoryError")), (committed, (tmp_path / "waveforms.zip", ""))):
+        job = page.Job(fn)
+        seen = []
+        job.signals.done.connect(lambda value, error: seen.append((value, error)))
+        job.run()
+        assert seen == [expected]

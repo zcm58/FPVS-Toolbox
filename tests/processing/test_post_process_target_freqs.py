@@ -386,3 +386,37 @@ def test_post_process_requires_canonical_identity_for_recording_marker_maps(tmp_
         post_process(app, ["Condition A"])
 
     assert not list(tmp_path.iterdir())
+
+
+
+def test_full_snr_display_cannot_extend_beyond_supported_grid():
+    from Main_App.exports.post_process import _full_snr_grid
+
+    for cap, last in ((16, 16), (20, 20), (49.999, 49.99), (50.001, 50), (124.96, 124.96)):
+        grid = _full_snr_grid(cap)
+        assert round(grid[-1], 2) == last
+        assert len(grid) == round((last - 0.5) * 100) + 1
+    assert np.array_equal(_full_snr_grid(50), np.arange(0.5, 50.01, 0.01))
+
+
+def test_locked_fft_convention_includes_doubled_endpoints_only_for_compatibility():
+    from Main_App.exports.post_process import _amplitude_spectrum
+
+    for n in (255, 256):
+        sample = np.arange(n)
+        x = 3 + 5 * np.cos((n // 2) * 2 * np.pi * sample / n)
+        frequencies, amplitudes = _amplitude_spectrum(x[None], n)
+        assert frequencies[-1] == n // 2
+        np.testing.assert_allclose(amplitudes[0, [0, -1]], [6, 10 if n % 2 == 0 else 5])
+
+
+def test_unrecognized_biosemi_labels_never_remap_voltages_by_position():
+    from config import DEFAULT_ELECTRODE_NAMES_64
+    from Main_App.exports.post_process import _biosemi64_indices
+
+    names = list(reversed(DEFAULT_ELECTRODE_NAMES_64))
+    names[3] = names[3].swapcase()
+    assert _biosemi64_indices(names) == list(reversed(range(64)))
+    for value in ("Mystery", "", names[0].swapcase()):
+        with pytest.raises(ValueError):
+            _biosemi64_indices([*names[:-1], value])

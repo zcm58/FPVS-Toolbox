@@ -28,7 +28,8 @@ from Main_App.processing.preflight_qc_pruning import (
 
 logger = logging.getLogger(__name__)
 
-PREFLIGHT_QC_CACHE_SCHEMA_VERSION = 2
+# Earlier entries predate the native BDF+ continuity and acquisition-skip checks.
+PREFLIGHT_QC_CACHE_SCHEMA_VERSION = 3
 PREFLIGHT_QC_CACHE_METHOD_DIRECTORY = "v7_analyzed_condition_scope"
 PREFLIGHT_QC_CACHE_RELATIVE_DIRECTORY = (
     Path(".fpvs_processing")

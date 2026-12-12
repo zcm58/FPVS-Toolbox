@@ -37,6 +37,36 @@ from Tools.Stats.analysis.dv_policy_settings import (
 )
 
 
+def test_late_whole_participant_exclusion_accounts_for_every_completed_visit(tmp_path):
+    from Main_App.processing.harmonic_selection_qc import resolve_processing_harmonic_selection_inputs
+    from Main_App.processing.processing_ledger import save_ledger
+
+    root = _write_repeated_project(tmp_path / "Project")
+    project = Project.load(root)
+    before = load_project_dataset_index(root)
+    save_ledger(root, {"entries": {rid: {"status": "completed"} for rid in before.recording_ids}})
+    project.update_preprocessing({**project.preprocessing, "manual_excluded_participants": ["p1"]})
+    project.save()
+    inputs = resolve_processing_harmonic_selection_inputs(project)
+    assert inputs.subjects == ("P2__visit_1", "P2__visit_2")
+    assert set(inputs.recording_assignments) == set(inputs.subjects)
+    assert inputs.preprocessing_excluded_cells == {
+        ("p1__visit_1", "faces"), ("p1__visit_2", "faces"),
+    }
+
+    index = load_project_dataset_index(root)
+    assert index.recording_ids == inputs.subjects
+    assert index.participant_ids == ("P2",)
+    assert set(index.recordings) == set(before.recordings)
+    assert {row.recording_id for row in index.excluded_workbooks} == {"P1__visit_1", "P1__visit_2"}
+    report = run_frequency_domain_qc_review(project, dataset_index=index)
+    assert report["subjects"] == ["P2"]
+    assert report["recordings"] == list(inputs.subjects)
+    assert len(report["source_workbooks"]) == 2
+    assert report["flags"] == []
+    assert report["qc_complete"]
+
+
 def test_bad_visit_is_recording_scoped_and_paired_visit_remains_available(
     tmp_path: Path,
 ) -> None:

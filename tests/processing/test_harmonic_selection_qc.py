@@ -1493,3 +1493,43 @@ def _write_group_policy_workbook(
                 sheet_name="Spectral Eligibility",
                 index=False,
             )
+
+
+def test_legacy_frozen_mask_change_and_inconsistent_publication(
+    managed_harmonic_project: tuple[Project, Path],
+) -> None:
+    from Main_App.processing.canonical_harmonics import compute_selection_fingerprint
+    from Tools.Stats.analysis.dv_policy_group_significant import (
+        clear_group_significant_selection_cache,
+    )
+
+    project, _ = managed_harmonic_project
+    root = project.project_root
+    for electrode in ("O2", "O1"):
+        project = Project.load(root)
+        project.update_preprocessing({
+            **project.preprocessing,
+            "harmonic_selection_profile": HARMONIC_PROFILE_LEGACY_ID,
+            "harmonic_selection_profile_version": "1.0",
+            "group_significant_electrode_scope": "frozen_selection_electrodes",
+            "group_significant_selection_electrodes": electrode,
+        })
+        project.save()
+        clear_group_significant_selection_cache()
+        report = harmonic_selection_qc.run_processing_harmonic_selection_qc(Project.load(root))
+        assert report.selection_metadata["selection_electrode_mask"] == [electrode]
+        loaded = harmonic_selection_qc.load_processing_harmonic_selection(Project.load(root))
+        assert loaded.selection_electrode_mask == (electrode,)
+
+    # A prior release could contain internally consistent hashes for an
+    # earlier mask published under the new project settings.
+    path = Path(root) / "project.json"
+    manifest = json.loads(path.read_text(encoding="utf8"))
+    active = manifest["tools"]["processing"]["harmonic_selection"]["active"]
+    metadata = active["selection_metadata"]
+    metadata["selection_electrode_mask"] = ["O2"]
+    digest = compute_selection_fingerprint(metadata)
+    active["selection_fingerprint"] = metadata["selection_fingerprint"] = digest
+    path.write_text(json.dumps(manifest), encoding="utf8")
+    with pytest.raises(RuntimeError, match="frozen electrode mask"):
+        harmonic_selection_qc.load_processing_harmonic_selection(Project.load(root))

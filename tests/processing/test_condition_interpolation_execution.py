@@ -251,6 +251,7 @@ class _Cell:
     condition_label: str
     expected_workbook: str
     planned_cell_action: str = "process_condition"
+    occurrences: tuple = ()
 
 
 @dataclass(frozen=True)
@@ -283,7 +284,14 @@ def test_failed_repair_retries_without_rewriting_other_condition_and_adopts_norm
     faces.write_bytes(b"old Faces")
     objects.write_bytes(b"unchanged Objects exact bytes")
     untouched = (objects.read_bytes(), objects.stat().st_mtime_ns)
-    plan = _Plan((_Recording("p01_visit2", (_Cell("Faces", str(faces)), _Cell("Objects", str(objects)))),))
+    runs = tuple(SimpleNamespace(repetition_index=i, plans_workbook_contribution=i != 1) for i in range(3))
+    plan = _Plan((_Recording("p01_visit2", (
+        _Cell("Faces", str(faces), occurrences=runs),
+        _Cell("Objects", str(objects), occurrences=runs[:1]),
+    )),))
+    old_face = {"condition": "Faces", "run": 1, "last_channel": "O2", "last_abs_uv": 987.0}
+    old_object = {"condition": "Objects", "run": 1, "last_channel": "P9", "last_abs_uv": 4.0}
+    repaired_face = {**old_face, "last_channel": "O1", "last_abs_uv": 8.5}
     holder = [plan]
     monkeypatch.setattr(expected_api, "load_expected_recording_condition_plan", lambda *_: holder[0])
     monkeypatch.setattr(expected_api, "save_expected_recording_condition_plan", lambda _root, value: holder.__setitem__(0, value))
@@ -311,6 +319,8 @@ def test_failed_repair_retries_without_rewriting_other_condition_and_adopts_norm
     monkeypatch.setattr(outcomes_api, "reconcile_recording_condition_outputs", reconcile)
     monkeypatch.setattr(outcomes_api, "require_pre_review_readiness", lambda *_: None)
     ledger = load_ledger(tmp_path)
+    ledger["entries"]["p01_visit2"]["analysis_window_diagnostics"] = [old_face, old_object]
+    ledger["entries"]["p01_visit1"] = {"analysis_window_diagnostics": [old_face]}
     ledger[outcomes_api.RECORDING_CONDITION_OUTCOME_LEDGER_KEY] = {
         **reconcile(plan, [receipt("Faces", faces), receipt("Objects", objects)]).to_payload(),
         "reconciliation_status": "complete",
@@ -361,7 +371,17 @@ def test_failed_repair_retries_without_rewriting_other_condition_and_adopts_norm
             # A separate writer must be free to accept QC while EEG work runs.
             with ThreadPoolExecutor(max_workers=1) as pool:
                 pool.submit(accept_new_review).result(timeout=10)
-        return {"export_receipts": [receipt("Faces", faces, True)]}
+        # The worker evaluates all conditions but exports only the repaired one.
+        return {
+            "export_receipts": [receipt("Faces", faces, True)],
+            "audit": {"analysis_window_diagnostics": [
+                {**old_object, "last_abs_uv": 222.0},
+                {**repaired_face, "run": 3, "last_abs_uv": 3.0},
+                {**repaired_face, "run": 2},  # Excluded repetition.
+                repaired_face,
+                {**repaired_face, "condition": "faces", "last_abs_uv": 333.0},
+            ]},
+        }
 
     monkeypatch.setattr(executor, "_run_recording", run)
     with pytest.raises(RuntimeError, match="interruption"):
@@ -385,7 +405,12 @@ def test_failed_repair_retries_without_rewriting_other_condition_and_adopts_norm
     assert executor.execute_pending_condition_interpolations(tmp_path)
     state_api.require_no_pending_condition_interpolation(tmp_path)
     assert (objects.read_bytes(), objects.stat().st_mtime_ns) == untouched
-    assert len(load_ledger(tmp_path)["entries"]["p01_visit2"]["export_receipts"]) == 2
+    entries = load_ledger(tmp_path)["entries"]
+    assert len(entries["p01_visit2"]["export_receipts"]) == 2
+    assert entries["p01_visit2"]["analysis_window_diagnostics"] == [
+        repaired_face, {**repaired_face, "run": 3, "last_abs_uv": 3.0}, old_object,
+    ]
+    assert entries["p01_visit1"]["analysis_window_diagnostics"] == [old_face]
     # Emulate a completed full normal run with no feature completion receipt yet.
     state = state_api.load_condition_interpolation_state(tmp_path)
     baseline = deepcopy(state)
@@ -400,6 +425,25 @@ def test_failed_repair_retries_without_rewriting_other_condition_and_adopts_norm
     faces.write_bytes(b"tampered derivative")
     with pytest.raises(state_api.ConditionInterpolationPendingError):
         state_api.require_no_pending_condition_interpolation(tmp_path)
+
+
+@pytest.mark.parametrize("fresh", [None, [], [{"condition": "Faces", "run": 3, "first_abs_uv": 5.0}]])
+def test_missing_repaired_windows_never_reuse_an_earlier_peak(fresh):
+    runs = tuple(SimpleNamespace(repetition_index=i, plans_workbook_contribution=i != 1) for i in range(3))
+    recording = _Recording("P01", (
+        _Cell("Objects", "", occurrences=runs[:1]),
+        _Cell("Faces", "", occurrences=runs),
+    ))
+    key = "analysis_window_diagnostics"
+    unaffected = {"condition": "Objects", "run": 1, "first_abs_uv": 7.0}
+    stale = {"condition": "Faces", "run": 1, "first_abs_uv": 900.0}
+    entry = {key: [stale, {**stale, "run": 3}, unaffected]}
+    audit = {} if fresh is None else {key: fresh}
+    executor._refresh_analysis_windows(entry, audit, recording, {"Faces"})
+    assert entry[key] == [unaffected, *(fresh or [])]
+
+    executor._refresh_analysis_windows(entry, {}, recording, {"Objects", "Faces"})
+    assert key not in entry
 
 
 def test_explicit_exclusions_suspend_repairs_but_missing_inputs_do_not():

@@ -289,7 +289,12 @@ def _string_list(value: Any) -> list[str]:
 
 def _worker_source_evidence(result: Mapping[str, Any]) -> dict[str, object]:
     hashes = result.get("source_sha256_by_file")
-    return {"source_sha256_by_file": dict(hashes)} if isinstance(hashes, Mapping) and hashes else {}
+    evidence: dict[str, object] = {}
+    if isinstance(hashes, Mapping) and hashes:
+        evidence["source_sha256_by_file"] = dict(hashes)
+    if "source_revision" in result:
+        evidence["source_revision"] = result["source_revision"]
+    return evidence
 
 
 def _export_receipts_payload(
@@ -780,6 +785,60 @@ def raw_file_metadata(file_path: Path) -> dict[str, Any]:
         "raw_size": int(stat.st_size),
         "raw_mtime_ns": int(stat.st_mtime_ns),
     }
+
+
+def _entry_matches_source(entry: Mapping, metadata: Mapping) -> bool:
+    from Main_App.io.recording_sources import recording_revision
+
+    # Older ledgers have only the legacy fields. Never invent a revision for
+    # a historical run or promote a newly observed file into its receipt.
+    return (
+        all(entry.get(key) == metadata.get(key) for key in ("raw_file", "raw_size", "raw_mtime_ns", "recording_sources"))
+        and ("source_revision" not in entry or entry["source_revision"] == recording_revision(Path(metadata["raw_file"])))
+    )
+
+
+def _signal_reuse_problem(entry: Mapping, settings: Mapping) -> str | None:
+    """Do not carry forward an unverified native result as a new completion."""
+    native = _float_or_none(entry.get("native_sampling_rate_hz"))
+    observed = _float_or_none(entry.get("analysis_sampling_rate_hz"))
+    if native is not None and observed is not None:
+        requested = _float_or_none(settings.get("downsample_rate", settings.get("downsample")))
+        expected = min(native, requested) if requested else native
+        if observed != expected or not expected > 0:
+            return "The saved sampling rate does not match the requested processing grid."
+    # A v15 cache could report a completed FIR and still miss the final
+    # projector. Older native receipts also identify the approved span plan.
+    # Do not infer missing stages from unversioned Excel-only history.
+    requires_proof = (
+        "average_reference_applied" in entry
+        or ("fir_applied" in entry and native is not None and observed is not None)
+        or any(r.get("source_analysis_span_plan_fingerprint") for r in _export_receipts_payload(entry))
+    )
+    if requires_proof and entry.get("average_reference_applied") is not True:
+        return "The saved result lacks a verified final average reference."
+    if entry.get("reference_requested") and entry.get("ref_applied") is not True:
+        return "The saved result lacks the selected initial reference."
+    return None
+
+
+def _legacy_fir_problem(entry: Mapping, settings: Mapping, path: Path) -> str | None:
+    """Refuse a historical success on a demonstrably unsupported FIR grid."""
+    if entry.get("fir_applied") is True:
+        return None
+    native = _float_or_none(entry.get("native_sampling_rate_hz"))
+    target = _float_or_none(entry.get("analysis_sampling_rate_hz"))
+    if native is None or target is None or min(native, target) <= 256:
+        return None
+    from Main_App.processing.pipeline_plan import resolve_pipeline_plan
+    from Main_App.processing.preprocess import check_temporal_filter_grid
+
+    if resolve_pipeline_plan(settings).is_legacy_default:
+        try:
+            check_temporal_filter_grid(native, {**settings, "downsample_rate": target}, path.name)
+        except ValueError as exc:
+            return str(exc)
+    return None
 
 
 def entry_matches_studio_approval(approvals: Mapping, path: Path, entry: Mapping) -> bool:
@@ -1328,12 +1387,7 @@ def classify_processing_inputs(
             original_settings, scoped_settings[processing_id],
         )
         if entry_status == "excluded":
-            if (
-                entry.get("raw_file") != raw_meta["raw_file"]
-                or entry.get("raw_size") != raw_meta["raw_size"]
-                or entry.get("raw_mtime_ns") != raw_meta["raw_mtime_ns"]
-                or entry.get("recording_sources") != raw_meta.get("recording_sources")
-            ):
+            if not _entry_matches_source(entry, raw_meta):
                 states.append(
                     ProcessingInputState(
                         info=info,
@@ -1507,6 +1561,14 @@ def classify_processing_inputs(
             )
             continue
 
+        signal_problem = _signal_reuse_problem(entry, settings) or _legacy_fir_problem(entry, settings, info.path)
+        if signal_problem:
+            states.append(ProcessingInputState(
+                info=info, participant_id=participant_id, status="changed_settings",
+                reason=signal_problem, expected_outputs=expected_outputs,
+            ))
+            continue
+
         if not _ledger_geometry_matches(entry, geometry_identity):
             states.append(
                 ProcessingInputState(
@@ -1519,18 +1581,13 @@ def classify_processing_inputs(
             )
             continue
 
-        if (
-            entry.get("raw_file") != raw_meta["raw_file"]
-            or entry.get("raw_size") != raw_meta["raw_size"]
-            or entry.get("raw_mtime_ns") != raw_meta["raw_mtime_ns"]
-                or entry.get("recording_sources") != raw_meta.get("recording_sources")
-        ):
+        if not _entry_matches_source(entry, raw_meta):
             states.append(
                 ProcessingInputState(
                     info=info,
                     participant_id=participant_id,
                     status="changed_raw",
-                    reason="Raw file path, size, or mtime changed.",
+                    reason="Raw recording or companion identity changed.",
                     expected_outputs=expected_outputs,
                 )
             )
@@ -1742,12 +1799,7 @@ def _state_still_matches_ledger(
     if not entry_matches_studio_approval(approvals, state.info.path, entry):
         return False
     raw_meta = raw_file_metadata(state.info.path)
-    if (
-        entry.get("raw_file") != raw_meta["raw_file"]
-        or entry.get("raw_size") != raw_meta["raw_size"]
-        or entry.get("raw_mtime_ns") != raw_meta["raw_mtime_ns"]
-                or entry.get("recording_sources") != raw_meta.get("recording_sources")
-    ):
+    if not _entry_matches_source(entry, raw_meta):
         return False
 
     if state.status == "excluded":
@@ -2333,6 +2385,9 @@ def record_processing_results(
             "group_id": state.info.group,
             **raw_meta,
             **_worker_source_evidence(result),
+            **{key: audit[key] for key in (
+                "fir_applied", "average_reference_applied", "reference_requested", "ref_applied",
+            ) if key in audit},
             "native_sampling_rate_hz": (audit.get("source_analysis_span_plan") or {}).get("source_grid", {}).get("sfreq_hz"),
             "analysis_sampling_rate_hz": (audit.get("realized_analysis_span_plan") or {}).get("target_grid", {}).get("sfreq_hz"),
             "processing_fingerprint_version": PROCESSING_FINGERPRINT_VERSION,
@@ -2342,6 +2397,8 @@ def record_processing_results(
             "geometry": geometry_identity,
             "expected_outputs": [str(path) for path in state.expected_outputs],
             "export_receipts": _export_receipts_payload(result),
+            **({"analysis_window_diagnostics": audit["analysis_window_diagnostics"]}
+               if audit.get("analysis_window_diagnostics") else {}),
             "status": "completed",
             "completed_at": _now_iso(),
             "run_mode": run_mode,

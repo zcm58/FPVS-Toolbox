@@ -60,7 +60,7 @@ class SpectralEligibilityError(ValueError):
     """Raised when the run cannot establish a trustworthy spectral domain."""
 
 
-def _exact_fraction(value: RateValue, *, field_name: str) -> Fraction:
+def _exact_fraction(value: RateValue, *, field_name: str, allow_zero: bool = False) -> Fraction:
     if isinstance(value, bool):
         raise SpectralEligibilityError(f"{field_name} must be finite and positive.")
     if isinstance(value, float) and not math.isfinite(value):
@@ -73,15 +73,19 @@ def _exact_fraction(value: RateValue, *, field_name: str) -> Fraction:
         raise SpectralEligibilityError(
             f"{field_name} must be finite and positive."
         ) from exc
-    if exact <= 0:
+    if exact < 0 or (exact == 0 and not allow_zero):
         raise SpectralEligibilityError(f"{field_name} must be finite and positive.")
     return exact
 
 
-def _optional_edge(value: RateValue | None, *, field_name: str) -> Fraction | None:
+def _optional_edge(
+    value: RateValue | None, *, field_name: str, zero_disables: bool = False,
+) -> Fraction | None:
     if value in (None, ""):
         return None
-    return _exact_fraction(value, field_name=field_name)
+    # Project settings permit a zero high-pass as the explicit DC setting.
+    edge = _exact_fraction(value, field_name=field_name, allow_zero=zero_disables)
+    return None if edge == 0 else edge
 
 
 def _fraction_text(value: Fraction | None) -> str | None:
@@ -565,6 +569,7 @@ def validate_applied_filter_snapshot(
     requested_high = _optional_edge(
         requested_high_pass_hz,
         field_name="requested_high_pass_hz",
+        zero_disables=True,
     )
     requested_low = _optional_edge(
         requested_low_pass_hz,

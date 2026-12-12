@@ -34,17 +34,14 @@ from .dataset_paths import (
 )
 from .dataset_scan import (
     casefold_set,
+    clean_condition,
     is_ignored_workbook_path as is_ignored_workbook_path,
     iter_index_directories,
     workbook_candidate_score,
     workbook_location,
 )
 from .grouping import GroupInfo, ParticipantInfo, condition_output_folder_name
-from .preprocessing_settings import (
-    normalize_manual_excluded_participant_conditions,
-    normalize_manual_excluded_recording_conditions,
-    normalize_manual_excluded_recordings,
-)
+from .preprocessing_settings import normalize_preprocessing_exclusions
 from .recordings import (
     RecordingInfo,
     RecordingSourceInfo,
@@ -653,19 +650,33 @@ def load_project_dataset_index(dataset_path: str | Path) -> ProjectDatasetIndex:
         }
         manifest_view = MappingProxyType(dict(manifest))
 
-    catalog_by_folder: dict[str, str] | None = None
+    catalog_by_folder: dict[str, str] = {}
+    strict_catalog = False
     if manifest_view is not None:
         raw_protocol = manifest_view.get("frequency_protocol")
         if isinstance(raw_protocol, Mapping) and raw_protocol.get("condition_trigger_maps") is not None:
             from .condition_trigger_maps import validate_project_trigger_maps
             try:
                 maps = validate_project_trigger_maps(manifest_view)
+                strict_catalog = True
                 catalog_by_folder = {
                     condition_output_folder_name(item.label).casefold(): item.label
                     for item in maps.canonical_conditions
                 }
             except ValueError as exc:
                 raise DatasetIndexError(f"Invalid mapped condition catalog: {exc}") from exc
+        elif isinstance(manifest_view.get("event_map"), Mapping):
+            # Global maps also retain the human label when the output name
+            # omits a numeric ordering prefix or replaces a path separator.
+            for raw_label in manifest_view["event_map"]:
+                label = str(raw_label).strip()
+                folder_key = condition_output_folder_name(label).casefold()
+                if folder_key in catalog_by_folder:
+                    raise DatasetIndexError(
+                        f"Ambiguous condition folder for {label!r} and "
+                        f"{catalog_by_folder[folder_key]!r}. Check the saved condition names."
+                    )
+                catalog_by_folder[folder_key] = label
 
     alias_probe = {
         participant.participant_id: participant.group_id
@@ -740,19 +751,21 @@ def load_project_dataset_index(dataset_path: str | Path) -> ProjectDatasetIndex:
                 )
             )
             continue
+        # Resolve the literal component before interpreting older numbered
+        # folders. Shared-map projects also support uncatalogued legacy files.
+        canonical_label = catalog_by_folder.get(condition.casefold())
+        if canonical_label is None and strict_catalog:
+            diagnostics.append(DatasetDiagnostic(
+                code="condition_not_in_catalog",
+                message=f"Result folder {condition!r} is absent from the current condition catalog; ignored {path.name}.",
+                paths=(path,),
+            ))
+            continue
+        if canonical_label is None and manifest_view is not None:
+            condition = clean_condition(condition, path) or condition
+            canonical_label = catalog_by_folder.get(condition.casefold())
         filename_condition = condition
-        if catalog_by_folder is not None:
-            # The native export folder can omit a display-only numeric prefix.
-            # Match its exact output component, then expose the saved label.
-            output_folder = path.resolve(strict=False).relative_to(excel_root).parts[0]
-            canonical_label = catalog_by_folder.get(output_folder.casefold())
-            if canonical_label is None:
-                diagnostics.append(DatasetDiagnostic(
-                    code="condition_not_in_catalog",
-                    message=f"Result folder {output_folder!r} is absent from the current condition catalog; ignored {path.name}.",
-                    paths=(path,),
-                ))
-                continue
+        if canonical_label is not None:
             filename_condition = condition_output_folder_name(canonical_label)
             condition = canonical_label
         if layout == "unexpected_nested":
@@ -918,77 +931,29 @@ def load_project_dataset_index(dataset_path: str | Path) -> ProjectDatasetIndex:
             ),
         )
     )
-    excluded_pairs: set[tuple[str, str]] = set()
-    excluded_recording_ids: set[str] = set()
-    excluded_recording_pairs: set[tuple[str, str]] = set()
-    if manifest_view is not None:
-        preprocessing = manifest_view.get("preprocessing")
-        raw_exclusions = None
-        exclusion_key = "manual_excluded_participant_conditions"
-        if isinstance(preprocessing, Mapping):
-            for candidate_key in (
-                "manual_excluded_participant_conditions",
-                "excluded_participant_conditions",
-                "participant_condition_exclusions",
-            ):
-                if candidate_key in preprocessing:
-                    exclusion_key = candidate_key
-                    raw_exclusions = preprocessing[candidate_key]
-                    break
-        try:
-            normalized_exclusions = (
-                normalize_manual_excluded_participant_conditions(raw_exclusions)
-            )
-        except ValueError as exc:
-            raise DatasetIndexError(
-                "Invalid project.json preprocessing setting "
-                f"'{exclusion_key}' for {project_root}: {exc}"
-            ) from exc
-        excluded_pairs = {
-            (participant_id.casefold(), condition.casefold())
-            for participant_id, conditions in normalized_exclusions.items()
-            for condition in conditions
-        }
-        if isinstance(preprocessing, Mapping):
-            try:
-                excluded_recording_ids = {
-                    recording_id.casefold()
-                    for recording_id in normalize_manual_excluded_recordings(
-                        preprocessing.get("manual_excluded_recordings")
-                    )
-                }
-                normalized_recording_conditions = (
-                    normalize_manual_excluded_recording_conditions(
-                        preprocessing.get(
-                            "manual_excluded_recording_conditions"
-                        )
-                    )
-                )
-            except ValueError as exc:
-                raise DatasetIndexError(
-                    "Invalid recording-scoped preprocessing exclusion in "
-                    f"project.json for {project_root}: {exc}"
-                ) from exc
-            excluded_recording_pairs = {
-                (recording_id.casefold(), condition.casefold())
-                for recording_id, conditions in normalized_recording_conditions.items()
-                for condition in conditions
-            }
-
-    def _record_is_excluded(record: WorkbookRecord) -> bool:
-        participant_condition = (
-            record.participant_id.casefold(),
-            record.condition.casefold(),
+    preprocessing = (manifest_view or {}).get("preprocessing")
+    try:
+        omissions = normalize_preprocessing_exclusions(
+            preprocessing if isinstance(preprocessing, Mapping) else {}
         )
-        if participant_condition in excluded_pairs:
-            return True
-        if record.recording_id is None:
-            return False
-        recording_key = record.recording_id.casefold()
-        return recording_key in excluded_recording_ids or (
-            recording_key,
-            record.condition.casefold(),
-        ) in excluded_recording_pairs
+    except ValueError as exc:
+        raise DatasetIndexError(f"Invalid project.json preprocessing for {project_root}: {exc}") from exc
+    excluded_participants = {
+        pid.casefold() for pid in omissions["manual_excluded_participants"]
+    }
+    excluded_recording_ids = {
+        rid.casefold() for rid in omissions["manual_excluded_recordings"]
+    }
+    excluded_pairs = {
+        (pid.casefold(), condition.casefold())
+        for pid, conditions in omissions["manual_excluded_participant_conditions"].items()
+        for condition in conditions
+    }
+    excluded_recording_pairs = {
+        (rid.casefold(), condition.casefold())
+        for rid, conditions in omissions["manual_excluded_recording_conditions"].items()
+        for condition in conditions
+    }
 
     from Main_App.projects.studio_cohort import selected_recording_ids
     selected = selected_recording_ids(manifest_view)
@@ -1001,48 +966,38 @@ def load_project_dataset_index(dataset_path: str | Path) -> ProjectDatasetIndex:
         participants = {key: item for key, item in participants.items() if key in people}
         sessions = {key: item for key, item in sessions.items() if key in visits}
         recording_sources = {key: item for key, item in recording_sources.items() if key in source_ids}
-    records = tuple(
-        record
-        for record in all_records
-        if not _record_is_excluded(record)
-    )
-    excluded_records = tuple(
-        record
-        for record in all_records
-        if _record_is_excluded(record)
-    )
-    for record in excluded_records:
+    included_records: list[WorkbookRecord] = []
+    omitted_records: list[WorkbookRecord] = []
+    for record in all_records:
+        # Single-session processing uses the participant ID as its recording ID.
         identity = record.recording_id or record.participant_id
-        key = (identity.casefold(), record.condition.casefold())
+        recording_key = identity.casefold()
+        participant_key = record.participant_id.casefold()
+        condition_key = record.condition.casefold()
+        key = (recording_key, condition_key)
+        if participant_key in excluded_participants:
+            code = "excluded_participant"
+            reason = f"participant {record.participant_id}"
+        elif (participant_key, condition_key) in excluded_pairs:
+            code = "excluded_participant_condition"
+            reason = f"{record.participant_id} / {record.condition}"
+        elif recording_key in excluded_recording_ids:
+            code = "excluded_recording"
+            reason = f"recording {identity}"
+        elif key in excluded_recording_pairs:
+            code = "excluded_recording_condition"
+            reason = f"{identity} / {record.condition}"
+        else:
+            included_records.append(record)
+            continue
+        omitted_records.append(record)
         paths = duplicate_paths.get(key, [record.path])
         unique_paths = tuple(
             dict.fromkeys(Path(path).resolve(strict=False) for path in paths)
         )
-        participant_condition = (
-            record.participant_id.casefold(),
-            record.condition.casefold(),
+        message = (
+            f"Excluded {reason} from downstream workbook analyses by project QC decision."
         )
-        recording_key = (
-            record.recording_id.casefold() if record.recording_id else None
-        )
-        if participant_condition in excluded_pairs:
-            code = "excluded_participant_condition"
-            message = (
-                f"Excluded {record.participant_id} / {record.condition} from "
-                "downstream workbook analyses by project QC decision."
-            )
-        elif recording_key in excluded_recording_ids:
-            code = "excluded_recording"
-            message = (
-                f"Excluded recording {record.recording_id} from downstream "
-                "workbook analyses by project QC decision."
-            )
-        else:
-            code = "excluded_recording_condition"
-            message = (
-                f"Excluded {record.recording_id} / {record.condition} from "
-                "downstream workbook analyses by project QC decision."
-            )
         diagnostics.append(
             DatasetDiagnostic(
                 code=code,
@@ -1057,8 +1012,8 @@ def load_project_dataset_index(dataset_path: str | Path) -> ProjectDatasetIndex:
         manifest=manifest_view,
         groups=MappingProxyType(groups),
         participants=MappingProxyType(participants),
-        workbooks=records,
-        excluded_workbooks=excluded_records,
+        workbooks=tuple(included_records),
+        excluded_workbooks=tuple(omitted_records),
         diagnostics=tuple(diagnostics),
         sessions=MappingProxyType(sessions),
         recording_sources=MappingProxyType(recording_sources),

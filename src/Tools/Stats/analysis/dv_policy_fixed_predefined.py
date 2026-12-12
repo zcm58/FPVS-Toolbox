@@ -6,6 +6,7 @@ from pathlib import Path
 from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional, Sequence
 
 import numpy as np
+from Tools.Stats.analysis.sample_moments import complete_roi_mean
 import pandas as pd
 
 from Main_App.processing.roi_settings import build_roi_definition_snapshot
@@ -295,7 +296,9 @@ def build_fixed_harmonic_selection(
                 )
                 continue
 
-        exact_match = _exact_bca_frequency(bca_freqs, freq)
+        exact_match = _exact_bca_frequency(
+            bca_freqs, freq, verified_order=eligible_orders is not None,
+        )
         if exact_match is None:
             validation_errors.append(
                 f"{freq:g} Hz requires exact BCA column {float(freq):.4f}_Hz."
@@ -1033,20 +1036,9 @@ def _aggregate_bca_sum_harmonics_for_all_rois(
                 "used_electrodes": roi_channel_names,
             }
 
-        bca_vals = df_bca_roi.sum(axis=1, min_count=len(cols_to_sum))
-        bca_vals = pd.to_numeric(bca_vals, errors="coerce").replace(
-            [np.inf, -np.inf], np.nan
+        values[roi_name] = complete_roi_mean(
+            df_bca_roi.to_numpy(dtype=float), len(roi_channel_names), roi=roi_name,
         )
-        if len(bca_vals) != len(roi_channel_names) or not np.isfinite(
-            bca_vals.to_numpy(dtype=float)
-        ).all():
-            raise RuntimeError(
-                f"ROI {roi_name!r} did not produce one finite complete-harmonic "
-                f"sum per configured electrode in {file_path}."
-            )
-
-        out = float(bca_vals.mean(skipna=False))
-        values[roi_name] = out if np.isfinite(out) else np.nan
     return values, provenance
 
 
@@ -1081,11 +1073,17 @@ def _parse_bca_frequency_columns(columns: Sequence[object]) -> list[tuple[float,
 def _exact_bca_frequency(
     bca_freqs: Sequence[tuple[float, str, int]],
     requested_freq: float,
+    *,
+    verified_order: bool = False,
 ) -> tuple[float, str, int] | None:
+    # For an eligible integer order the canonical display string is exact,
+    # even when the underlying rational rate has no decimal representation.
     required_column = f"{float(requested_freq):.4f}_Hz"
-    for matched_freq, matched_column, matched_index in bca_freqs:
-        if str(matched_column) == required_column and abs(float(matched_freq) - float(requested_freq)) <= 1e-9:
-            return float(matched_freq), str(matched_column), int(matched_index)
+    candidates = [row for row in bca_freqs if row[0] == float(required_column[:-3])]
+    if len(candidates) != 1 or candidates[0][1] != required_column:
+        return None
+    if verified_order or abs(candidates[0][0] - requested_freq) <= 1e-9:
+        return candidates[0]
     return None
 
 

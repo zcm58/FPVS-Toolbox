@@ -52,7 +52,9 @@ class WaveformViewer(QDialog):
         self.setWindowFlag(Qt.WindowType.WindowMaximizeButtonHint, True)
         self.resize(990, 610)
         self.times = times
-        conditions = dict.fromkeys(key[2] for key in curves)
+        from .output import condition_order
+
+        conditions = condition_order(curves)
         self.styles = {
             name: (to_hex(f"C{i % 10}"), ("-", "--", "-.", ":")[(i // 10) % 4]) for i, name in enumerate(conditions)
         }

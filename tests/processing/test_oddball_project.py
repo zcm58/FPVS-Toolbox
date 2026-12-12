@@ -90,3 +90,62 @@ def test_real_bdf_project_cold_and_warm(tmp_path):
         f.write(b"x")
     with pytest.raises(ValueError, match="changed"):
         prepare(*args)
+
+
+@pytest.mark.parametrize("mismatch", ["missing", "elsewhere", "wrong_label", "listed_missing", "changed_trigger"])
+def test_ready_cell_must_match_current_path_before_review_or_waveform(tmp_path, mismatch):
+    from types import SimpleNamespace
+    from Main_App.processing.harmonic_selection_qc import resolve_processing_harmonic_selection_inputs
+    from Main_App.processing.processing_ledger import load_ledger
+    from tests.processing.test_roi_final_release import _cell, _outcomes
+
+    reviewed_project(tmp_path)
+    excel = tmp_path / "1 - Excel Data Files"
+    faces = excel / "Faces" / "Control" / "P001_Faces_Results.xlsx"
+    other = _workbook(excel, "01", "Control", "P001_01_Results.xlsx")
+    ledger = load_ledger(tmp_path)
+    ledger["recording_condition_outcomes"] = _outcomes(
+        _cell(faces, recording="P001", participant="P001"),
+        _cell(other, recording="P001", participant="P001", condition="1" if mismatch == "wrong_label" else "01"),
+    ).to_payload()
+    if mismatch == "listed_missing":
+        ledger["entries"]["P001"]["missing_condition_labels"] = ["01"]
+    elif mismatch == "changed_trigger":
+        import json
+
+        manifest = tmp_path / "project.json"
+        data = json.loads(manifest.read_text(encoding="utf-8"))
+        data["event_map"] = {"Faces": 1, "01": 12}
+        manifest.write_text(json.dumps(data), encoding="utf-8")
+    save_ledger(tmp_path, ledger)
+    if mismatch == "missing":
+        other.unlink()
+    elif mismatch == "elsewhere":
+        other.rename(other.parent.parent / other.name)
+
+    with pytest.raises(ValueError, match="P001/0?1"):
+        inventory(tmp_path)
+    with pytest.raises(ValueError, match="P001/0?1"):
+        resolve_processing_harmonic_selection_inputs(SimpleNamespace(project_root=tmp_path))
+
+
+def test_waveform_rejects_unaccounted_condition_even_if_another_is_present(tmp_path, monkeypatch):
+    from unittest.mock import MagicMock
+    from Tools.Oddball_Waveforms import project
+
+    reviewed_project(tmp_path)
+    _workbook(tmp_path / "1 - Excel Data Files", "01", "Control", "P001_01_Results.xlsx")
+    selected = tuple(inventory(tmp_path).cells)
+    pool = MagicMock()
+    result = {"traces": [], "omitted": [
+        {"condition": "01", "recording": "P001", "run": "2:1", "reason": "excluded occurrence"},
+    ]}
+    pool.return_value.__enter__.return_value.submit.return_value.result.return_value = result
+    monkeypatch.setattr(project, "ProcessPoolExecutor", pool)
+    args = (tmp_path, selected, {"Posterior": ("Pz",)}, EpochOptions(-50, 200), Event(), lambda msg: None)
+    with pytest.raises(ValueError, match="Faces"):
+        prepare(*args)
+    result["omitted"].append({
+        "condition": "Faces", "recording": "P001", "run": "1:1", "reason": "excluded occurrence",
+    })
+    assert prepare(*args) == ([], result["omitted"])

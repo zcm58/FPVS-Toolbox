@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import Dict, List, Optional, Tuple, Union
 
 import numpy as np
+from Tools.Stats.analysis.sample_moments import complete_roi_mean
 import pandas as pd
 
 from Tools.Stats.io.excel_io import safe_read_excel
@@ -705,19 +706,9 @@ def aggregate_bca_sum(
                 f"ROI {roi_name!r} has a nonfinite selected-harmonic BCA value; "
                 "partial harmonic sums are forbidden."
             )
-        bca_vals = bca_block.sum(axis=1, min_count=len(cols_to_sum))
-
-        # Mean across electrodes with at least one finite value
-        bca_vals = pd.to_numeric(bca_vals, errors="coerce").replace([np.inf, -np.inf], np.nan)
-        if len(bca_vals) != len(roi_chans) or not np.isfinite(
-            bca_vals.to_numpy(dtype=float)
-        ).all():
-            raise RuntimeError(
-                f"ROI {roi_name!r} did not produce one finite complete-harmonic "
-                "sum per configured electrode."
-            )
-        out = float(bca_vals.mean(skipna=False))
-        return out if np.isfinite(out) else np.nan
+        return complete_roi_mean(
+            bca_block.to_numpy(dtype=float), len(roi_chans), roi=roi_name,
+        )
 
     except Exception as e:
         if isinstance(e, RuntimeError):

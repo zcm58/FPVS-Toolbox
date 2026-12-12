@@ -625,6 +625,24 @@ original recordings, exports, or the repository's MNE/fsaverage cache.
 - Header validation, mapping, or subset failures are load failures. The loader
   does not fall back to a permissive full-file load.
 
+### Native continuity before signal processing
+
+BDF record length and declared sample counts must agree with the bytes on
+disk. For BDF+C, use the native annotation clock in every record before a
+reader can discard or compress a discontinuity. A fractional initial offset
+is valid. Each next record must start one record duration later. Treat
+BDF+D as inspection-only. Reject missing or contradictory clocks and
+`BAD_ACQ_SKIP` annotations, including labels with surrounding whitespace
+and skips outside a requested crop. Recheck older BIDS receipts without a
+native clock check on the original and on direct derivative reads. Preflight
+cache schema 3 separates the new admission checks from older results.
+
+An ordinary bad interval has a separate meaning. The waveform overlap rule
+still applies. The nominal analysis grid cannot prove display timing or
+repair a missing acquisition interval. See
+[test_biosemi_clock_admission.py](../../../tests/project_io/test_biosemi_clock_admission.py)
+and [test_multi_hardware_bids_import.py](../../../tests/project_io/test_multi_hardware_bids_import.py).
+
 ## Channel Behavior
 
 - The stimulus channel resolves from project preprocessing settings, app

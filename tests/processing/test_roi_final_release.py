@@ -693,3 +693,41 @@ def test_project_final_release_rejects_changed_decision_payload_with_same_finger
 
     with pytest.raises(RoiCoverageGateError, match="decision evidence changed"):
         require_project_final_release(tmp_path)
+
+
+@pytest.mark.parametrize("key,value,expected", [
+    ("manual_excluded_recording_conditions", {"P01__visit_1": ["Faces"]}, [True, False]),
+    ("manual_excluded_participant_conditions", {"P01": ["faces"]}, [True, True]),
+    ("manual_excluded_participants", ["P01"], [True, True]),
+    ("manual_excluded_recordings", ["P01__visit_2"], [False, True]),
+    ("manually_excluded_participants", ["p01"], [True, True]),
+    ("excluded_recordings", ["p01__visit_2"], [False, True]),
+    ("recording_condition_exclusions", {"P01__visit_1": ["faces"]}, [True, False]),
+    ("participant_condition_exclusions", {"p01": ["Faces"]}, [True, True]),
+])
+def test_late_preprocessing_exclusions_reach_release_and_round_trip(tmp_path, key, value, expected):
+    sources = [tmp_path / f"Faces{index}.xlsx" for index in (1, 2)]
+    for path in sources:
+        _write_source(path)
+    outcomes = _outcomes(_cell(sources[0]), _cell(sources[1], recording="P01__visit_2"))
+    pre = build_pre_review_roi_coverage(
+        tmp_path, outcome_ledger=outcomes,
+        processing_ledger=_processing_ledger("P01__visit_1", "P01__visit_2"),
+        roi_snapshot=_snapshot(), persist=False,
+    )
+    (tmp_path / "project.json").write_text(json.dumps({"preprocessing": {key: value}}), encoding="utf8")
+    decisions = _real_decisions()
+    coverage = build_final_roi_coverage(
+        tmp_path, outcome_ledger=outcomes, frequency_decisions=decisions,
+        pre_review_coverage=pre, persist=False,
+    )
+    assert [cell.downstream_cell_excluded for cell in coverage.cells] == expected
+    assert not any(cell.downstream_cell_excluded for cell in pre.cells)
+    for cell, omitted in zip(coverage.cells, expected, strict=True):
+        assert bool(cell.whole_scalp_normalization.used_channels) != omitted
+        assert cell.source_evidence is not None
+        assert all(bool(roi.used_channels) != omitted for roi in cell.roi_memberships)
+    restored = type(coverage).from_payload(coverage.to_payload())
+    require_final_release_readiness(
+        outcomes, restored, expected_decision_fingerprint=decisions.decision_fingerprint,
+    )

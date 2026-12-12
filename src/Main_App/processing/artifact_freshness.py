@@ -172,6 +172,21 @@ def selection_fingerprint_from_metadata(
     return "legacy-metadata:" + _hash_payload(legacy_payload)
 
 
+def _legacy_condition_identity_at_risk(manifest: Mapping) -> bool:
+    """Older Stats-ready exports could silently omit number-leading labels."""
+    from Main_App.projects.condition_trigger_maps import project_conditions
+    from Main_App.projects.grouping import condition_output_folder_name
+
+    try:
+        conditions = project_conditions(manifest)
+    except (ValueError, TypeError):
+        return True
+    return any(
+        item.label[:1].isdecimal() or condition_output_folder_name(item.label) != item.label
+        for item in conditions
+    )
+
+
 def load_artifact_freshness_registry(
     project_root: str | Path,
 ) -> ArtifactFreshnessRegistry:
@@ -192,6 +207,15 @@ def load_artifact_freshness_registry(
             status = str(raw_record.get("status") or "")
             if status not in _VALID_ARTIFACT_STATUSES:
                 continue
+            reason = str(raw_record.get("reason") or "")
+            if (
+                artifact_id == STATS_READY_SUMMED_BCA_ARTIFACT
+                and status == ARTIFACT_STATUS_CURRENT
+                and raw_record.get("condition_identity_version") != 1
+                and _legacy_condition_identity_at_risk(manifest)
+            ):
+                status = ARTIFACT_STATUS_STALE
+                reason = "Rebuild Stats-ready to verify every condition in this older export."
             raw_archives = raw_record.get("archives")
             archives = (
                 tuple(str(value) for value in raw_archives)
@@ -209,7 +233,7 @@ def load_artifact_freshness_registry(
                     raw_record.get("required_selection_fingerprint")
                 ),
                 updated_at=str(raw_record.get("updated_at") or ""),
-                reason=str(raw_record.get("reason") or ""),
+                reason=reason,
                 last_error=str(raw_record.get("last_error") or ""),
                 archives=archives,
             )
@@ -482,6 +506,8 @@ def mark_artifact_current(
                 "archives": archives,
             }
         )
+        if artifact_id == STATS_READY_SUMMED_BCA_ARTIFACT:
+            record["condition_identity_version"] = 1
         artifacts[str(artifact_id)] = record
         registry.update(
             {

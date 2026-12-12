@@ -193,7 +193,8 @@ def test_repaired_raw_cache_preserves_float64_samples_and_proof(tmp_path):
     raw, params = _case()
     source = tmp_path / "P1.bdf"
     source.write_bytes(b"synthetic source identity")
-    params.update({"high_pass": 0.1, "low_pass": 50.0, "max_idx_keep": 64})
+    params.update({"high_pass": 0.1, "low_pass": 50.0, "max_idx_keep": 64, "_fpvs_fir_applied": True,
+                   "_fpvs_initial_ref_ok": True, "_fpvs_initial_ref_pair": ("EXG1", "EXG2")})
     with raw.info._unlock():
         raw.info["highpass"] = 0.1
     raw, _ = _finish_preprocessing_at_kurtosis(raw, params, lambda _: None,

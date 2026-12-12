@@ -12,7 +12,7 @@ import numpy as np
 from Main_App.processing.spectral_eligibility import validate_applied_filter_snapshot
 
 
-FILTER_INFO_VERSION = "preprocessed_fif_filter_info_v1"
+FILTER_INFO_VERSION = "preprocessed_fif_filter_info_v2"
 _INFO_FIELDS = ("sfreq", "highpass", "lowpass")
 
 
@@ -32,6 +32,18 @@ def _validate_filter_info(info: Mapping[str, object], settings: Mapping[str, obj
     )
 
 
+def fir_requested(settings: Mapping[str, object]) -> bool:
+    high_pass = settings.get("high_pass")
+    return (high_pass is not None and float(high_pass) > 0) or settings.get("low_pass") is not None
+
+
+def validate_processed_filter(info: Mapping[str, object], settings: Mapping[str, object]) -> None:
+    """Require successful execution separately from the applied edge check."""
+    if fir_requested(settings) and settings.get("_fpvs_fir_applied") is not True:
+        raise ValueError("Missing evidence of successful Toolbox FIR filtering. Run Processing again.")
+    _validate_filter_info(info, settings)
+
+
 def snapshot_preprocessed_filter_info(
     info: Mapping[str, object], settings: Mapping[str, object], *, cache_key: str,
 ) -> dict[str, object]:
@@ -39,8 +51,9 @@ def snapshot_preprocessed_filter_info(
     values = {field: float(info[field]) for field in _INFO_FIELDS}
     if not all(math.isfinite(value) for value in values.values()):
         raise ValueError("Preprocessed filter metadata must be finite.")
-    _validate_filter_info(values, settings)
+    validate_processed_filter(values, settings)
     payload = {
+        "fir_applied": settings.get("_fpvs_fir_applied") is True,
         "version": FILTER_INFO_VERSION,
         "cache_key": cache_key,
         "values": {field: value.hex() for field, value in values.items()},
@@ -61,6 +74,7 @@ def restore_preprocessed_filter_info(
     if (
         payload.get("version") != FILTER_INFO_VERSION
         or payload.get("cache_key") != cache_key
+        or payload.get("fir_applied") is not fir_requested(settings)
         or recorded != _fingerprint(payload)
     ):
         raise ValueError("Preprocessed exact filter metadata is missing or stale.")
@@ -86,4 +100,7 @@ def restore_preprocessed_filter_info(
             raw.info[field] = value
 
 
-__all__ = ["restore_preprocessed_filter_info", "snapshot_preprocessed_filter_info"]
+__all__ = [
+    "fir_requested", "restore_preprocessed_filter_info", "snapshot_preprocessed_filter_info",
+    "validate_processed_filter",
+]

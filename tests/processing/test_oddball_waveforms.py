@@ -222,3 +222,60 @@ def test_preview_and_export_figure_labels(tmp_path, monkeypatch):
         Event(),
     )
     assert renders == ["png", "pdf", "png"]
+
+
+@pytest.mark.parametrize("cutoff, count", [(19.1999, 2), (19.2, 3), (19.2001, 3)])
+def test_decimal_harmonic_upper_bound(cutoff, count):
+    times = np.arange(1000) / 100
+    tone = 10e-6 * np.cos(2 * np.pi * 19.2 * times)
+    _, result, n, evidence = epochs(
+        tone, [491], EpochOptions(-10, 20, False, cutoff), base=6.4, oddball=1.28,
+    )
+    assert n == 1
+    assert evidence["removed_hz"] == pytest.approx([6.4, 12.8, 19.2][:count])
+    np.testing.assert_allclose(result, 0 if count == 3 else tone[99:102], atol=1e-17)
+
+
+def test_sparse_preview_and_export_retain_panel_order_and_visible_data(tmp_path, monkeypatch):
+    from Tools.Oddball_Waveforms import output
+    from matplotlib.figure import Figure
+
+    names = ["_Faces", "Control", "Objects", "Scenes"]
+    runs = [
+        replace(weighted_runs()[0], condition=condition, roi=roi)
+        for roi in ("Left", "Right") for condition in names
+        if (roi, condition) != ("Left", "_Faces")
+    ]
+    figures = []
+    monkeypatch.setattr(Figure, "savefig", lambda fig, *a, **kw: figures.append(fig))
+    subjects, curves, _ = output.summary(runs, WEIGHTS[0], False, names, False, True, ("Left", "Right"))
+    path = tmp_path / "sparse.zip"
+    publish(path, None, runs, [], EpochOptions(), WEIGHTS[0], False, False, True, subjects, curves, Event())
+    with ZipFile(path) as archive:
+        rows, cols = json.loads(archive.read("settings.json"))["figure_pages"][0]
+        assert rows == ["Left", "Right"]
+        assert [subset for group, subset in cols] == [names[:2], names[2:]]
+    assert len(figures) == 3
+    for fig in figures:
+        left, _, right, _ = fig.axes
+        assert [t.get_text() for t in right.get_legend().get_texts()] == names[:2]
+        assert [t.get_text() for t in left.get_legend().get_texts()] == ["Control"]
+        assert left.lines[-1].get_color() == right.lines[-1].get_color()
+        assert left.lines[-1].get_marker() == "o"
+
+
+@pytest.mark.parametrize("length, center, gaps", [(3, 1, []), (10, 5, [(0, 4), (7, 9)])])
+def test_half_open_epochs_allow_abutting_gaps_and_run_boundaries(length, center, gaps):
+    y = np.arange(length, dtype=float)
+    _, trace, count, _ = epochs(y, [91 + center * 4], gaps=gaps)
+    assert count == 1
+    np.testing.assert_array_equal(trace, y[center - 1:center + 2])
+
+
+def test_base_removal_includes_highpass_but_never_nyquist():
+    y = np.cos(np.arange(100) * 2 * np.pi * 5 / 100)
+    with pytest.raises(ValueError, match="Nyquist"):
+        epochs(y, [135], EpochOptions(-10, 20, False, 50), lowpass=50)
+    _, trace, count, evidence = epochs(y, [135], EpochOptions(-10, 20, False, 5), highpass=5)
+    assert count == 1 and evidence["removed_hz"] == [5]
+    np.testing.assert_allclose(trace, 0, atol=1e-14)

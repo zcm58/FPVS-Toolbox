@@ -383,3 +383,36 @@ def test_nonfinite_source_blocks_current_export_and_preserves_prior_workbook(
     assert receipt["current_run_artifact"] is None
     assert receipt["prior_artifact"]["sha256"]
     assert receipt["integrity_failure"]["electrode"] == "Oz"
+
+
+
+@pytest.mark.parametrize(
+    "field,value",
+    [
+        ("crop_mode", ""), ("N_step", None), ("N_step", 1), ("n55", 1),
+        ("marker_disposition", "exclude_occurrence"), ("last55_samp", 0),
+        ("target_start_sample", 101), ("target_stop_sample", 2499),
+    ],
+)
+def test_inconsistent_metadata_cannot_be_hidden_by_another_valid_repetition(field, value):
+    from Main_App.exports.post_process import _validate_target_epoch_metadata
+
+    epochs = _epochs()
+    rows = pd.concat([epochs.metadata] * 2, ignore_index=True)
+    rows.loc[1, "approved_span_fingerprint"] = "d" * 64
+    args = (rows, 2, 2400, 20, _protocol().oddball_rate_hz)
+    _validate_target_epoch_metadata(*args)
+    rows.loc[1, field] = value
+    with pytest.raises(ValueError):
+        _validate_target_epoch_metadata(*args)
+
+
+def test_incomplete_input_list_cannot_publish_a_partial_average(tmp_path):
+    from Main_App.processing.spectral_eligibility import SpectralEligibilityError
+
+    app = _app(tmp_path, _epochs())
+    app.preprocessed_data["Faces"].append(object())
+    with pytest.raises(SpectralEligibilityError, match="partial average"):
+        post_process(app, ["Faces"])
+    assert not list(tmp_path.rglob("*.fpvs"))
+    assert app.export_receipts[0]["status"] == "blocked"

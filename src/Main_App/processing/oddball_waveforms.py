@@ -102,8 +102,11 @@ def epoch_sum(
         elif not np.isfinite(y).all():
             unusable_run = "nonfinite base-removal run"
         bins = [0]
-        for k in range(1, int(options.cutoff / base) + 1):
-            freq = k * base
+        # Include an exact authored upper endpoint such as 19.2 / 6.4.
+        base_hz = Fraction(str(base))
+        last = Fraction(str(options.cutoff)) // base_hz
+        for k in range(1, last + 1):
+            freq = float(k * base_hz)
             index = freq * len(y) / rate
             if freq < highpass or abs(index - round(index)) > 1e-9:
                 raise ValueError("Base components must occupy exact in-band Fourier bins.")

@@ -284,7 +284,7 @@ final reference, saves exact prepared state, and returns evidence for review;
 the ordinary process runner continues from that state after approval. Both
 pools use the same single-thread native numerical policy and per-worker bounded
 FIR cache. The prepared checkpoint version is
-`prepared_kurtosis_float64_v2_native_threads`: native BLAS library/thread identity
+`prepared_kurtosis_float64_v3_reference_grid`: native BLAS library/thread identity
 is part of its cache key. Changing that policy requires fresh preparation because
 FIR coefficient reductions can differ in the last floating-point bits. Unknown
 native policy disables checkpoint reuse. Filtering, resampling, analysis-span,
@@ -461,7 +461,11 @@ export, post-audit, and cleanup when those stages run. The returned per-file
 result includes `timings_ms` and `preproc_cache_status` so users can compare
 first-run and cache-hit runtimes.
 
-The preprocessed Raw cache version is `preprocessed-raw-v14-float64-fif`.
+The preprocessed Raw cache version is `preprocessed-raw-v16-reference-grid-evidence`.
+The cache binds the selected initial channels, active average-reference
+projector membership, realized sampling frequency, sample count and first
+sample to the stored result. The reader checks the projected samples and
+requires the same evidence before a hit can serve spectra or waveforms.
 It writes double-precision FIF samples for ordinary and condition-repaired
 recordings. Older disposable entries miss and rebuild when the recording next
 runs. Existing published outputs retain their normal incremental ledger
@@ -495,7 +499,23 @@ settings and their exact float32 FIF-header representation before restoring the
 original Info values. This prevents header serialization from changing strict
 spectral eligibility (for example, 0.1 Hz becoming 0.10000000149011612 Hz).
 Missing or inconsistent snapshots require recomputation. Filter validation uses
-the existing strict tolerance.
+the existing strict tolerance. Filter-info v2 also binds successful execution of
+the requested FIR to the snapshot. The pre-interpolation kurtosis checkpoint
+must carry that same stage evidence when FIR was requested. A matching
+acquisition header alone cannot authorize either type of reuse.
+
+The preprocessed cache key includes revisions of every source component.
+Each cache sidecar records all generated FIF parts. Cache lookup checks the
+first file before loading and verifies all parts after loading. New reviewed run
+snapshots and completed ledger entries bind the same source revisions.
+Waveform preparation and condition repairs reject a recording changed since
+review or processing, including a same-size rewrite with a restored mtime.
+The revision combines file identity, size, modification and change times.
+Windows uses FileBasicInfo change time, with a SHA-256 fallback when the
+filesystem lacks that field. These are local change checks, not cryptographic
+proof against forged metadata. A copy or metadata change can require fresh
+processing. Studio approvals still require their separate source hashes.
+Historical ledgers retain the checks supported by their original evidence.
 
 Cache replay tests compare cold and warm FullFFT, FullSNR, target FFT, BCA,
 SNR, and Z Score values to six decimal places across the supported hardware
@@ -1014,18 +1034,44 @@ Invalid filter cutoff ordering is intentionally fail-fast: if both cutoffs are
 present and `high_pass >= low_pass`, `perform_preprocessing` raises
 `ValueError` before entering the broad pipeline error guard.
 
-Several stage failures currently warn and continue instead of aborting:
+A requested temporal FIR must succeed. The standard file worker checks
+potentially short kernels with MNE on the reviewed native and target grid
+before loading EEG. The 8,449-point kernel and its duration scaling are
+unchanged. An unsupported design stops the recording. An execution error
+aborts before resampling, QC checkpoints, cache publication, spectra or
+waveforms. The worker validates realized edges independently of cache writes,
+including disabled caches and replay after a miss. A validated cache hit needs
+no second FIR. Explicitly disabled filtering still skips that stage.
 
-- Initial selected-pair reference failure.
-- Resampling failure.
-- FIR filter failure.
-- Final average-reference failure.
+The ledger records FIR completion separately from the sampling rates.
+Incremental processing rechecks historical outcomes when a reported rate
+above 256 Hz could have used a short kernel. A demonstrably unsupported
+design requires processing again. Neither this check nor a newly prepared
+waveform retroactively validates an old export.
 
-That continuation behavior is historical pipeline behavior. Do not convert it to
-fail-fast behavior without an explicit behavior-change request and focused tests.
-Canonical geometry validation and bad-channel interpolation are deliberate
-exceptions: either failure aborts that recording so an unsuccessful repair
-cannot be reported or exported as processed data.
+A failed required initial reference, downsample, electrode repair or final
+average reference stops that recording before reusable publication. Neither
+scoring nor a review checkpoint may proceed after failed downsampling.
+Recordings with BAD_ACQ_SKIP are unsupported even when the skip falls outside
+the approved crop. Filtering and resampling use the surrounding signal. An
+ordinary unrelated annotation does not count as an acquisition skip.
+
+Downsampling verifies the realized frequency, MNE's per-segment rounded
+sample count and rounded first sample. A target at or above the acquisition
+frequency leaves the native grid intact. Both the explicit downsample_rate
+and older downsample setting select the target. An explicit value takes
+precedence. Each completed processing run must have an active EEG average
+projector over the usable electrodes. The worker checks that the scalp mean
+at every processed sample is zero within 10⁻¹³ volts, a numerical tolerance
+for projection roundoff. This check is independent of optional cache writes.
+
+Incremental planning marks an inconsistent sampling rate, failed reference
+or modern native receipt without final reference evidence for reprocessing.
+These safeguards do not rewrite historical outputs or infer an operation
+from an older Excel-only receipt. Older reference flags alone cannot establish
+whether signal processing actually succeeded.
+
+Focused controls are in tests/processing/test_signal_admission.py.
 
 ## Stage Details
 
@@ -1058,6 +1104,9 @@ Channel limiting:
 Filtering:
 
 - `l_freq` is `high_pass` when `high_pass > 0`; otherwise it is `None`.
+  A zero high-pass therefore uses the omitted-edge spectral contract and
+  requires explicit DC in the observed metadata. Negative cutoffs and a
+  zero low-pass remain invalid.
 - `h_freq` is `low_pass`.
 - Filtering uses MNE FIR settings:
   `method="fir"`, `phase="zero-double"`, `fir_window="hamming"`,
@@ -1302,8 +1351,9 @@ Kurtosis review and interpolation:
 
 Final average reference:
 
-- Final average reference is attempted after kurtosis/interpolation.
-- It runs only when at least one good EEG channel is available.
+- Final average reference is required after kurtosis/interpolation.
+- At least two usable EEG channels are required. A single retained channel
+  cannot serve as its own average reference.
 - It uses `raw.set_eeg_reference(ref_channels="average", projection=True)` and
   then `raw.apply_proj(verbose=False)`.
 
@@ -1321,7 +1371,9 @@ the pre-state, and logs either `preproc_audit` or `preproc_audit_mismatch`.
 
 Audit payload behavior currently covered by tests:
 
-- The final sampling frequency reflects downsampling.
+- The final sampling frequency reflects downsampling. The audit distinguishes
+  a selected initial pair from the final average reference. A recording using
+  its recorded reference has no requested initial channel pair.
 - The stim channel is reported.
 - `sha256_head` is populated.
 - `fif_written` is reported as an integer flag.
@@ -1336,6 +1388,28 @@ Audit payload behavior currently covered by tests:
 Audit logging should not change pipeline behavior. Existing defensive logging
 guards are allowed to keep audit/logging failures from changing preprocessing
 results.
+
+### Retained analysis windows
+
+For a completed recording, copy each retained condition and run’s native
+marker count, rate and boundary evidence into the ledger. The **Analysis
+Windows** sheet in the Preprocessing QC Report is a dated snapshot.
+A focused electrode repair replaces only the repaired runs’ evidence in
+the ledger. A future report uses those values. Clear missing replacement
+rows and leave measurements absent for older runs without evidence.
+
+With native marker times in seconds and zero-based marker number i,
+drift in cycles is `(t[i] - t[0]) * nominal_Hz - i`. Positive end drift
+means the last marker was late. Report the largest absolute excursion
+over the train as well. Rate is the number of intervals divided by the
+first-to-last elapsed time. Both require at least two markers. At each
+end of the prepared FFT span report the largest absolute retained scalp
+sample in µV and its electrode. A large endpoint or drift warrants
+inspection of the adjacent signal and markers. Neither changes the crop,
+the event count, the rejection rules or the FFT grid.
+
+Check [window diagnostics](../../../tests/processing/test_window_diagnostics.py)
+and [focused repairs](../../../tests/processing/test_condition_interpolation_execution.py).
 
 ## Regression Rules
 

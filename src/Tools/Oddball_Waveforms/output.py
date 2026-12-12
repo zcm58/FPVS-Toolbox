@@ -17,10 +17,29 @@ from Main_App.processing.oddball_waveforms import summarize
 from Main_App.projects.manifest_store import project_manifest_transaction
 
 
+class PreparedCurves(dict):
+    """Keep the selected panel slots even when a region has missing curves."""
+
+    def __init__(self, curves, conditions, regions):
+        region_index = {name: i for i, name in enumerate(regions)}
+        condition_index = {name: i for i, name in enumerate(conditions)}
+        self.condition_order = tuple(condition_index)
+        available = {key[2] for key in curves}
+        self.unavailable = tuple(name for name in condition_index if name not in available)
+        keys = sorted(curves, key=lambda k: (region_index[k[1]], condition_index[k[2]], k[0]))
+        super().__init__((key, curves[key]) for key in keys)
+
+
+def condition_order(curves):
+    if isinstance(curves, PreparedCurves):
+        return list(curves.condition_order)
+    return list(dict.fromkeys(c for _, _, c in curves))
+
+
 def figure_pages(curves, pairs):
     groups = sorted({g for g, _, _ in curves})
     regions = list(dict.fromkeys(r for _, r, _ in curves))
-    conditions = list(dict.fromkeys(c for _, _, c in curves))
+    conditions = condition_order(curves)
     per_panel = 2 if pairs else 6
     panels = [conditions[i : i + per_panel] for i in range(0, len(conditions), per_panel)]
     columns = [(group, subset) for group in groups for subset in panels]
@@ -53,6 +72,7 @@ def figure_bytes(runs, curves, band, page, fmt):
                 ax = axes[row, col]
                 ax.axvline(0, color=".35", ls=":", lw=0.8)
                 ax.axhline(0, color=".7", lw=0.5)
+                handles = []
                 for idx, condition in enumerate(subset):
                     curve = curves.get((group, region, condition))
                     if curve is None:
@@ -63,13 +83,16 @@ def figure_bytes(runs, curves, band, page, fmt):
                         mean * 1e6,
                         ls=("-", "--", "-.", ":")[idx % 4],
                         label=condition,
+                        color=f"C{idx}",
+                        marker="o" if len(times) == 1 else None,
                     )
+                    handles.append(line)
                     if band and sem is not None:
                         ax.fill_between(
                             times, (mean - sem) * 1e6, (mean + sem) * 1e6, alpha=0.16, color=line.get_color()
                         )
-                if ax.get_legend_handles_labels()[0]:
-                    ax.legend(fontsize=7)
+                if handles:
+                    ax.legend(handles, [line.get_label() for line in handles], fontsize=7)
                 if col == 0:
                     ax.set_ylabel(f"{region} (µV)")
         fig.supxlabel("Time (ms)")
@@ -80,10 +103,7 @@ def figure_bytes(runs, curves, band, page, fmt):
 
 def summary(runs, weighting, paired, conditions, band, pairs, regions):
     subjects, curves = summarize(runs, weighting, paired, conditions)
-    curves = {
-        key: curves[key]
-        for key in sorted(curves, key=lambda key: (list(regions).index(key[1]), conditions.index(key[2]), key[0]))
-    }
+    curves = PreparedCurves(curves, conditions, regions)
     images = [figure_bytes(runs, curves, band, page, "png") for page in figure_pages(curves, pairs)]
     return subjects, curves, images
 
@@ -179,6 +199,8 @@ def publish(
                         "sem": band,
                         "paired_columns": pairs,
                         "figure_pages": pages,
+                        "selected_conditions": condition_order(curves),
+                        "conditions_without_curves": getattr(curves, "unavailable", ()),
                         "epoch": asdict(options),
                         "event_fields": ["native_sample", "target_sample", "rounding_error_ms", "disposition"],
                     },

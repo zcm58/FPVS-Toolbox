@@ -537,3 +537,33 @@ def test_failed_atomic_manifest_replace_preserves_previous_project_state(
 
     assert manifest_path.read_text(encoding="utf-8") == original
     assert list(root.glob(".project.json.*.tmp")) == []
+
+
+@pytest.mark.parametrize("label, affected", [("01", True), ("2D", True), ("1 - Faces", True), ("Faces", False)])
+def test_old_stats_identity_receipt_rebuilds_only_at_risk_projects(tmp_path, label, affected):
+    from Main_App.processing.artifact_freshness import StalePostProcessingArtifactError
+
+    root = _project(tmp_path, {"event_map": {label: 1, "Control": 2}})
+    activate_selection_freshness(root, {"selection_fingerprint": "old"}, selection_summary_path=_summary(root))
+    stats = STATS_READY_SUMMED_BCA_ARTIFACT
+    target = canonical_artifact_path(root, stats)
+    target.parent.mkdir(parents=True)
+    target.write_text("legacy workbook", encoding="utf-8")
+    mark_artifact_current(root, stats, target, "old")
+
+    path = root / "project.json"
+    manifest = json.loads(path.read_text(encoding="utf-8"))
+    record = manifest["tools"]["post_processing"]["artifact_freshness"]["artifacts"][stats]
+    record.pop("condition_identity_version", None)
+    path.write_text(json.dumps(manifest), encoding="utf-8")
+    prior = path.read_bytes()
+
+    if affected:
+        assert published_workbooks_need_rebuild(root, repeated_session=False)
+        with pytest.raises(StalePostProcessingArtifactError, match="condition"):
+            require_current_artifact(root, stats)
+    else:
+        assert require_current_artifact(root, stats).status == ARTIFACT_STATUS_CURRENT
+    assert path.read_bytes() == prior
+    mark_artifact_current(root, stats, target, "old")
+    assert require_current_artifact(root, stats).status == ARTIFACT_STATUS_CURRENT

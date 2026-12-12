@@ -44,11 +44,11 @@ class Job(QRunnable):
 
     def run(self):
         try:
-            value = self.fn(self.cancel, self.signals.progress.emit)
             if self.cancel.is_set():
                 raise InterruptedError("Cancelled.")
+            value = self.fn(self.cancel, self.signals.progress.emit)
         except Exception as exc:
-            self.signals.done.emit(None, str(exc))
+            self.signals.done.emit(None, str(exc).strip() or type(exc).__name__)
         else:
             self.signals.done.emit(value, "")
 
@@ -64,7 +64,7 @@ def fingerprint(root):
     )
 
 
-def analyze(root, cells, regions, opts, view, cached, revision, records, cancel, progress):
+def analyze(root, cells, regions, opts, view, cached, revision, records, cancel, progress, *, conditions=None):
     if fingerprint(root) != revision:
         raise ValueError("Project inputs changed. Reload the selection.")
     for record in records:
@@ -94,7 +94,7 @@ def analyze(root, cells, regions, opts, view, cached, revision, records, cancel,
         )
     weight, paired, band, pairs = view
     subjects, curves, img = summary(
-        runs, weight, paired, list(dict.fromkeys(k[-1] for k in cells)), band, pairs, tuple(regions)
+        runs, weight, paired, conditions or tuple(dict.fromkeys(k[-1] for k in cells)), band, pairs, tuple(regions)
     )
     if fingerprint(root) != revision:
         raise ValueError("Project inputs changed during preparation. Reload the selection.")
@@ -275,6 +275,10 @@ class WaveformPage(QWidget):
 
     @Slot(object, str)
     def finished(self, value, error):
+        # Closing QProgressDialog itself emits canceled. Inspect the user's
+        # request first. Only the writer can cancel a publication before commit.
+        if not error and self.task != "Export waveform bundle" and self.job.cancel.is_set():
+            error = "Cancelled."
         self.progress.close()
         self.progress.deleteLater()
         self.job = None
@@ -349,8 +353,10 @@ class WaveformPage(QWidget):
             self.tabs.setTabEnabled(1, True)
             self.tabs.setCurrentIndex(1)
             self.show_figure()
+            unavailable = getattr(curves, "unavailable", ())
             self.status.setText(
-                f"{len(curves)} curves · {len({key[3] for key in subjects})} participants · "
+                (f"No curves for {', '.join(unavailable)} · " if unavailable else "")
+                + f"{len(curves)} curves · {len({key[3] for key in subjects})} participants · "
                 + preview_marker_summary(runs, omitted)
                 + (f" · {len(omitted)} unavailable run/region entries" if omitted else "")
             )
@@ -423,6 +429,7 @@ class WaveformPage(QWidget):
             f"{group} {condition} · {region}: {n} participants, {k} runs, {e} epochs"
             for (group, region, condition), (_, _, n, e, k) in curves.items()
         ]
+        lines.extend(f"{name}: No available curves" for name in getattr(curves, "unavailable", ()))
         for r in runs:
             lines.append(
                 f"{r.recording} · {r.condition} · {r.run} · {r.roi}: "
@@ -527,7 +534,10 @@ class WaveformPage(QWidget):
         records = {c[3]: self.state.cells[c] for c in cells}
         self.launch(
             "Prepare waveform preview",
-            partial(analyze, self.root, cells, regions, opts, view, cached, self.revision, tuple(records.values())),
+            partial(
+                analyze, self.root, cells, regions, opts, view, cached, self.revision,
+                tuple(records.values()), conditions=tuple(chosen[2]),
+            ),
         )
 
     def export(self):

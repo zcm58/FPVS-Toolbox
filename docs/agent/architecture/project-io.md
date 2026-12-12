@@ -462,6 +462,13 @@ approvals without this identity need a fresh match. BIDS admission separately
 hashes the complete source when reading or reusing a dataset.
 If the EEG folder moves, reconfirm the files in the new folder. Toolbox
 relocates cohort-owned registrations and preserves their earlier receipts.
+A deferred registration is still owned only when traceable to a prior matched
+visit. Relocation never reactivates it. In locked projects the transaction
+validates the original group and recording locks, then checks the group graph
+against only the reviewed folder substitution and saves both updated locks.
+An unrelated registration still blocks the move. During study results export
+a lone legacy Studio `N/A` electrode marker means unknown. It cannot be combined
+with named leads or used as evidence that all leads were plugged in.
 An omitted visit whose file changed or disappeared must be archived or
 reintroduced for review before it can be included again.
 BrainVision approvals include file metadata and SHA-256 for the header,
@@ -1087,6 +1094,14 @@ diagnostics. It accepts the project root, configured Excel root, condition
 folder, or group folder without creating directories. Exact manifest
 participant IDs take precedence over legacy filename matching; canonical
 grouped copies take precedence over stale flat copies.
+
+For generated results, resolve the exact output folder against the saved
+shared event map or recording-specific catalog. Recover the saved display
+label when the writer stripped a numeric ordering prefix. Keep names such
+as `01`, `50`, `2D` and `D` distinct. Reject ambiguous output names before
+duplicate selection. Decode the generated condition suffix before using a
+legacy participant prefix. Shared maps retain discovery of historical folders.
+See [catalog regressions](../../../tests/project_io/test_mapped_dataset_catalog.py).
 
 Full index scans skip descendants of `.FIF Files` and `LORETA Results`
 (case-insensitive) before reading their contents. Errors confined to those

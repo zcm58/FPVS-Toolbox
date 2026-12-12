@@ -334,6 +334,9 @@ def run_frequency_domain_qc_review(
         if repeated_session
         else active_exclusions.excluded_participant_conditions
     )
+    condition_exclusions = set(condition_exclusions).union(
+        getattr(canonical_inputs, "preprocessing_excluded_cells", ())
+    )
     condition_electrode_exclusions = (
         active_exclusions.excluded_electrodes_by_recording_condition
         if repeated_session
@@ -604,6 +607,9 @@ def run_frequency_domain_qc_review(
         "thresholds": thresholds.to_manifest(),
         "subjects": list(subjects),
         "conditions": list(ordered_conditions),
+        "conditions_removed_by_preprocessing": list(
+            getattr(canonical_inputs, "conditions_removed_by_preprocessing", ())
+        ),
         "selected_harmonics_hz": list(selected_harmonics),
         "harmonic_policy": settings.name,
         "frequency_protocol": protocol_metadata,

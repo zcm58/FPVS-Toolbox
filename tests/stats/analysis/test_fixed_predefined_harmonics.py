@@ -1775,3 +1775,45 @@ def _write_group_policy_workbook(
     with pd.ExcelWriter(path, engine="openpyxl") as writer:
         bca.to_excel(writer, sheet_name="BCA (uV)")
         full_fft.to_excel(writer, sheet_name="FullFFT Amplitude (uV)")
+
+
+
+@pytest.mark.parametrize("base,every", [(6, 7), (8, 6), (7, 6), (12, 7), (5.15625, 5), (10, 6), (6, 11), (12, 11)])
+def test_recurring_harmonic_identity_follows_bin_index_not_display_precision(
+    monkeypatch, base, every,
+):
+    from fractions import Fraction
+
+    rate = Fraction(str(base)) / every
+    cycles = 24
+    header = ["Electrode", *(f"{float(i * rate / cycles):.4f}_Hz" for i in range(85))]
+    monkeypatch.setattr(group_policy, "_find_first_full_fft_columns", lambda *_: header)
+    kwargs = dict(
+        subjects=["S"], conditions=["Faces"], subject_data={},
+        base_frequency_hz=base, oddball_frequency_hz=float(rate),
+        eligible_harmonic_orders=[1, 2, 3], log_func=lambda _: None, max_freq=None,
+    )
+    planned = group_policy._plan_required_full_fft_columns(**kwargs)
+    assert list(planned.candidate_indices) == [24, 48, 72]
+    full_fft_provenance._grid_identity(header, oddball_frequency_hz=float(rate))
+
+    columns = [f"{float(rate * k):.4f}_Hz" for k in (1, 2, 3)]
+    fixed = dict(
+        base_frequency_hz=base, oddball_frequency_hz=float(rate),
+        requested_values=None, input_mode="upper_harmonic_index",
+        upper_harmonic_index=3, eligible_harmonic_orders=[1, 2, 3],
+    )
+    selected = build_fixed_harmonic_selection(bca_columns=columns, **fixed)
+    assert selected.included_columns == columns
+    for invalid in (columns[1:], columns + columns[:1], ["1.2001_Hz", *columns[1:]]):
+        with pytest.raises(RuntimeError):
+            build_fixed_harmonic_selection(bca_columns=invalid, **fixed)
+
+    for altered in (
+        header[:25] + header[26:],
+        [*header[:25], f"{float(rate)+.0001:.4f}_Hz", *header[26:]],
+        [*header[:25], header[26], header[25], *header[27:]],
+        [*header[:25], header[25], *header[25:]],
+    ):
+        parsed = group_policy._parse_frequency_columns(altered)
+        assert group_policy._locked_full_fft_grid_identity(parsed, oddball_frequency_hz=float(rate)) is None
