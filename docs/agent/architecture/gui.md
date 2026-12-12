@@ -233,15 +233,30 @@ Primary paths:
   Qt dialog execution remains CI-only locally.
 - `src/Main_App/gui/preprocessing_qc_workflow.py`: embedded preprocessing
   data-quality review phases. It scans for BioSemi recordings that were never
-  started, reviews auto-detected physically removed electrodes in the manual
-  removed-electrode table, offers participant-level hard exclusions, and reports
+  started, reviews possible removals against recording notes, offers
+  participant-level hard exclusions, and reports
   suspicious findings before the processing ledger plan is chosen. Important
   user-facing instructions are first shown in modal dialogs, then the embedded
   processing activity page groups the step into "what to do now", "checks in
   this step", live status, and progress sections so users have a clear visual
   path through the scan. Editable or reviewable tables are shown only when the
   current step needs a user decision, and the main window continues
-  repainting/responding during scan handoffs. Review-only findings are saved
+  repainting/responding during scan handoffs.
+  In Step 4, **Accepted Auto flags** contains editable suggestions.
+  Clear a suggestion to dismiss it. **Reviewer flagged** contains additional
+  removals from the reviewer or a saved list. **Confirmed removals** combines
+  both editable columns. Toolbox interpolates those channels using the remaining
+  EEG channels. Auto can also interpolate a low-variance channel after its
+  suggestion is dismissed. See [review decisions and actual repairs](preprocessing-contract.md#electrode-review-and-interpolation).
+  For repeated visits, **Participant default** applies only where no
+  recording-specific override is present. An explicit empty override also
+  takes precedence.
+
+  Visible smoke check at 1200 × 800 and 1280 × 900 with a synthetic participant
+  and then repeated visits. Clear O2, add P10 under **Reviewer flagged** and
+  verify **Confirmed removals** changes from O2 to blank to P10. Check scope,
+  missing visits and both actions are reachable. Cancel without saving.
+  Review-only findings are saved
   under the active project's
   `Quality Check/Data_Quality_Check_Review_Flags.xlsx` workbook before
   processing continues. Raw preflight results retain canonical `group_id`

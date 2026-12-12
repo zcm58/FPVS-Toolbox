@@ -87,6 +87,33 @@ QC_SUMMARY_HEADERS = (
     "Preprocessing Status",
     "Exclusion Reason",
 )
+# Keep the original row keys for callers and earlier reports. Only Excel captions change.
+_REVIEW_COLUMNS = {
+    "Accepted FPVS Auto-Flagged Electrodes": (
+        "Auto Flags Accepted",
+        "Toolbox suggested these electrodes and the reviewer kept them on the removal list.",
+    ),
+    "Rejected FPVS Auto-Flagged Electrodes": (
+        "Auto Flags Dismissed",
+        "The reviewer cleared these suggestions. With Auto on, low variance can still trigger interpolation.",
+    ),
+    "Manual Additions": (
+        "Reviewer Flagged",
+        "Electrodes added by the reviewer or retained from a saved list outside the current Auto flags.",
+    ),
+    "Final Confirmed Removed Electrodes": (
+        "Confirmed Removals",
+        "Toolbox interpolates accepted flags and reviewer additions using the remaining EEG channels. "
+        "See Successfully Interpolated Electrodes for recording-wide repairs.",
+    ),
+    "Manually Confirmed Only (Auto Missed)": (
+        "Confirmed Outside Preflight Flags",
+        "These confirmations had no matching preflight flag. Auto may have been off, or the list already saved.",
+    ),
+}
+QC_SUMMARY_DISPLAY_HEADERS = tuple(
+    _REVIEW_COLUMNS[key][0] if key in _REVIEW_COLUMNS else key for key in QC_SUMMARY_HEADERS
+)
 RECORDING_QC_IDENTITY_HEADERS = (
     "PID",
     "Recording ID",
@@ -922,7 +949,12 @@ def export_processing_qc_summary(
         else QC_SUMMARY_HEADERS
     )
     worksheet.title = QC_SUMMARY_SHEET
-    worksheet.append(list(headers))
+    display_headers = (
+        RECORDING_QC_IDENTITY_HEADERS + QC_SUMMARY_DISPLAY_HEADERS[1:]
+        if repeated_session
+        else QC_SUMMARY_DISPLAY_HEADERS
+    )
+    worksheet.append(display_headers)
     for row in rows:
         worksheet.append([row.get(header, "") for header in headers])
 
@@ -930,8 +962,13 @@ def export_processing_qc_summary(
     for row in worksheet.iter_rows():
         for cell in row:
             cell.alignment = center_alignment
-    for cell in worksheet[1]:
+    for cell, key in zip(worksheet[1], headers, strict=True):
         cell.font = Font(bold=True)
+        if key in _REVIEW_COLUMNS:
+            note = _REVIEW_COLUMNS[key][1]
+            cell.comment = Comment(f"{note}\n\nPreviously “{key}”.", "FPVS Toolbox")
+            cell.comment.width = 300
+            cell.comment.height = 128
 
     if worksheet.max_row >= 1 and worksheet.max_column >= 1:
         worksheet.auto_filter.ref = worksheet.dimensions
@@ -966,6 +1003,7 @@ __all__ = [
     "INTERPOLATION_BURDEN_SUMMARY_SHEET",
     "QC_SUMMARY_FILENAME",
     "QC_SUMMARY_HEADERS",
+    "QC_SUMMARY_DISPLAY_HEADERS",
     "RECORDING_QC_IDENTITY_HEADERS",
     "QC_SUMMARY_SHEET",
     "QUALITY_CHECK_FOLDER",

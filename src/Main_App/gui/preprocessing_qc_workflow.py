@@ -110,10 +110,10 @@ _DATA_QUALITY_REVIEW_FLAGS_FILENAME = "Data_Quality_Check_Review_Flags.xlsx"
 _REMOVED_REVIEW_HEADERS = (
     "PID",
     "Group",
-    "FPVS Toolbox flagged",
+    "Accepted Auto flags",
     "Why flagged",
-    "Manual additions",
-    "Final confirmed removed electrodes",
+    "Reviewer flagged",
+    "Confirmed removals",
 )
 _REMOVED_REVIEW_PID_COLUMN = 0
 _REMOVED_REVIEW_AUTO_COLUMN = 2
@@ -593,7 +593,7 @@ def _removed_review_records_from_rows(
         final_confirmed[pid] = list(record["final_confirmed_removed"])  # type: ignore[index]
         if moved_to_manual:
             warnings.append(
-                f"{pid}: moved to Manual additions: {', '.join(moved_to_manual)}"
+                f"{pid}: moved to Reviewer flagged: {', '.join(moved_to_manual)}"
             )
         if moved_to_auto:
             warnings.append(
@@ -2286,6 +2286,13 @@ def _review_marker_occurrences(
     return merged_scan
 
 
+def _removed_review_guidance(params: Mapping[str, Any]) -> str:
+    message = "Toolbox interpolates confirmed removals using the remaining EEG channels."
+    if params.get("auto_detect_removed_electrodes"):
+        return message + " Auto can still interpolate a low-variance channel after you clear its flag."
+    return message
+
+
 def _review_removed_electrodes(
     host: Any,
     raw_file_infos: Sequence[Any],
@@ -2309,24 +2316,22 @@ def _review_removed_electrodes(
     existing_for_review = _filter_removed_map_for_participants(existing, participant_ids)
     auto_flagged = scan.suggested_removed_electrodes
     prompt = (
-        "Confirm the flagged electrodes and enter any missed removals under Manual additions."
+        "Clear any incorrect Auto flags. Add missing removals under Reviewer flagged."
         if auto_flagged
-        else "No new flags. Review saved removals and add any missing ones under Manual additions."
+        else "No new flags. Review saved removals and add missing ones under Reviewer flagged."
     )
     if auto_flagged:
         _show_data_quality_notice(
             host,
             "Review electrodes that may have been removed before recording.",
-            "FPVS Toolbox will show low-signal removed-electrode candidates. "
-            "High-amplitude, rare-burst, and spatial findings remain separate "
-            "review evidence and are not preselected for interpolation. Confirm the "
-            "list and add any physically removed electrodes that are missing.",
+            "Check low-signal flags against your recording notes. High amplitude, "
+            "rare bursts and spatial inconsistencies are for review only.",
         )
     _begin_preflight_page(
         host,
         step=_CONFIRM_REMOVED_ELECTRODES_STEP,
         title="Confirm Removed Electrodes",
-        message="Review the removed-electrode list before processing begins.",
+        message=_removed_review_guidance(params),
         busy=False,
         review_visible=True,
         review_title="Removed Electrodes",
@@ -2336,7 +2341,7 @@ def _review_removed_electrodes(
     _set_label(
         host,
         "processing_current_file_label",
-        "Saving updates the removed-electrode list for this project.",
+        "Use your recording notes to confirm which electrodes were physically removed.",
     )
     rows = _removed_review_row_values(
         participant_ids,
@@ -2493,7 +2498,7 @@ def _review_removed_electrodes_by_recording(
         host,
         step=_CONFIRM_REMOVED_ELECTRODES_STEP,
         title="Confirm Removed Electrodes",
-        message="Review each recording before processing begins.",
+        message=_removed_review_guidance(params),
         busy=False,
         review_visible=True,
         review_title="Removed Electrodes by Recording",
@@ -2516,8 +2521,8 @@ def _review_removed_electrodes_by_recording(
     _set_label(
         host,
         "processing_current_file_label",
-        "Edit accepted FPVS flags and manual additions, then choose whether the "
-        "final list applies to this recording or as the participant fallback.",
+        "Add missing removals under Reviewer flagged. Choose this recording "
+        "or the participant default under Scope.",
     )
 
     headers = (
@@ -2527,10 +2532,7 @@ def _review_removed_electrodes_by_recording(
         "Visit",
         "Group",
         "Coverage",
-        "FPVS Toolbox flagged",
-        "Why flagged",
-        "Manual additions",
-        "Final confirmed removed",
+        *_REMOVED_REVIEW_HEADERS[_REMOVED_REVIEW_AUTO_COLUMN:],
         "Scope",
     )
     rows: list[tuple[str, ...]] = []
@@ -2618,7 +2620,7 @@ def _review_removed_electrodes_by_recording(
             scope = QComboBox(table)
             scope.setObjectName(f"removed_electrode_scope_{row_index}")
             scope.addItem("This recording", "recording")
-            scope.addItem("Participant (all visits)", "participant")
+            scope.addItem("Participant default", "participant")
             if not explicit_override and not has_auto:
                 scope.setCurrentIndex(1)
             scope.setToolTip(
@@ -2711,7 +2713,7 @@ def _review_removed_electrodes_by_recording(
             recording_replacements[recording_id] = final_values
         if moved_to_manual:
             warnings.append(
-                f"{recording_id}: moved to Manual additions: "
+                f"{recording_id}: moved to Reviewer flagged: "
                 + ", ".join(moved_to_manual)
             )
         if moved_to_auto:

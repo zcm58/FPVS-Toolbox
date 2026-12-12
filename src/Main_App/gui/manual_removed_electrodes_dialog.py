@@ -70,10 +70,12 @@ class ManualRemovedElectrodesDialog(QDialog):
         prompt = QLabel(
             prompt_text
             or (
-                "List electrodes physically removed before recording. A participant's list "
-                "applies to all visits unless you check an override for a recording."
-                if self._recording_mode
-                else "Enter electrodes that were physically removed before recording."
+                "List physically removed electrodes. When manual lists are enabled, "
+                "Toolbox interpolates them from the remaining EEG channels."
+                + (
+                    " The participant list applies to all visits unless you override a recording."
+                    if self._recording_mode else ""
+                )
             ),
             self,
         )

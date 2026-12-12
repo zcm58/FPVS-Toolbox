@@ -25,6 +25,7 @@ def _review_namespace():
         "_review_marker_occurrences",
         "_confirm_condition_crop_exclusions",
         "_confirm_hard_exclusions",
+        "_removed_review_guidance",
         "_review_removed_electrodes",
         "_review_removed_electrodes_by_recording",
     }
@@ -150,7 +151,8 @@ def test_marker_findings_keep_their_review_without_an_extra_clear_step():
 
 
 @pytest.mark.parametrize("recording_mode", [False, True])
-def test_no_removed_flags_keep_editable_review_without_intro_modal(recording_mode):
+@pytest.mark.parametrize("auto", [False, True])
+def test_no_removed_flags_keep_editable_review_without_intro_modal(recording_mode, auto):
     namespace, calls = _review_namespace()
     namespace.update(
         _recording_aware=lambda _infos: recording_mode,
@@ -160,7 +162,11 @@ def test_no_removed_flags_keep_editable_review_without_intro_modal(recording_mod
         _removed_review_row_values=lambda *_args: [],
         _removed_review_reason_map=lambda _scan: {},
         project_recording_coverage_rows=lambda *_args: (),
-        _REMOVED_REVIEW_HEADERS=("Participant", "Flags", "Manual additions"),
+        _REMOVED_REVIEW_HEADERS=next(
+            ast.literal_eval(node.value) for node in ast.parse(WORKFLOW.read_text(encoding="utf-8")).body
+            if isinstance(node, ast.Assign) and isinstance(node.targets[0], ast.Name)
+            and node.targets[0].id == "_REMOVED_REVIEW_HEADERS"
+        ),
         _REMOVED_REVIEW_AUTO_COLUMN=2,
         _REMOVED_REVIEW_MANUAL_COLUMN=4,
         _REMOVED_REVIEW_REASON_COLUMN=3,
@@ -173,7 +179,15 @@ def test_no_removed_flags_keep_editable_review_without_intro_modal(recording_mod
     namespace["_await_preflight_choice"] = cancel
     host = SimpleNamespace(currentProject=object())
     scan = SimpleNamespace(suggested_removed_electrodes={})
-    assert namespace["_review_removed_electrodes"](host, [], {}, scan, {}) is False
+    params = {"auto_detect_removed_electrodes": auto}
+    assert namespace["_review_removed_electrodes"](host, [], params, scan, {}) is False
+    guidance = calls.pages[0]["message"]
+    assert "interpolates confirmed removals" in guidance
+    assert ("after you clear its flag" in guidance) is auto
+    offset = 6 if recording_mode else 2
+    assert calls.tables[0][0][offset:offset + 4] == (
+        "Accepted Auto flags", "Why flagged", "Reviewer flagged", "Confirmed removals",
+    )
 
     assert len(calls.pages) == 1
     assert calls.pages[0]["step"] == 4
