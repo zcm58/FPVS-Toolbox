@@ -39,6 +39,19 @@ remain available as historical downloads.
   publication-oriented figures
 - Experimental source visualization in the separate LORETA Visualizer beta tool
 
+## Reviewing removed electrodes
+
+In **Confirm Removed Electrodes**, check the suggestions against your recording
+notes. Clear incorrect entries under **Accepted Auto flags**. Add any missing
+removals under **Reviewer flagged**. **Confirmed removals** combines both lists.
+
+Toolbox interpolates confirmed removals from the remaining EEG channels.
+With Auto enabled, low variance can still trigger interpolation after you
+dismiss a suggestion. Check **Successfully Interpolated Electrodes** in
+`Quality Check/Processing_QC_Summary.xlsx` for recording-wide repairs. Review
+condition-specific repairs separately in the frequency QC results.
+[Review decisions and earlier workbook headings](docs/agent/architecture/preprocessing-contract.md#electrode-review-and-interpolation)
+
 ## License
 
 FPVS Toolbox is released under the MIT License. See [LICENSE](LICENSE) for the

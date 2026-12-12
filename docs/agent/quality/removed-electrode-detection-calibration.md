@@ -123,10 +123,17 @@ highest-authority input for physically removed channels.
 
 The embedded preflight review stores calibration provenance in addition to that
 compatibility map. `Quality Check/Processing_QC_Summary.xlsx` includes the
-original FPVS Toolbox auto flags, accepted auto flags, rejected auto flags,
-manual additions, final confirmed removed electrodes, manual-only misses,
-auto/manual overlap, and the agreement status. Use those columns to identify
-cases such as a missed `P9` before changing thresholds.
+original flags, **Auto Flags Accepted**, **Auto Flags Dismissed**,
+**Reviewer Flagged**, **Confirmed Removals** and the actual interpolation
+outcome. A dismissed suggestion means the reviewer cleared a flag. When Auto
+is enabled, independent low-variance screening can still lead to interpolation.
+Toolbox interpolates confirmed removals from the remaining EEG channels.
+
+**Confirmed Outside Preflight Flags** can include existing saved channels or
+manual entries made with Auto off. Treat these as cases to investigate before
+calculating misses. Cross-check the run settings, original notes and current
+ledger, especially after a rescan. Optional blank Studio entries are unknown.
+See the [workbook header mapping](../architecture/preprocessing-contract.md#electrode-review-and-interpolation).
 
 Use the confirmed physically removed electrodes as positives. Treat clean,
 confirmed plugged-in electrodes as the main negative class. Keep "looked funny

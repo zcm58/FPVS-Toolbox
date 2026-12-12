@@ -48,6 +48,7 @@ def test_preprocessing_qc_review_table_shows_group_membership(qtbot) -> None:
         "row_values",
         "reason_column",
         "scope_column",
+        "participant_option",
         "preferred_widths",
     ),
     (
@@ -59,10 +60,10 @@ def test_preprocessing_qc_review_table_shows_group_membership(qtbot) -> None:
                 "Visit",
                 "Group",
                 "Coverage",
-                "FPVS Toolbox flagged",
+                "Accepted Auto flags",
                 "Why flagged",
-                "Manual additions",
-                "Final confirmed removed",
+                "Reviewer flagged",
+                "Confirmed removals",
                 "Scope",
             ),
             (
@@ -80,6 +81,7 @@ def test_preprocessing_qc_review_table_shows_group_membership(qtbot) -> None:
             ),
             7,
             10,
+            "Participant default",
             {1: 156, 2: 184, 7: 240, 8: 140, 9: 176, 10: 176},
         ),
         (
@@ -111,6 +113,7 @@ def test_preprocessing_qc_review_table_shows_group_membership(qtbot) -> None:
             ),
             8,
             9,
+            "Participant (all visits)",
             {1: 156, 2: 184, 6: 176, 7: 176, 8: 240, 9: 176, 10: 156},
         ),
     ),
@@ -122,6 +125,7 @@ def test_repeated_session_preflight_tables_remain_compact_and_reachable(
     row_values,
     reason_column,
     scope_column,
+    participant_option,
     preferred_widths,
 ) -> None:
     table = QTableWidget(1, 1)
@@ -156,7 +160,7 @@ def test_repeated_session_preflight_tables_remain_compact_and_reachable(
     scope = QComboBox(table)
     scope.setObjectName("repeated_session_scope")
     scope.addItem("This recording", "recording")
-    scope.addItem("Participant (all visits)", "participant")
+    scope.addItem(participant_option, "participant")
     preflight_workflow._install_preflight_cell_widget(
         table,
         0,

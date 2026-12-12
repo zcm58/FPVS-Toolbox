@@ -18,6 +18,7 @@ from Main_App.processing.processing_ledger import (
 )
 from Main_App.processing.qc_summary_export import (
     QC_SUMMARY_FILENAME,
+    QC_SUMMARY_DISPLAY_HEADERS,
     QC_SUMMARY_HEADERS,
     RECORDING_QC_IDENTITY_HEADERS,
     DATA_QUALITY_REVIEW_FLAGS_FILENAME,
@@ -320,7 +321,24 @@ def test_processing_qc_summary_rows_and_formatting(tmp_path: Path, monkeypatch) 
 
     workbook = load_workbook(output)
     worksheet = workbook.active
-    assert [cell.value for cell in worksheet[1]] == list(QC_SUMMARY_HEADERS)
+    assert [cell.value for cell in worksheet[1]] == list(QC_SUMMARY_DISPLAY_HEADERS)
+    assert QC_SUMMARY_DISPLAY_HEADERS[4:9] == (
+        "Auto Flags Accepted", "Auto Flags Dismissed", "Reviewer Flagged",
+        "Confirmed Removals", "Confirmed Outside Preflight Flags",
+    )
+    assert len(set(QC_SUMMARY_DISPLAY_HEADERS)) == len(QC_SUMMARY_HEADERS)
+    for i, key in enumerate(QC_SUMMARY_HEADERS):
+        if 4 <= i <= 8:
+            assert key in worksheet[1][i].comment.text
+        else:
+            assert worksheet[1][i].value == key
+    assert "still trigger interpolation" in worksheet["F1"].comment.text
+    assert "Successfully Interpolated Electrodes" in worksheet["H1"].comment.text
+    assert [cell.value for cell in worksheet[2][4:9]] == [
+        "FT7", "P9", "P10", "FT7, P10", "P10",
+    ]
+    for record, cells in zip(rows, list(worksheet.values)[1:], strict=True):
+        assert cells == tuple(record[k] if record[k] != "" else None for k in QC_SUMMARY_HEADERS)
     assert worksheet.auto_filter.ref == worksheet.dimensions
     assert worksheet.freeze_panes == "A2"
     assert all(cell.font.bold for cell in worksheet[1])
@@ -398,9 +416,14 @@ def test_repeated_session_qc_is_recording_keyed_and_exports_session_identity(
     output_path = export_processing_qc_summary(project, plan, results)
     workbook = load_workbook(output_path, read_only=True)
     worksheet = workbook.active
-    expected_headers = RECORDING_QC_IDENTITY_HEADERS + QC_SUMMARY_HEADERS[1:]
+    expected_headers = RECORDING_QC_IDENTITY_HEADERS + QC_SUMMARY_DISPLAY_HEADERS[1:]
     assert worksheet.title == "Preprocessing QC"
     assert [cell.value for cell in worksheet[1]] == list(expected_headers)
+    old_keys = RECORDING_QC_IDENTITY_HEADERS + QC_SUMMARY_HEADERS[1:]
+    assert tuple(cell.value for cell in worksheet[2]) == tuple(
+        rows[0][k] if rows[0][k] != "" else None for k in old_keys
+    )
+    workbook.close()
 
 
 def test_repeated_review_flags_are_joined_by_recording_without_visit_leak(

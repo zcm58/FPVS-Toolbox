@@ -833,6 +833,24 @@ recording, session/phase-at-visit, visit index, group, and scope; excluding one
 recording must leave its sibling visit active unless the participant-wide scope
 was explicitly chosen.
 
+### Electrode review and interpolation
+
+Use recording notes to confirm physically removed leads. In Step 4, keep
+a correct suggestion under **Accepted Auto flags** or clear it to dismiss
+the suggestion. Enter other removals under **Reviewer flagged**, which also
+shows saved entries outside the current suggestions. **Confirmed removals**
+combines the two columns. Toolbox uses spherical interpolation to estimate
+these channels from the remaining EEG channels.
+
+The confirmation list records the review decision. With Auto on, processing
+can independently interpolate a low-variance channel even after its flag
+is dismissed. A dismissal does not set a keep-channel override. With Auto off,
+enabled manual lists still apply. Other QC methods can independently request
+repair. Check **Successfully Interpolated Electrodes** and **Interpolation
+Outcome** for recording-wide repairs. See [condition-specific repairs](#experimental-condition-specific-electrode-repairs)
+for their separate review and evidence. A low-variance flag alone cannot
+establish that an electrode was disconnected.
+
 During embedded preflight QC, the removed-electrode review keeps provenance
 separate from the final compatibility map. It stores the original FPVS
 Toolbox-flagged set, the subset the user accepts, any auto flags the user
@@ -920,6 +938,27 @@ exports read the ledger once per report.
 For repeated projects, the summary has one row per recording and adds
 Recording ID, Session ID and label, Visit Index, and Group. The v2.1 sheet name
 and participant-only column shape remain unchanged for legacy projects.
+
+The workbook retains all column positions, sheet names and values. Five
+Excel captions distinguish a dismissed suggestion from a reviewer addition.
+Each changed header has a note with its previous name. Programs reading
+earlier exports by name should accept both captions. The existing
+`QC_SUMMARY_HEADERS` and `build_processing_qc_rows` use the original keys.
+`QC_SUMMARY_DISPLAY_HEADERS` gives the Excel names in the same order.
+Repeated visits keep their recording identity prefix.
+
+| Earlier Excel header and Python key | Current Excel header |
+| --- | --- |
+| Accepted FPVS Auto-Flagged Electrodes | Auto Flags Accepted |
+| Rejected FPVS Auto-Flagged Electrodes | Auto Flags Dismissed |
+| Manual Additions | Reviewer Flagged |
+| Final Confirmed Removed Electrodes | Confirmed Removals |
+| Manually Confirmed Only (Auto Missed) | Confirmed Outside Preflight Flags |
+
+For example, if you clear the O2 suggestion and add P10, **Auto Flags
+Dismissed** records O2. **Reviewer Flagged** and **Confirmed Removals** record
+P10 if there are no other channels. Check the outcome columns to determine
+whether processing also repaired O2.
 
 Future calibration changes that can alter which raw files or channels enter the
 processed dataset must update focused tests and bump the preprocessing cache and

@@ -353,7 +353,7 @@ def test_removed_electrode_review_parser_moves_auto_field_additions_to_manual() 
     assert records["P34"]["accepted_auto_flagged"] == ["FT7"]
     assert records["P34"]["manual_additions"] == ["P9"]
     assert records["P34"]["manual_only_missed_by_auto"] == ["P9"]
-    assert "P34: moved to Manual additions: P9" in warnings
+    assert "P34: moved to Reviewer flagged: P9" in warnings
 
 
 def test_removed_electrode_review_parser_tracks_rejected_auto_flags() -> None:
