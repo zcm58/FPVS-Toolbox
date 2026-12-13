@@ -211,6 +211,26 @@ def test_bounded_native_batches_preserve_statistic_bits_and_full_evidence(monkey
     assert build_kurtosis_decision_plan(actual_evidence).to_payload() == build_kurtosis_decision_plan(expected_evidence).to_payload()
 
 
+@pytest.mark.skipif(
+    np.__version__ != "2.3.1" or qc_module.scipy.__version__ != "1.16.0",
+    reason="Shared-square scoring requires the pinned NumPy and SciPy versions",
+)
+def test_finite_kurtosis_uses_shared_squares_at_batch_cutoff(monkeypatch):
+    data = _data(64, 32_768)  # 16 MiB of finite float64 samples
+    score_batch = qc_module._finite_kurtosis_from_shared_squares
+    batches = []
+
+    def track_batch(array):
+        batches.append(array.shape)
+        return score_batch(array)
+
+    monkeypatch.setattr(qc_module, "_finite_kurtosis_from_shared_squares", track_batch)
+    with np.errstate(all="warn"):
+        _evidence(data=data)
+
+    assert batches == [(8, data.shape[1])] * 8
+
+
 def test_finite_kurtosis_preserves_nondefault_numpy_error_policy(monkeypatch):
     monkeypatch.setattr(qc_module, "KURTOSIS_BATCH_MIN_BYTES", 0)
     data = _data(20, 97)
