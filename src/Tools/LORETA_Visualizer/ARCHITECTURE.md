@@ -989,5 +989,5 @@ and runs the tool tests, static checks, and legacy/source-localization audits:
 python .agents/scripts/verify.py --scope loreta --tier focused
 ```
 
-Qt execution is CI-only by default. For viewport behavior, document a
+Follow the root Qt policy for local checks. For viewport behavior, document a
 visible/manual smoke path instead.

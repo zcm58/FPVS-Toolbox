@@ -547,3 +547,54 @@ def test_component_message_helpers_delegate_to_qmessagebox(monkeypatch) -> None:
 
     assert show_warning(None, "Invalid", "Check the fields") == 1
     assert calls == [(None, "Invalid", "Check the fields")]
+
+
+def test_diagnostics_preserve_details_and_choices(qtbot):
+    from PySide6.QtWidgets import QMessageBox
+
+    from Main_App.gui.message_dialogs import MessageGuidance
+
+    diagnostic = "PermissionError: [Errno 13] Permission denied"
+    for buttons in (QMessageBox.Ok, QMessageBox.Yes | QMessageBox.No):
+        box = QMessageBox(QMessageBox.Warning, "Export Failed", diagnostic, buttons)
+        qtbot.addWidget(box)
+        observer = MessageGuidance(box)
+        box.installEventFilter(observer)
+        box.show()
+        QApplication.processEvents()
+        if buttons == QMessageBox.Ok:
+            assert "export the results" in box.text()
+            assert "permission" in box.informativeText()
+            advice = box.findChild(QLabel, "qt_msgbox_informativelabel")
+            assert advice is not None and advice.isVisible()
+            assert advice.height() >= advice.fontMetrics().lineSpacing()
+            for button in box.buttons():
+                assert button.height() >= button.fontMetrics().height()
+            assert box.detailedText() == diagnostic
+            box.hide()
+            box.show()
+            assert box.detailedText() == diagnostic
+        else:
+            assert box.text() == diagnostic
+            assert box.standardButtons() == buttons
+        box.close()
+
+
+def test_processing_summaries_preserve_reasons_and_distinguish_partial_results():
+    from Main_App.gui import processing_workflows as workflow
+
+    lead, visible, details = workflow._build_exclusion_popup_text([
+        {"file": "A.bdf", "status": "error", "error": "FileNotFoundError: unavailable"},
+        {"file": "B.bdf", "reason": workflow.RAW_CHANNEL_QC_EXCLUSION_REASON,
+         "raw_channel_qc": {"n_bad_channels": 12, "n_channels": 64, "triggered_rules": ["limit_1"]}},
+    ])
+    assert "2 recordings" in lead and "unchanged" in lead
+    assert "A.bdf" in visible and "drive" in visible
+    assert "12 of 64" in visible and "limit_1" not in visible
+    assert "limit_1" in details and "FileNotFoundError" in details
+    lead, visible, _ = workflow._build_condition_warning_popup_text([
+        {"file": "A.bdf", "message": "Missing results for faces."},
+        {"file": "B.bdf", "message": "Missing results for objects."},
+    ])
+    assert "2 recordings" in lead and "kept" in lead
+    assert "faces" in visible and "objects" in visible

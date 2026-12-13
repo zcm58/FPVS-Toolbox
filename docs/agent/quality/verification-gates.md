@@ -11,8 +11,8 @@ initial diagnosis; do not broadly reread code to reconfirm a passing invariant.
   processes, or slow scientific libraries. Probe one public surface at a time.
 - If a probe hangs or reaches an unrelated optional dependency, stop and report
   the attempted command, first failing module, and safer replacement check.
-- Qt execution is CI-only unless the user explicitly approves a safe visible
-  environment. Never set `QT_QPA_PLATFORM=offscreen` or run ad-hoc offscreen Qt
+- Brief visible Qt checks with synthetic data and isolated settings are preapproved.
+  No separate user confirmation is needed. Keep broader Qt suites in CI unless approved. Never set `QT_QPA_PLATFORM=offscreen` or run ad-hoc offscreen Qt
   locally. GUI changes need non-GUI checks and a documented visible smoke path.
 
 ## Standard Commands

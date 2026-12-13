@@ -18,6 +18,7 @@ from Main_App.diagnostics.audit import format_audit_summary, write_audit_json
 from Main_App.gui import shell_status
 from Main_App.gui.post_export_workflows import excel_snapshot
 from Main_App.gui.processing_input_check import check_processing_inputs
+from Main_App.gui.message_guidance import failure_guidance
 from Main_App.io.load_utils import (
     BDF_RECORDING_NOT_STARTED_REASON,
     format_bdf_recording_not_started_message,
@@ -429,18 +430,15 @@ def _run_condition_warning_results_from_ledger(
         if labels:
             missing_text = ", ".join(labels)
         elif missing_outputs:
-            missing_text = f"{len(missing_outputs)} expected condition output(s)"
+            missing_text = f"{len(missing_outputs)} expected {'file' if len(missing_outputs) == 1 else 'files'}"
         else:
-            missing_text = "one or more expected condition outputs"
+            missing_text = "one or more conditions"
         warning_results.append(
             {
                 "status": "condition_warning",
                 "file": str(state.info.path),
                 "reason": MISSING_EXPECTED_OUTPUTS_WARNING,
-                "message": (
-                    f"Missing condition output(s): {missing_text}. Available condition "
-                    "outputs remain included in the processed dataset."
-                ),
+                "message": f"Missing results for {missing_text}.",
             }
         )
     return warning_results
@@ -449,9 +447,9 @@ def _run_condition_warning_results_from_ledger(
 def _build_condition_warning_popup_text(warning_results: list[dict]) -> tuple[str, str, str]:
     count = len(warning_results)
     lead = (
-        f"{count} participant(s) are missing one or more expected condition outputs. "
-        "They remain included for the condition data that were successfully processed. "
-        "The raw BDF files were not altered."
+        f"{count} {'recording has' if count == 1 else 'recordings have'} incomplete condition results. "
+        "Toolbox kept the results it could process. Check the missing conditions below "
+        "before comparing groups. The original recordings are unchanged."
     )
     reason_lines: list[str] = []
     for result in warning_results:
@@ -474,7 +472,7 @@ def _show_condition_warning_popup(host: Any, warning_results: list[dict]) -> Non
     lead, informative, detailed = _build_condition_warning_popup_text(warning_results)
     box = QMessageBox(host)
     box.setIcon(QMessageBox.Warning)
-    box.setWindowTitle("Processing QC Warnings")
+    box.setWindowTitle("Some conditions have no results")
     box.setText(lead)
     box.setInformativeText(informative)
     if detailed:
@@ -485,15 +483,34 @@ def _show_condition_warning_popup(host: Any, warning_results: list[dict]) -> Non
 def _build_exclusion_popup_text(excluded_results: list[dict]) -> tuple[str, str, str]:
     count = len(excluded_results)
     lead = (
-        f"{count} raw file(s) were excluded or left incomplete during processing. "
-        "The final dataset of processed files excludes these files. "
-        "The raw BDF files were not altered."
+        f"Toolbox left {count} {'recording' if count == 1 else 'recordings'} out of the results. "
+        "The original recordings are unchanged. Review the reasons below before using these results."
     )
     reason_lines: list[str] = []
+    diagnostics: list[str] = []
     for result in excluded_results:
-        file_value = result.get("file") or "unknown"
-        file_name = Path(str(file_value)).name
-        reason_lines.append(f"- {file_name}: {_format_exclusion_reason(result)}")
+        file_name = Path(str(result.get("file") or "Unknown recording")).name
+        reason = _format_exclusion_reason(result)
+        guidance = failure_guidance("Processing", reason)
+        if guidance or result.get("status") == "error":
+            diagnostics.append(f"{file_name}\n{reason}")
+            if guidance:
+                reason = guidance[1] or guidance[0]
+            else:
+                reason = str(result.get("error") or "Processing stopped before completion.")
+        elif result.get("reason") == BDF_RECORDING_NOT_STARTED_REASON:
+            diagnostics.append(f"{file_name}\n{reason}")
+            reason = "This file has no EEG samples. Check whether BioSemi saved the recording in a different file."
+        elif result.get("reason") == RAW_CHANNEL_QC_EXCLUSION_REASON:
+            diagnostics.append(f"{file_name}\n{reason}")
+            qc = result.get("raw_channel_qc")
+            reason = "This recording failed the electrode quality check."
+            if isinstance(qc, dict) and qc.get("n_channels") and qc.get("n_bad_channels") is not None:
+                reason = (
+                    f"{qc['n_bad_channels']} of {qc['n_channels']} electrodes failed the signal check. "
+                    "Choose Show Details to review the affected areas."
+                )
+        reason_lines.append(f"- {file_name}: {reason}")
 
     if len(reason_lines) <= 8:
         informative = "\n".join(reason_lines)
@@ -501,6 +518,8 @@ def _build_exclusion_popup_text(excluded_results: list[dict]) -> tuple[str, str,
     else:
         informative = "\n".join(reason_lines[:8]) + f"\n...and {len(reason_lines) - 8} more."
         detailed = "\n".join(reason_lines)
+    if diagnostics:
+        detailed = "\n\n".join(filter(None, (detailed, *diagnostics)))
     return lead, informative, detailed
 
 
@@ -510,7 +529,7 @@ def _show_exclusion_summary_popup(host: Any, excluded_results: list[dict]) -> No
     lead, informative, detailed = _build_exclusion_popup_text(excluded_results)
     box = QMessageBox(host)
     box.setIcon(QMessageBox.Warning)
-    box.setWindowTitle("Processing Exclusions")
+    box.setWindowTitle("Recordings left out of the results")
     box.setText(lead)
     box.setInformativeText(informative)
     if detailed:
@@ -1042,8 +1061,7 @@ def stop_processing(host: Any) -> None:
         QMessageBox.information(
             host,
             "Stop Processing",
-            "Stopping an in-progress run requires the PySide6 process runner.\n"
-            "This run will finish normally.",
+            "This run can't be stopped from here. Keep Toolbox open until processing finishes.",
         )
         host.log("Stop requested but no MpRunnerBridge instance is active.", level=logging.WARNING)
         return

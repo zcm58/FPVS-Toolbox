@@ -214,19 +214,16 @@ def reset_project_processing_cache(host: Any) -> None:
         host,
         "Reset Project Processing Cache?",
         (
-            "Resetting removes only:\n"
-            "- cached Data Quality Check results\n"
-            "- cached preprocessed EEG data\n"
-            "- the incremental completion index and its derived QC provenance\n\n"
-            "Raw BDF files, project settings, manual QC choices, current generated "
-            "outputs, and processing run history are not deleted. The next Start "
-            "Processing run will recheck eligible files and recompute from raw data. "
-            "Saved dataset exclusions still apply; use Manage Dataset Exclusions "
-            "in Settings to restore excluded participants. "
-            "Once that run begins, normal processing will replace its participant "
-            "output files. If that run is cancelled, the completion index remains "
-            "empty until a later run rebuilds it.\n\n"
-            "Make sure no other FPVS Toolbox window is processing this project.\n\n"
+            "Clear temporary files for this project? Close any other Toolbox window "
+            "processing this project first.\n\n"
+            "This removes saved quality checks, temporary copies of processed EEG and "
+            "the records Toolbox uses to skip completed work. Your recordings, settings, "
+            "manual review choices, results and run history stay in place.\n\n"
+            "The next run will start from the original recordings and replace participant "
+            "results as it goes. If you cancel, Toolbox will need to check the files again "
+            "on the next run.\n\n"
+            "Excluded participants stay excluded. To restore them, use Settings > "
+            "Manage Dataset Exclusions.\n\n"
             "Continue?"
         ),
         QMessageBox.Yes | QMessageBox.No,
@@ -283,7 +280,7 @@ def reset_project_processing_cache(host: Any) -> None:
         QMessageBox.critical(
             host,
             "Cache Reset Failed",
-            f"FPVS Toolbox could not start the cache-reset worker.\n\n{exc}",
+            f"Toolbox couldn't start clearing temporary processing files. Check that the project folder is available and try again.\n\n{exc}",
         )
 
 
@@ -325,7 +322,7 @@ def on_project_processing_cache_reset_finished(
         host,
         "Processing Cache Reset",
         (
-            f"Removed {removed.file_count} managed cache file(s) "
+            f"Removed {removed.file_count} temporary {'file' if removed.file_count == 1 else 'files'} "
             f"({_format_cache_size(removed.total_bytes)}).\n\n"
             "The next processing run will recheck eligible participants and preprocess "
             "from raw BDF data. Project settings, manual QC choices, current outputs, "
@@ -346,9 +343,9 @@ def on_project_processing_cache_reset_failed(host: Any, error: str) -> None:
         host,
         "Cache Reset Failed",
         (
-            "FPVS Toolbox could not fully reset the processing cache. Some cache "
-            "files may already have been removed; project data and outputs were not "
-            "targeted. Close programs using the project and try again.\n\n"
+            "Toolbox couldn't clear all temporary processing files. Some may already "
+            "be gone. The reset only targets temporary files. Close other programs "
+            "using the project and try again.\n\n"
             f"{error}"
         ),
     )

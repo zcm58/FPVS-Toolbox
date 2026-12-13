@@ -1297,7 +1297,6 @@ def test_main_window_defers_close_while_scalp_maps_generation_stops(
     assert notices == [
         (
             "Scalp Map Generation Is Stopping",
-            "Cancellation was requested. Wait for the active Scalp Maps worker "
-            "to stop before closing FPVS Toolbox.",
+            "Toolbox is stopping Scalp Maps. Wait for it to finish before closing Toolbox.",
         )
     ]

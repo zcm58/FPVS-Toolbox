@@ -400,10 +400,9 @@ class UpdateDialog(QDialog):
                 )
             else:
                 self.status_label.setText(
-                    "A new FPVS Toolbox version is available, but in-app installation is "
-                    "unavailable because this release lacks valid trusted installer metadata "
-                    "(including its SHA-256 checksum). "
-                    "Use View Full Release Notes to open the release page."
+                    "A new FPVS Toolbox version is available. Toolbox can't verify the "
+                    "installer, so download and installation are disabled. "
+                    "Choose View Full Release Notes to check the release page or try again later."
                 )
             self.download_button.setEnabled(verified_asset)
             self._set_close_button_text("Remind Me Later")

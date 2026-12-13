@@ -64,7 +64,7 @@ For renderer changes, start with:
 python .agents/scripts/verify.py --scope sequence-figure --tier focused
 ```
 
-Qt execution is CI-only by default; document a visible/manual embedded-page
+Follow the root AGENTS.md Qt policy; document a visible/manual embedded-page
 smoke path for GUI wiring changes.
 
 Visible project-switch smoke: in a disposable project A, open Sequence Figure,

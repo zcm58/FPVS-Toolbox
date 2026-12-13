@@ -297,6 +297,9 @@ def run_updater_gui(
 ) -> int:
     """Create the independent Qt application only after backend mode dispatch."""
     app = QApplication([sys.argv[0]])
+    from Main_App.gui.message_dialogs import install_message_guidance
+
+    install_message_guidance()
     app.setApplicationName("FPVS Toolbox Updater")
     app.setOrganizationName("FPVS Toolbox")
     set_appearance_mode(app, read_saved_appearance_mode())

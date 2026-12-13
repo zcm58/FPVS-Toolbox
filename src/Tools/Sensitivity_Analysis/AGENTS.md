@@ -25,7 +25,7 @@ or claims that this calculator validates a recording or analysis pipeline.
 ## Verification
 
 Run `python .agents/scripts/verify.py --scope sensitivity-analysis --tier focused`.
-Qt interaction and layout smoke tests remain CI-only; manually open the embedded page in a normal visible Main App session when needed.
+Follow the root AGENTS.md Qt policy; manually open the embedded page in a normal visible Main App session when needed.
 At 1280 × 900, switch through paired t-test, repeated-measures ANOVA, and both
 mixed-model tabs. Check that the calculation and reset actions remain visible
 with validation or progress displayed. Calculate a result, then use the

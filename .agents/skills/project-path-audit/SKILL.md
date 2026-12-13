@@ -66,8 +66,7 @@ python .agents/scripts/verify.py --scope project-io --tier focused
 Use isolated project fixtures for relevant cases such as copied roots,
 Windows and Linux path forms, external destinations, denied access, or
 replacement of existing files. For picker changes, verify Cancel preserves
-the previous state and document a visible smoke path. Qt execution stays in
-CI unless the user approves a safe visible local session.
+the previous state and document a visible smoke path. Brief visible checks with synthetic data and isolated settings are preapproved under AGENTS.md.
 [Test selection](../../../docs/agent/quality/test-selection.md)
 
 Report the workflow's root and destination, path findings, and checks run.

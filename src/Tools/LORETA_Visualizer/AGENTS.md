@@ -379,7 +379,7 @@ per-method/group/condition correction scope in outputs and disclosures.
   before publication. Finish an already-started method publication intact;
   retain completed sibling methods. Never terminate a running worker thread.
   Defer page close until active workers finish.
-- Do not run local offscreen Qt workflows. Qt tests are CI-only by default;
+- Do not run local offscreen Qt workflows. Follow the root AGENTS.md Qt policy;
   document a visible/manual smoke path for changed interactions.
 - Publication exports follow
   `docs/agent/quality/figure-generation.md`: matching 600-DPI PNG/PDF outputs

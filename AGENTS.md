@@ -93,6 +93,6 @@ of Studio. See the [product scope](docs/agent/product-specs/fpvs-toolbox.md).
 - Use the [verification gates](docs/agent/quality/verification-gates.md) for
   focused and precommit commands, documentation-only changes and failure
   reporting. The driver selects the existing `.venv1` or `.venv`.
-  Never use offscreen Qt locally. Qt runs in CI unless the user explicitly
-  approves a safe visible environment. Document the visible smoke path and
+  Never use offscreen Qt locally. Brief visible Qt checks with synthetic data and isolated settings are preapproved.
+  No separate user confirmation is needed. Keep broader Qt suites in CI unless approved. Document the visible smoke path and
   run non-GUI checks for GUI changes. [Pre-ship checklist](docs/agent/reviews/pre_ship_checklist.md)

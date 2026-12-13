@@ -18,8 +18,8 @@ CI details, and failure reporting.
 
 ## Qt Execution Boundary
 
-PySide6/pytest-qt execution is CI-only unless the user explicitly approves a
-safe visible environment. Never set `QT_QPA_PLATFORM=offscreen` or launch
+Brief visible Qt checks with synthetic data and isolated settings are preapproved.
+No separate user confirmation is needed. Keep broader Qt suites in CI unless approved. Never set `QT_QPA_PLATFORM=offscreen` or launch
 ad-hoc offscreen Qt locally; these can hang indefinitely. Filenames and markers
 alone do not establish safety: the registry controls local selection.
 

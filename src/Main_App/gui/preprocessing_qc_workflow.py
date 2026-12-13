@@ -1740,7 +1740,7 @@ def _save_kurtosis_review_receipts(
                 project.project_root,
                 reason="Kurtosis review decisions changed.",
             )
-        except (OSError, TypeError, ValueError, RuntimeError) as exc:
+        except (OSError, TypeError, ValueError, RuntimeError):
             logger.exception(
                 "Kurtosis decisions were saved but downstream state could not "
                 "be marked stale."
@@ -1748,8 +1748,8 @@ def _save_kurtosis_review_receipts(
             QMessageBox.warning(
                 host,
                 "Decisions Saved With Warning",
-                "The kurtosis decisions were saved, but FPVS Toolbox could not "
-                f"mark downstream frequency outputs stale: {exc}",
+                "Your electrode review was saved. Toolbox could not flag older results "
+                "as out of date. Recalculate the frequency results before using them.",
             )
     return True
 
@@ -3554,14 +3554,14 @@ def _confirm_condition_crop_exclusions(
             break
         QMessageBox.warning(
             host,
-            "Conditions Still Need Review" if missing_conditions else "Incompatible FFT Grids Still Included",
-            "A missing condition is still included, or the retained conditions "
-            "do not share one usable FFT grid. Exclude only intentionally absent "
-            "conditions, or cancel processing to check the triggers."
+            "Conditions Still Need Review" if missing_conditions else "Check the Frequencies Before Continuing",
+            "A condition is missing or the remaining recordings use different frequency steps. "
+            "Exclude a missing condition only if you meant to leave it out. Otherwise, "
+            "cancel processing and check the triggers."
             if missing_conditions
-            else "The selected exclusions still leave no usable grid or more than one "
-            "FFT grid in downstream analysis. Select complete participant-condition "
-            "rows for exclusion, or continue without saving this QC decision.",
+            else "The remaining recordings need to cover the same set of frequencies. "
+            "Select whole participant and condition rows to exclude, or continue "
+            "without saving this review.",
         )
 
     updated_preproc = dict(getattr(host.currentProject, "preprocessing", {}) or {})
@@ -3585,7 +3585,7 @@ def _confirm_condition_crop_exclusions(
                 host.currentProject.project_root,
                 reason="Participant-condition FFT crop exclusions changed.",
             )
-        except (OSError, ValueError, RuntimeError) as exc:
+        except (OSError, ValueError, RuntimeError):
             logger.exception(
                 "Participant-condition exclusions saved, but downstream "
                 "frequency-domain status could not be marked stale."
@@ -3593,9 +3593,8 @@ def _confirm_condition_crop_exclusions(
             QMessageBox.warning(
                 host,
                 "Exclusions Saved With Warning",
-                "The participant-condition exclusions were saved, but FPVS "
-                "Toolbox could not update the downstream-stale status: "
-                f"{exc}",
+                "Your participant and condition exclusions were saved. Toolbox could not flag older results "
+                "as out of date. Recalculate the frequency results before using them.",
             )
 
     params["manual_excluded_participant_conditions"] = dict(

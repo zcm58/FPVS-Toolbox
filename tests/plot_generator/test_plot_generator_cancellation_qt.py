@@ -41,8 +41,7 @@ def test_main_window_defers_close_while_snr_generation_stops(monkeypatch) -> Non
     assert notices == [
         (
             "SNR Plot Generation Is Stopping",
-            "Cancellation was requested. Wait for the active SNR plot worker "
-            "to stop before closing FPVS Toolbox.",
+            "Toolbox is stopping the SNR plot. Wait for it to finish before closing Toolbox.",
         )
     ]
 

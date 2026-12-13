@@ -1503,11 +1503,13 @@ class SettingsDialog(QDialog):
         if frequency_analysis_changed:
             try:
                 self._mark_frequency_analysis_outputs_stale()
-            except (OSError, RuntimeError, ValueError) as exc:
+            except (OSError, RuntimeError, ValueError):
+                logger.exception("Could not mark frequency results out of date")
                 QMessageBox.warning(
                     self,
-                    "Freshness Status Warning",
-                    f"Frequency-domain outputs could not be marked stale: {exc}",
+                    "Check the frequency results",
+                    "Toolbox couldn't flag older results as out of date. Check the project "
+                    "folder is writable and recalculate before using those results.",
                 )
                 self._restore_harmonic_settings_after_cancel()
                 return
@@ -1600,29 +1602,25 @@ class SettingsDialog(QDialog):
                 self.project.project_root,
                 reason="Participant/recording-condition FFT crop exclusions changed.",
             )
-        except (OSError, RuntimeError, ValueError) as exc:
-            invalidation_warnings.append(
-                f"downstream-stale status could not be updated ({exc})"
-            )
+        except (OSError, RuntimeError, ValueError):
+            logger.exception("downstream-stale status could not be updated")
+            invalidation_warnings.append("older results could not be marked as out of date")
         try:
             clear_group_significant_selection_cache()
-        except RuntimeError as exc:
-            invalidation_warnings.append(
-                f"the in-memory harmonic cache could not be cleared ({exc})"
-            )
+        except RuntimeError:
+            logger.exception("the in-memory harmonic cache could not be cleared")
+            invalidation_warnings.append("Toolbox could not clear the previous harmonic selection from memory")
         try:
             clear_cached_group_harmonic_selections(self.project.project_root)
-        except OSError as exc:
-            invalidation_warnings.append(
-                f"the saved harmonic cache could not be cleared ({exc})"
-            )
+        except OSError:
+            logger.exception("the saved harmonic cache could not be cleared")
+            invalidation_warnings.append("Toolbox could not clear the previous harmonic selection from disk")
         if invalidation_warnings:
             QMessageBox.warning(
                 self,
                 "Exclusions Saved With Warning",
-                "The participant-condition exclusions were saved, but "
-                + "; ".join(invalidation_warnings)
-                + ". Recalculate harmonics before relying on downstream outputs.",
+                "Your exclusions were saved. Recalculate harmonics before using the results.\n\n"
+                + "\n".join(f"• {item[0].upper()}{item[1:]}." for item in invalidation_warnings),
             )
         return True
 
@@ -2013,11 +2011,10 @@ class SettingsDialog(QDialog):
                     )
                     QMessageBox.warning(
                         self,
-                        "Incompatible FFT Grids Still Included",
-                        "The included participant-condition workbooks still use "
-                        "more than one FFT grid, contain an invalid FullFFT header, "
-                        "or leave no usable workbook. Adjust the checked exclusions "
-                        "before recalculating harmonics.",
+                        "Check the frequencies before continuing",
+                        "Toolbox needs at least one usable workbook. The selected workbooks "
+                        "may list different frequencies or have unreadable frequency labels "
+                        "in FullFFT. Check the workbooks and exclusions before recalculating harmonics.",
                     )
                     return
             normalized_proposed = normalize_manual_excluded_participant_conditions(
@@ -2277,8 +2274,8 @@ class SettingsDialog(QDialog):
                     detail = summary
                 else:
                     title = "Harmonics and Outputs Rebuilt"
-                    summary = f"Harmonics and downstream Summed-BCA outputs rebuilt: {workbook_path}"
-                    detail = "Harmonic selection and downstream Summed-BCA outputs were rebuilt from the existing processed workbooks."
+                    summary = f"Updated harmonics and summed BCA results in {workbook_path}"
+                    detail = "Toolbox recalculated the harmonics and summed BCA results from the processed workbooks."
                 self._set_harmonic_recalculation_status(summary, "warning" if warning else "success")
                 show_result = QMessageBox.warning if warning else QMessageBox.information
                 show_result(self, title, f"{detail}\n\nSelection audit:\n{workbook_path}")
@@ -2738,8 +2735,8 @@ class SettingsDialog(QDialog):
             QMessageBox.information(
                 self,
                 "Harmonic Recalculation In Progress",
-                "Wait for harmonic recalculation and downstream publication to "
-                "finish before closing Settings.",
+                "Wait for Toolbox to finish recalculating harmonics and saving the results "
+                "before closing Settings.",
             )
             return False
         return True
@@ -2775,8 +2772,8 @@ class SettingsDialog(QDialog):
             QMessageBox.information(
                 self,
                 "Harmonic Recalculation In Progress",
-                "Wait for harmonic recalculation and downstream publication to "
-                "finish before saving Settings.",
+                "Wait for Toolbox to finish recalculating harmonics and saving the results "
+                "before saving Settings.",
             )
             return
         using_project = self.project is not None
@@ -2916,15 +2913,14 @@ class SettingsDialog(QDialog):
             if harmonic_settings_changed and not recalculate_harmonics_after_save:
                 try:
                     self._mark_harmonic_derivatives_stale()
-                except (OSError, RuntimeError, ValueError) as exc:
+                except (OSError, RuntimeError, ValueError):
+                    logger.exception("Could not mark previous harmonic results out of date")
                     QMessageBox.warning(
                         self,
-                        "Freshness Status Warning",
-                        (
-                            "The settings were saved, but the Summed-BCA freshness "
-                            f"record could not be updated: {exc}. Downstream loaders "
-                            "will still reject the mismatched saved selection."
-                        ),
+                        "Recalculate harmonics before using these results",
+                        "Toolbox saved the settings but couldn't flag the previous summed BCA "
+                        "results as out of date. Toolbox will reject a selection that no longer "
+                        "matches. Recalculate harmonics before using these results.",
                     )
         prev_debug = self.manager.debug_enabled()
         prev_beta_tools = self.manager.beta_tools_enabled()
@@ -2966,11 +2962,13 @@ class SettingsDialog(QDialog):
         if using_project and frequency_analysis_changed:
             try:
                 self._mark_frequency_analysis_outputs_stale()
-            except (OSError, RuntimeError, ValueError) as exc:
+            except (OSError, RuntimeError, ValueError):
+                logger.exception("Could not mark frequency results out of date")
                 QMessageBox.warning(
                     self,
-                    "Freshness Status Warning",
-                    f"Frequency-domain outputs could not be marked stale: {exc}",
+                    "Check the frequency results",
+                    "Toolbox couldn't flag older results as out of date. Check the project "
+                    "folder is writable and recalculate before using those results.",
                 )
                 if recalculate_harmonics_after_save:
                     self._restore_harmonic_settings_after_cancel()

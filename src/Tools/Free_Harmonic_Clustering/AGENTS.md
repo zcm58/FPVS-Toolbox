@@ -252,8 +252,7 @@ A pending, partial, interrupted, or unreviewed later receipt is not a pass and
 must not support a changed statistical claim.
 
 The headless numerical modules must not import PySide6. Keep GUI smoke coverage
-registered for CI. Local Qt execution requires an explicitly approved safe
-visible environment; never run offscreen Qt locally.
+registered for CI. Follow the root AGENTS.md Qt policy; never run offscreen Qt locally.
 
 Visible/manual smoke uses a synthetic or temporary managed project: inspect
 valid FullFFT inputs, review the frozen plan, run one small contrast, inspect

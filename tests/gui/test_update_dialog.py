@@ -339,9 +339,9 @@ def test_new_release_without_trusted_installer_metadata_is_not_reported_as_curre
     )
 
     assert "new FPVS Toolbox version is available" in dialog.status_label.text()
-    assert "in-app installation is unavailable" in dialog.status_label.text()
-    assert "valid trusted installer metadata" in dialog.status_label.text()
-    assert "SHA-256 checksum" in dialog.status_label.text()
+    assert "can't verify the installer" in dialog.status_label.text()
+    assert "download and installation are disabled" in dialog.status_label.text()
+    assert "View Full Release Notes" in dialog.status_label.text()
     assert "up to date" not in dialog.status_label.text()
     assert not dialog.download_button.isEnabled()
     assert not dialog.install_button.isEnabled()

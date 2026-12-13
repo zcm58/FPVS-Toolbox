@@ -51,7 +51,7 @@ only to explicitly web-scoped work, not the PySide6 desktop GUI.
 | Scalp Maps / Sequence Figure | `pyside6-gui-cleanup` + `project-path-audit` | [Scalp Maps](../../src/Tools/Publication_Maps/AGENTS.md), [Sequence Figure](../../src/Tools/Sequence_Figure/AGENTS.md) |
 | Oddball-locked group waveforms | `oddball-waveforms` verification scope | [Timing, weighting, exports and tests](guides/oddball-waveforms.md) |
 | Publication tables | `publication-table-export` + `project-path-audit` | [Skill](../../.agents/skills/publication-table-export/SKILL.md) |
-| Qt smoke definitions | `pytest-qt-smoke` | [Test selection](quality/test-selection.md); execution is CI-only by default |
+| Qt smoke definitions | `pytest-qt-smoke` | [Test selection](quality/test-selection.md); brief visible checks follow the root Qt policy |
 | Generated files/caches | `cleanup-generated-files` | [Cleanup](quality/garbage-collection.md), [debt](exec-plans/tech-debt-tracker.md) |
 | Explicit browser UI work | `frontend-design` for design, `emil-design-eng` for interaction polish, `web-design-guidelines` for review | Use the web property's owning repository and verification |
 | Pressure-testing a plan | `grillme` | Inspect locally answerable questions first; ask one question at a time |

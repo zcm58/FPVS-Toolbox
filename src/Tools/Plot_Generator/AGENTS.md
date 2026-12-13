@@ -307,7 +307,7 @@ session group labels, participant n, visit indices, and the interpretation
 caveat remain visible. Inspect the PNG's 600-DPI metadata, compare PNG/PDF
 physical dimensions, and verify filenames and the selected output folder are
 unchanged. Existing saved colors should remain; missing preferences use the
-blue/red defaults. Leave local Qt execution to CI unless explicitly approved.
+blue/red defaults. Follow the root AGENTS.md Qt policy.
 
 Multi-group SNR overlays are implemented. This contract defines their supported behavior. Final
 packaged/visible acceptance is tracked in

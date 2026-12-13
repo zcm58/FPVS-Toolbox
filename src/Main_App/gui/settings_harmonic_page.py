@@ -242,8 +242,8 @@ def add_harmonic_selection_section(
     )
     self.harmonic_summation_method_combo.setCurrentIndex(max(0, method_index))
     self.harmonic_summation_method_combo.setToolTip(
-        "Choose the versioned rule that defines the common oddball harmonics "
-        "summed into BCA for every downstream analysis."
+        "Choose how Toolbox selects the oddball harmonics to add together. "
+        "All analyses use the same selection for summed BCA."
     )
     method_row = QWidget(harmonic_group)
     method_layout = QHBoxLayout(method_row)
@@ -304,7 +304,7 @@ def add_harmonic_selection_section(
         "O1, Oz, O2, PO7, PO8"
     )
     self.harmonic_selection_electrodes_edit.setToolTip(
-        "Comma-separated electrode names stored with the method and fingerprint."
+        "Separate electrode names with commas. Toolbox saves this list with the selection method."
     )
     harmonic_form.addRow(
         "Frozen electrode mask:",

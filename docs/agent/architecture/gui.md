@@ -169,7 +169,7 @@ Primary paths:
   Footer copy identifies choices as unsaved until submission and saving complete.
   The existing validator and persistence
   remain authoritative (including their existing retained-reason normalization).
-  Visible smoke (Qt execution is CI-only locally): open the review at 1280x900,
+  Visible smoke: open the review at 1280x900,
   resize the dialog down to 1000x650, and verify the list and action buttons fit;
   choose decisions/reasons, sort by participant, condition and value, combine
   column filters with search, and confirm choices and evidence persist on the
@@ -204,7 +204,7 @@ Primary paths:
   unobserved saved exclusions, candidate defaults and new-missing unchecked
   defaults remain intact. Saving still uses the existing settings handoff and
   missing-output Processing-rerun requirement.
-  Visible smoke (Qt is CI-only locally): open at 1000x650 and 1280x900, review a
+  Visible smoke: open at 1000x650 and 1280x900, review a
   missing condition and a different crop, search/switch views, change a checkbox
   and recording/all-visits scope, and confirm the same choices survive hiding
   and revealing rows. Verify full paths and recovery guidance in the detail pane,
@@ -230,7 +230,7 @@ Primary paths:
   load EEG samples. Visible smoke: confirm and cancel new participants and
   missing visits, verify existing assignments and outputs survive, and check
   both processing modes and the dialog at 1280x900 on Windows and CachyOS.
-  Qt dialog execution remains CI-only locally.
+  Follow the root Qt policy for local dialog checks.
 - `src/Main_App/gui/preprocessing_qc_workflow.py`: embedded preprocessing
   data-quality review phases. It scans for BioSemi recordings that were never
   started, reviews possible removals against recording notes, offers
@@ -286,7 +286,7 @@ Primary paths:
   details** dialog. The embedded panel temporarily replaces the generic status,
   checklist and evidence table and restores their visibility on decision,
   cancellation or failure. It performs no raw I/O, inference or persistence.
-  Visible smoke (Qt is CI-only locally): at 1280x900, review gap, short-marker
+  Visible smoke: at 1280x900, review gap, short-marker
   coverage and extra-marker cases; check all actions and explanations fit,
   unavailable windows stay disabled, Details/Close makes no decision, each
   follow-up Back returns to the same repetition, and Cancel stops processing.
@@ -372,7 +372,7 @@ Visible smoke: restart from source and a rebuilt Windows package, inspect the
 top-left title-bar logo on Welcome, Home and Settings, and confirm no strip
 separates File/View/Tools from the project header. Toggle Debug Mode, Save and
 return Home; only the menu-row indicator should change. Repeat at 1200 × 800 and
-Windows 150% scaling. Registered logo/layout coverage remains CI-only locally.
+Windows 150% scaling. Use isolated settings for local layout checks.
 
 The Settings category list opens seven pages: **Processing**, **Protocol**, **Harmonics**,
 **ROIs**, **Quality Control**, **Experimental**, and **Application**. The first
@@ -474,7 +474,7 @@ confirmed Brain Products projects expose recorded/selected reference,
 channel-type overrides, and supported montage choices. Hardware changes require
 confirmation; the existing ROI map is still specifically BioSemi64 and does not
 establish a general montage-aware ROI editor.
-Visible smoke (Qt is CI-only locally): open a BioSemi project and confirm its
+Visible smoke: open a BioSemi project and confirm its
 locked preprocessing geometry and ROI memberships. Open a confirmed Brain
 Products project and check reference/montage controls and unavailable BioSemi
 QC policies. Switch main/Experimental tabs to check the native gray line is
@@ -575,7 +575,7 @@ change downsample, Save/reopen and Cancel/reopen. Import a Studio project and
 verify Auto, marker edits retaining Auto and an explicit Advanced override.
 Check keyboard access, long condition-marker names and the shared Save/Cancel
 footer without page-level scrolling. Registered Qt tests cover these controls;
-local Qt execution requires an explicitly approved visible environment.
+follow the root Qt policy for local checks.
 Processing input validation consumes the resulting frozen project protocol,
 derives the temporary numeric compatibility fields from it, and blocks before
 QC when the protocol is unconfirmed, incomplete, invalid, or uses the same code
@@ -607,7 +607,7 @@ precedent. See the [comparison with published FPVS methods](statistics-tools.md#
 These are presentation changes: persisted profile IDs, versions, defaults,
 fingerprints and calculations remain unchanged.
 
-Visible smoke (Qt execution is CI-only locally): at 1080p/100% and 4K/150%,
+Visible smoke: at 1080p/100% and 4K/150%,
 open Settings > Harmonics, select each method, and open its information button
 by mouse and keyboard. Check the matching title, brief explanation and only
 that method's references; follow a publication link in the browser. Resize the
@@ -783,7 +783,7 @@ In the condition editor, enter `1 - Faces` and `2 - Faces` (then `2 - faces`);
 confirm the later row shows an output-name error and processing is disabled.
 Rename the second condition to `2 - Objects`, confirm validation clears, and
 verify the usual `Faces` and `Objects` output names in a disposable run.
-Local Qt execution remains CI-only without explicit safe-visible approval.
+Use the root Qt policy for local checks.
 
 ## Visual Layout Rules
 
@@ -920,7 +920,7 @@ are true:
    behavior, validation, messaging, or signal wiring.
 3. It can be introduced without changing labels, defaults, processing behavior,
    generated data, persisted settings, or output formats.
-4. It can be covered by locally safe contract tests or CI-only pytest-qt smoke
+4. It can be covered by locally safe contract tests or visible pytest-qt smoke
    coverage.
 5. It does not import retired paths, start workers, touch project state, access
    the filesystem at import time, or create windows as an import side effect.
@@ -1028,7 +1028,7 @@ python .agents/scripts/verify.py --scope gui --tier focused
 ```
 
 The driver runs the safe import/static checks. Main-window and dialog pytest-qt
-coverage is CI-only by default; document a visible/manual smoke path for the
+coverage follows the root Qt policy; document a visible/manual smoke path for the
 changed interaction. Run the GUI audit directly only as an initial diagnostic
 before manually searching broad GUI folders.
 
@@ -1041,7 +1041,7 @@ filter by assessment status, and clear a search with no matches. Open the saved
 workbook and compare its rows with the full displayed evidence. Confirm Continue
 returns to the normal processing table, and Cancel followed by another QC run
 does not retain the previous browser or hide the shared status/table widgets.
-The registered `tests/gui/test_signal_review_panel_qt.py` owns CI-only interaction
+The registered `tests/gui/test_signal_review_panel_qt.py` owns interaction
 and layout coverage; widget-free identity coverage lives in
 `tests/gui/test_signal_review_model.py`.
 
@@ -1054,8 +1054,8 @@ one participant and check the selected recording/all-visits scope. Trigger a
 required post-processing failure and verify that progress and completion say
 incomplete, display the concrete reason, and that opening SNR shows the same
 reason. After successful core post-processing, SNR must open normally; an
-optional source-map export failure must not block it. Qt execution is CI-only;
-local regression checks execute the orchestration functions with widget-free
+optional source-map export failure must not block it. Follow the root Qt policy. Local
+regression checks execute the orchestration functions with widget-free
 doubles plus the pure preflight and recording-condition models.
 
 For Protocol-tab changes, the visible smoke path is: open two projects in turn,
@@ -1065,8 +1065,7 @@ and derived duration; save an unrelated tab in an old unconfirmed project and
 verify the proposed protocol stays unconfirmed; confirm an unchanged imported
 marker retains its Studio source; verify an old unconfirmed project and a new
 project with no cycle count cannot start processing; and verify a marker code
-matching a condition-onset code is rejected. Keep Qt execution in CI unless the
-user has approved a visible local Qt session.
+matching a condition-onset code is rejected. Follow the root Qt policy for local checks.
 
 For Protocol layout, use 1920x1080 at 100% Windows scaling and 3840x2160 at
 150%, then repeat at 125% and 200%, resize the window and move it between
@@ -1109,8 +1108,7 @@ is disabled without a project, survives Save/reopen for that project, and Cancel
 discards the draft. Verify it is absent from Preprocessing and reachable by
 keyboard on the Performance page. Toggle Beta Tools in its Experimental sub-tab,
 Save, restart, and confirm the Tools menu updates. All controls and the single shared footer
-must fit without page-level scrolling. Qt execution remains
-CI-only unless a safe visible local session is explicitly approved.
+must fit without page-level scrolling. Use the root Qt policy for local checks.
 
 Using a disposable project, verify all optional screens off, each independently
 on, and all on. Kurtosis policy controls depend only on kurtosis screening;

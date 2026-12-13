@@ -1,6 +1,6 @@
 ---
 name: pytest-qt-smoke
-description: Use when defining CI-only pytest-qt smoke coverage for a changed FPVS Toolbox desktop workflow or shared PySide6 component.
+description: Use when defining visible and CI pytest-qt smoke coverage for a changed FPVS Toolbox desktop workflow or shared PySide6 component.
 ---
 
 # Pytest-Qt Smoke
@@ -27,8 +27,7 @@ Run non-GUI checks with the smallest affected
 After registry changes, run `python .agents/scripts/verify.py --check-config`.
 
 The configured [CI Qt job](../../../.github/workflows/python-package.yml) runs
-registered widget tests. Local Qt execution requires explicit user approval for
-a safe visible environment. Never run offscreen Qt locally, including through
+registered widget tests. Brief visible checks with synthetic data and isolated settings are preapproved under AGENTS.md. Never run offscreen Qt locally, including through
 `QT_QPA_PLATFORM=offscreen`. The
 [verification gates](../../../docs/agent/quality/verification-gates.md#command-boundaries)
 own this distinction.

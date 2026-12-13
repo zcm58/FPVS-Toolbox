@@ -42,7 +42,7 @@ opens the full live log in a dialog and preserves history when dismissed.
 Run the headless `tests/processing/test_individual_detectability_core.py`,
 `test_individual_detectability_project_coverage.py`, and
 `test_individual_detectability_managed_inputs.py` modules for this contract.
-Qt execution remains CI-only. The visible smoke path is: open a managed
+Follow the root AGENTS.md Qt policy. The visible smoke path is: open a managed
 project with an accepted participant or visit/condition exclusion, generate
 Individual Detectability, confirm only retained files appear, then exclude an
 additional participant using the checkbox and repeat. An unrelated stale or

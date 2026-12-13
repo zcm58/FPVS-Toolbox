@@ -227,7 +227,7 @@ python .agents/scripts/verify.py --scope publication-maps --tier focused
 ```
 
 Add the `stats` scope only when a change touches the shared processing-time
-harmonic or numerical contract. Qt execution remains CI-only by default.
+harmonic or numerical contract. Follow the root AGENTS.md Qt policy.
 
 Visible exclusion smoke: generate ordinary and repeated-session maps after
 accepted participant, recording, and condition exclusions. Check the generation

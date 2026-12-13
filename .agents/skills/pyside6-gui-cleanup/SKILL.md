@@ -54,6 +54,5 @@ python .agents/scripts/verify.py --scope gui --tier focused
 ```
 
 Use [pytest-qt-smoke](../pytest-qt-smoke/SKILL.md) when the change needs Qt
-coverage. Local Qt execution requires explicit approval for a safe visible
-environment. Never use offscreen Qt locally. Document the visible workflow and
+coverage. Brief visible checks with synthetic data and isolated settings are preapproved under AGENTS.md. Never use offscreen Qt locally. Document the visible workflow and
 report the verification results and any pending GUI checks.

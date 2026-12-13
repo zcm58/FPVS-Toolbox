@@ -132,6 +132,9 @@ class MainWindow(QMainWindow, ProcessingHostCompatibility):
     # -------------------------- lifecycle --------------------------- #
     def __init__(self) -> None:
         super().__init__()
+        from Main_App.gui.message_dialogs import install_message_guidance
+
+        install_message_guidance()
         # Local, relative import avoids circulars and path issues
         from Main_App.gui.update_manager import (
             cleanup_old_executable,
@@ -964,8 +967,8 @@ class MainWindow(QMainWindow, ProcessingHostCompatibility):
             QMessageBox.information(
                 self,
                 "Harmonic Recalculation In Progress",
-                "Wait for harmonic recalculation and downstream publication to "
-                "finish before closing FPVS Toolbox.",
+                "Toolbox is recalculating harmonics and saving the updated results. "
+                "Wait for it to finish before closing Toolbox.",
             )
             event.ignore()
             return
@@ -1027,8 +1030,7 @@ class MainWindow(QMainWindow, ProcessingHostCompatibility):
                 QMessageBox.information(
                     self,
                     "SNR Plot Generation Is Stopping",
-                    "Cancellation was requested. Wait for the active SNR plot "
-                    "worker to stop before closing FPVS Toolbox.",
+                    "Toolbox is stopping the SNR plot. Wait for it to finish before closing Toolbox.",
                 )
                 event.ignore()
                 return
@@ -1052,8 +1054,7 @@ class MainWindow(QMainWindow, ProcessingHostCompatibility):
                 QMessageBox.information(
                     self,
                     "Scalp Map Generation Is Stopping",
-                    "Cancellation was requested. Wait for the active Scalp Maps "
-                    "worker to stop before closing FPVS Toolbox.",
+                    "Toolbox is stopping Scalp Maps. Wait for it to finish before closing Toolbox.",
                 )
                 event.ignore()
                 return
@@ -1067,8 +1068,7 @@ class MainWindow(QMainWindow, ProcessingHostCompatibility):
             QMessageBox.information(
                 self,
                 "Free Harmonic Clustering Is Stopping",
-                "Cancellation was requested. Wait for all active analysis "
-                "steps to stop before closing FPVS Toolbox.",
+                "Toolbox is stopping the analysis. Wait for it to finish before closing Toolbox.",
             )
             event.ignore()
             return
