@@ -190,10 +190,13 @@ def test_bounded_native_batches_preserve_statistic_bits_and_full_evidence(monkey
         observed.append(array.shape)
         return native(array, **kwargs)
 
-    monkeypatch.setattr(qc_module, "kurtosis", track)
     values, finite = qc_module._kurtosis_channel_measurements(data)
     np.testing.assert_array_equal(values.view(np.uint64), expected.view(np.uint64))
     np.testing.assert_array_equal(finite, np.all(np.isfinite(data), axis=1))
+    with monkeypatch.context() as diagnostic:
+        diagnostic.setattr(qc_module, "kurtosis", track)
+        fallback_values, _ = qc_module._kurtosis_channel_measurements(data)
+    np.testing.assert_array_equal(fallback_values.view(np.uint64), expected.view(np.uint64))
     if kind == "recording_nan":
         assert observed == [(sample_count,)] * 19
     else:
@@ -208,14 +211,59 @@ def test_bounded_native_batches_preserve_statistic_bits_and_full_evidence(monkey
     assert build_kurtosis_decision_plan(actual_evidence).to_payload() == build_kurtosis_decision_plan(expected_evidence).to_payload()
 
 
-def test_bound_uses_whole_matrix_below_cutoff_and_on_unknown_runtime(monkeypatch):
+@pytest.mark.skipif(
+    np.__version__ != "2.3.1" or qc_module.scipy.__version__ != "1.16.0",
+    reason="Shared-square scoring requires the pinned NumPy and SciPy versions",
+)
+def test_finite_kurtosis_uses_shared_squares_at_batch_cutoff(monkeypatch):
+    data = _data(64, 32_768)  # 16 MiB of finite float64 samples
+    score_batch = qc_module._finite_kurtosis_from_shared_squares
+    batches = []
+
+    def track_batch(array):
+        batches.append(array.shape)
+        return score_batch(array)
+
+    monkeypatch.setattr(qc_module, "_finite_kurtosis_from_shared_squares", track_batch)
+    with np.errstate(all="warn"):
+        _evidence(data=data)
+
+    assert batches == [(8, data.shape[1])] * 8
+
+
+def test_finite_kurtosis_preserves_nondefault_numpy_error_policy(monkeypatch):
+    monkeypatch.setattr(qc_module, "KURTOSIS_BATCH_MIN_BYTES", 0)
+    data = _data(20, 97)
+    def unexpected_fastpath(_array):
+        pytest.fail("Non-default NumPy error handling must use SciPy")
+    monkeypatch.setattr(qc_module, "_finite_kurtosis_from_shared_squares", unexpected_fastpath)
+    with np.errstate(over="raise"):
+        values, finite = qc_module._kurtosis_channel_measurements(data)
+        expected = qc_module.kurtosis(data, axis=1, fisher=True, bias=False, nan_policy="propagate")
+    np.testing.assert_array_equal(values.view(np.uint64), expected.view(np.uint64))
+    assert finite.all()
+
+
+@pytest.mark.parametrize("dependency", ["np", "scipy"])
+def test_bound_uses_whole_matrix_below_cutoff_and_on_unknown_runtime(monkeypatch, dependency):
     channels = 64
     boundary = qc_module.KURTOSIS_BATCH_MIN_BYTES // (8 * channels)
     assert qc_module.kurtosis_batch_rows(channels, boundary - 1) == channels
     if qc_module.np.__version__ == "2.3.1" and qc_module.scipy.__version__ == "1.16.0":
         assert qc_module.kurtosis_batch_rows(channels, boundary) == 8
-    monkeypatch.setattr(qc_module.scipy, "__version__", "uncharacterized")
+    monkeypatch.setattr(getattr(qc_module, dependency), "__version__", "99.0.0")
     assert qc_module.kurtosis_batch_rows(channels, boundary) == channels
+    monkeypatch.setattr(qc_module, "KURTOSIS_BATCH_MIN_BYTES", 0)
+    data = _data(20, 97)
+
+    def unexpected_fastpath(_array):
+        pytest.fail("Uncharacterized versions must use SciPy")
+
+    monkeypatch.setattr(qc_module, "_finite_kurtosis_from_shared_squares", unexpected_fastpath)
+    values, finite = qc_module._kurtosis_channel_measurements(data)
+    expected = qc_module.kurtosis(data, axis=1, fisher=True, bias=False, nan_policy="propagate")
+    np.testing.assert_array_equal(values.view(np.uint64), expected.view(np.uint64))
+    assert finite.all()
 
 
 def _evidence(
