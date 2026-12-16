@@ -29,6 +29,7 @@ from .experimental_qc_settings import (
 )
 from .frequency_protocol import (
     FREQUENCY_PROTOCOL_STATUS_CONFIRMATION_REQUIRED,
+    ODDBALL_MARKER_SOURCE_FPVS_STUDIO_IMPORT,
     FrequencyProtocol,
     new_manual_frequency_protocol,
     normalize_frequency_protocol,
@@ -61,6 +62,44 @@ from .recordings import (
     normalize_project_recordings,
     normalize_project_sessions,
 )
+
+
+def _check_studio_marker_edits(
+    current: Mapping[str, Any], previous: FrequencyProtocol, updated: FrequencyProtocol,
+    event_map: Mapping[str, int],
+) -> None:
+    """Allow historical stimulus assignments but prevent new Studio conflicts."""
+    tools = current.get("tools") or {}
+    if (previous.oddball_marker_code_source != ODDBALL_MARKER_SOURCE_FPVS_STUDIO_IMPORT
+            and "studio_import" not in tools and "studio_cohort" not in tools):
+        return
+    from Main_App.io.studio_acquisition_evidence import STUDIO_SESSION_MARKERS
+
+    def assignments(protocol, onsets):
+        yield ("oddball", protocol.oddball_marker_code)
+        for label, code in onsets.items():
+            yield ("onset", label, code)
+        for onset, code in protocol.condition_oddball_marker_codes:
+            yield ("condition", onset, code)
+        for recording, pairs in protocol.recording_oddball_marker_codes:
+            for onset, code in pairs:
+                yield ("recording", recording, onset, code)
+        if protocol.condition_trigger_maps is not None:
+            for profile in protocol.condition_trigger_maps.profiles:
+                for item in profile.conditions:
+                    yield ("profile onset", profile.profile_id, item.condition_id, item.onset_code)
+                    yield ("profile oddball", profile.profile_id, item.condition_id, item.oddball_code)
+                for code in profile.boundary_only_onset_codes:
+                    yield ("profile boundary", profile.profile_id, code)
+
+    old = set(assignments(previous, current.get("event_map") or {}))
+    if any(item[-1] in STUDIO_SESSION_MARKERS and item not in old
+           for item in assignments(updated, event_map)):
+        raise ValueError(
+            "FPVS Studio reserves 58 for early stops and 59 for linked restarts. "
+            "Choose a different trigger code."
+        )
+
 
 EXCEL_SUBFOLDER_NAME = "1 - Excel Data Files"
 SNR_SUBFOLDER_NAME = "2 - SNR Plots"
@@ -1075,6 +1114,7 @@ class Project:
             if current is not None:
                 old_protocol = (normalize_frequency_protocol(current["frequency_protocol"])
                                 if "frequency_protocol" in current else FrequencyProtocol.confirmation_required())
+                _check_studio_marker_edits(current, old_protocol, normalized_frequency_protocol, norm_map)
                 if old_protocol.condition_trigger_maps is not None and normalized_frequency_protocol.condition_trigger_maps is None:
                     raise ValueError("Source trigger maps cannot be removed by an ordinary project save.")
                 if (old_protocol.condition_trigger_maps is not None

@@ -16,6 +16,7 @@ from itertools import pairwise
 from math import floor, isfinite
 from typing import Any
 
+from Main_App.io.studio_acquisition_evidence import validate_session_markers
 from Main_App.projects.hardware import (
     ACTICAP_GACS_64, ACTICAP_GACS_128, BIOSEMI128_MONTAGE, UNICORN_FACTORY_MAPPING_PROFILE,
     confirm_hardware_selection, supported_electrode_montages, unicorn_acquisition_profile,
@@ -572,6 +573,10 @@ def _validate_acquisition_identity(
         _text(item.get("condition_id"), "condition.condition_id"): item
         for item in data["conditions"]
     }
+    validate_session_markers(evidence, [
+        (data.get("triggers") or {}).get("oddball_trigger_code", 55),
+        *(item.get("trigger_code") for item in conditions.values()),
+    ])
     for actual, expected in zip(runs, planned):
         condition_id = _text(expected.get("condition_id"), "completed run.condition_id")
         if condition_id not in conditions or any(

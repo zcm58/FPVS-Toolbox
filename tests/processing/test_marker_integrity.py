@@ -1118,3 +1118,29 @@ def test_marker_index_matches_original_occurrence_scan_with_duplicates_and_bound
             tuple(dict.fromkeys(expected)), sampling_rate_hz=Fraction(12), oddball_rate_hz=Fraction(2),
         )
     np.testing.assert_array_equal(events, events_before)
+
+
+def test_studio_session_boundaries_stop_the_crop_and_keep_native_samples():
+    from Main_App.projects.frequency_protocol import ODDBALL_MARKER_SOURCE_FPVS_STUDIO_IMPORT
+
+    protocol = replace(_protocol(), oddball_marker_code_source=ODDBALL_MARKER_SOURCE_FPVS_STUDIO_IMPORT)
+    events = np.array([[0, 0, 1], [3, 0, 55], [9, 0, 55], [12, 0, 58], [15, 0, 55],
+                       [20, 0, 59], [24, 0, 1], *[[s, 0, 55] for s in (27, 33, 39, 45, 51)]])
+    original = events.copy()
+    kwargs = dict(events=events, sampling_rate_hz=12, n_times=60)
+    plan = build_marker_integrity_plan(**kwargs, event_map={"Faces": 1}, protocol=protocol)
+    partial, resumed = plan.occurrences
+    assert partial.block_stop_sample == 12 and partial.raw_marker_samples == (3, 9)
+    assert "studio_early_stop" in partial.review_reasons and partial.requires_review
+    assert resumed.onset_sample == 24 and not resumed.requires_review
+    assert plan.to_payload()["session_markers"] == [
+        {"sample": 12, "code": 58, "label": "early_stop"},
+        {"sample": 20, "code": 59, "label": "linked_restart"},
+    ]
+    assert np.array_equal(events, original)
+    legacy = build_marker_integrity_plan(**kwargs, event_map={"Faces": 1, "Others": 58, "Places": 59},
+                                         protocol=protocol)
+    assert [o.condition_code for o in legacy.occurrences] == [1, 58, 59, 1]
+    assert "session_markers" not in legacy.to_payload()
+    manual = build_marker_integrity_plan(**kwargs, event_map={"Faces": 1}, protocol=_protocol())
+    assert not manual.session_markers and manual.occurrences[0].block_stop_sample == 24

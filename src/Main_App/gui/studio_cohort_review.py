@@ -112,6 +112,11 @@ class StudioCohortReview(AppDialog):
             refresh_label = f"{refresh:g} Hz" if isinstance(refresh, (float, int)) else "Refresh rate unavailable"
             self.details[index] = "\n".join(filter(None, (
                 row.problem, f"{hardware} · {refresh_label}",
+                *(
+                    f"{'Early stop' if marker['code'] == 58 else 'Linked restart'} "
+                    f"({marker['code']}) · {'sent by Studio' if marker['status'] == 'sent' else 'send failed'}"
+                    for marker in v.get("session_markers") or ()
+                ),
                 f"Conditions in order: {', '.join(conditions) or 'unavailable'}. "
                 f"Trigger codes: {_trigger_codes(setup)}.",
             )))

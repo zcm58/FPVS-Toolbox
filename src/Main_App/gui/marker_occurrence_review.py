@@ -665,6 +665,10 @@ def marker_occurrence_review_summary(
     duration = _fraction_display(Fraction(item.expected_analyzed_cycles) / item.oddball_rate_hz)
     findings: list[str] = []
     reasons = set(item.review_reasons)
+    if "studio_early_stop" in reasons:
+        findings.append("Studio early stop (58) ends this occurrence. Check the partial recording.")
+    if "studio_linked_restart" in reasons:
+        findings.append("Studio linked restart (59) ends the preceding occurrence.")
     if "insufficient_project_oddball_markers" in reasons:
         findings.append(f"Fewer than two distinct markers with the project's code {item.oddball_marker_code} were found.")
     if "shorter_than_expected_analyzed_cycles" in reasons:

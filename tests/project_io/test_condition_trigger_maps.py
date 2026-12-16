@@ -564,3 +564,15 @@ def test_catalog_rejects_labels_sharing_normalized_output_folder(payload, second
     payload["canonical_conditions"]["happy"]["label"] = second_label
     with pytest.raises(TriggerMapError, match="same output name"):
         ConditionTriggerMaps.from_manifest(payload)
+
+
+@pytest.mark.parametrize("role", ["onset_code", "oddball_code"])
+def test_studio_source_profile_edit_cannot_repurpose_session_markers(payload, role):
+    from Main_App.projects.project import _check_studio_marker_edits
+
+    original = _protocol().with_condition_trigger_maps(payload)
+    payload["profiles"]["acr"]["conditions"]["angry"][role] = 59
+    updated = _protocol().with_condition_trigger_maps(payload)
+    _check_studio_marker_edits({}, original, updated, {})
+    with pytest.raises(ValueError, match="FPVS Studio reserves"):
+        _check_studio_marker_edits({"tools": {"studio_import": {}}}, original, updated, {})

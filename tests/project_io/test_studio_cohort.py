@@ -817,3 +817,23 @@ def test_studio_managed_files_reject_linked_parents(tmp_path, parent):
     with pytest.raises(ValueError, match="must stay inside"):
         archive_reviewed_result(root, root / "not-needed.xlsx", "a" * 64, None)
     assert not list(elsewhere.iterdir())
+
+
+def test_cohort_stop_and_linked_restart_are_separate_from_run_markers(tmp_path):
+    source = make_source()
+    first, second = source["visits"][:2]
+    first.update(state="aborted", issues=["incomplete"])
+    second.update(session_id="continuation-" + "a" * 32 + "-" + "b" * 32)
+    for visit, code, label in ((first, 58, "early_stop"), (second, 59, "linked_restart")):
+        visit["recording"]["effective_backend"] = "serial"
+        visit["session_markers"] = [dict(code=code, label=label, status="sent", backend_name="serial",
+                                         attempted_at_utc="2026-12-16T10:00:00Z")]
+    raw = tmp_path / "raw"
+    raw.mkdir()
+    imported = write_source(tmp_path, source)
+    review = review_study(imported, raw)
+    assert review.rows[0].status == "exception" and not review.rows[1].problem
+    assert review.rows[1].visit["session_markers"][0]["code"] == 59
+    second["session_markers"][0]["status"] = "error"
+    with pytest.raises(ValueError, match="session marker"):
+        write_source(tmp_path, source)

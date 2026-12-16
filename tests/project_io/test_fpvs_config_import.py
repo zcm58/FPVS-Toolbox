@@ -822,3 +822,43 @@ def test_historical_completed_producer_shape_imports_without_version_block(tmp_p
     project = create_project_from_fpvs_config(tmp_path / "projects", source)
     assert project.frequency_protocol.expected_analyzed_oddball_cycles == 144
     assert project.manifest["tools"]["studio_import"]["kind"] == "completed_session"
+
+
+@pytest.mark.parametrize("code", [58, 59])
+@pytest.mark.parametrize("role", ["onset", "oddball", "condition", "recording"])
+def test_studio_save_reserves_boundary_codes(tmp_path, code, role):
+    path = tmp_path / "project.fpvsconfig"
+    _write_fpvs_config(path)
+    project = create_project_from_fpvs_config(tmp_path / "projects", path)
+    if role == "onset":
+        project.event_map["Fruit vs Vegetable"] = code
+    elif role == "oddball":
+        project.frequency_protocol = project.frequency_protocol.with_oddball_marker_code(
+            code, source=ODDBALL_MARKER_SOURCE_FPVS_STUDIO_IMPORT,
+        )
+    elif role == "recording":
+        project.frequency_protocol = project.frequency_protocol.with_recording_oddball_marker_codes(
+            {"P01": {1: code, 2: 55}},
+        )
+    else:
+        project.frequency_protocol = project.frequency_protocol.with_condition_oddball_marker_codes({1: code})
+    with pytest.raises(ValueError, match="FPVS Studio reserves"):
+        project.save()
+    loaded = Project.load(project.project_root)
+    assert loaded.event_map["Fruit vs Vegetable"] == 1
+    assert loaded.frequency_protocol.oddball_marker_code == 55
+    assert not loaded.frequency_protocol.condition_oddball_marker_codes
+
+
+def test_historical_studio_assignments_remain_readable_and_saveable(tmp_path):
+    path = tmp_path / "project.fpvsconfig"
+    _write_fpvs_config(path)
+    data = json.loads(path.read_text())
+    data["conditions"][0]["trigger_code"] = 58
+    data["triggers"]["oddball_trigger_code"] = 59
+    path.write_text(json.dumps(data))
+    project = create_project_from_fpvs_config(tmp_path / "projects", path)
+    loaded = Project.load(project.project_root)
+    loaded.save()
+    assert loaded.event_map["Fruit vs Vegetable"] == 58
+    assert loaded.frequency_protocol.oddball_marker_code == 59

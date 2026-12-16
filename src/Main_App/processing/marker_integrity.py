@@ -17,7 +17,9 @@ from typing import Any
 
 import numpy as np
 
+from Main_App.io.studio_acquisition_evidence import STUDIO_SESSION_MARKERS
 from Main_App.projects.frequency_protocol import (
+    ODDBALL_MARKER_SOURCE_FPVS_STUDIO_IMPORT,
     FrequencyProtocol,
     FrequencyProtocolError,
     validate_protocol_condition_codes,
@@ -290,6 +292,7 @@ class MarkerIntegrityPlan:
     protocol_fingerprint: str
     occurrences: tuple[MarkerOccurrencePlan, ...]
     recording_id: str | None = None
+    session_markers: tuple[tuple[int, int], ...] = ()
 
     @property
     def unresolved_occurrences(self) -> tuple[MarkerOccurrencePlan, ...]:
@@ -309,6 +312,11 @@ class MarkerIntegrityPlan:
             "protocol_fingerprint": self.protocol_fingerprint,
             "occurrences": [item.to_payload() for item in self.occurrences],
         }
+        if self.session_markers:
+            payload["session_markers"] = [
+                {"sample": sample, "code": code, "label": STUDIO_SESSION_MARKERS[code]}
+                for sample, code in self.session_markers
+            ]
         if self.recording_id is not None:
             payload["recording_id"] = self.recording_id
         return payload
@@ -633,8 +641,17 @@ def build_marker_integrity_plan(
     onset_codes = set(labels_by_code)
     if source_schema is not None:
         onset_codes.update(source_schema.boundary_only_onset_codes)
-    onset_rows = [row for row in normalized if int(row[2]) in onset_codes]
-    if not onset_rows:
+    # Legacy explicit stimulus assignments always win. Never infer these roles
+    # from a number alone in a manually mapped or unrelated recording.
+    boundaries = set()
+    if protocol.oddball_marker_code_source == ODDBALL_MARKER_SOURCE_FPVS_STUDIO_IMPORT:
+        boundaries = set(STUDIO_SESSION_MARKERS).difference(onset_codes, marker_codes_by_condition.values())
+    recognized = onset_codes | boundaries
+    onset_rows = [row for row in normalized if int(row[2]) in recognized]
+    session_markers = tuple(
+        (int(row[0]), int(row[2])) for row in onset_rows if int(row[2]) in boundaries
+    ) if boundaries else ()
+    if not onset_rows or (session_markers and not any(int(row[2]) in onset_codes for row in onset_rows)):
         raise MarkerIntegrityError(
             "No configured condition onset events were found in the recording."
         )
@@ -689,6 +706,10 @@ def build_marker_integrity_plan(
         )
 
         reasons: list[str] = []
+        if boundaries and index + 1 < len(onset_rows):
+            boundary = int(onset_rows[index + 1][2])
+            if boundary in boundaries:
+                reasons.append(f"studio_{STUDIO_SESSION_MARKERS[boundary]}")
         if len(retained_samples) < 2:
             reasons.append("insufficient_project_oddball_markers")
         flagged_interval_indices: list[int] = []
@@ -782,6 +803,7 @@ def build_marker_integrity_plan(
         event_digest=_event_digest(normalized),
         protocol_fingerprint=protocol_fingerprint,
         occurrences=tuple(occurrences),
+        session_markers=session_markers,
         recording_id=recording_identity,
     )
 

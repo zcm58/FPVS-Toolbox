@@ -18,6 +18,7 @@ from uuid import UUID
 
 from Main_App.io.file_filters import is_eeg_recording_file
 from Main_App.io.recording_sources import bdf_change_identity, companion_identity, recording_content_identity, source_hashes_by_file
+from Main_App.io.studio_acquisition_evidence import validate_session_markers
 from Main_App.projects.raw_identity import infer_raw_participant_id
 from Main_App.projects.studio_archive import archive_reviewed_result, studio_evidence_path
 from Main_App.projects.studio_handoff import (
@@ -82,6 +83,15 @@ def validate_study_handoff(source: Mapping[str, Any]) -> tuple[dict, dict]:
             raise FPVSConfigImportError("Invalid electrode review in Studio visit.")
         if visit.get("recording") is not None and not isinstance(visit["recording"], dict):
             raise FPVSConfigImportError("Invalid Studio recording declaration.")
+        if "session_markers" in visit:
+            setup = setups.get(visit.get("setup_id"), {})
+            try:
+                validate_session_markers(visit, [
+                    (setup.get("triggers") or {}).get("oddball_trigger_code", 55),
+                    *(condition.get("trigger_code") for condition in setup.get("conditions", ())),
+                ])
+            except (ValueError, AttributeError, TypeError) as exc:
+                raise FPVSConfigImportError(f"Invalid Studio session marker evidence for {key}: {exc}") from exc
         if visit["state"] == "completed" and not visit["issues"]:
             if not visit.get("execution_id") or not visit.get("protocol_version_id") or not visit.get("recording") or not visit.get("setup_id"):
                 raise FPVSConfigImportError("Completed visit lacks the evidence needed for a recording match.")
@@ -479,6 +489,8 @@ def _reviewed_state(imported, review, decisions, omissions, versions, warnings, 
             "manual_removed_electrodes": visit.get("manual_removed_electrodes"),
             "evidence_sha256": digest(visit), "decision": decision, "in_source_roster": True,
         }
+        if visit.get("session_markers"):
+            entry["session_markers"] = deepcopy(visit["session_markers"])
         if decision == "matched":
             if row.problem or not name or name not in review.files or name in used:
                 raise ValueError(f"Visit {key} requires a distinct reviewed recording and compatible evidence.")

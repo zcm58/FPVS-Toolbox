@@ -105,6 +105,14 @@ resolves this explicitly from the event stream: if a block contains at least
 two condition-specific oddball markers (`50 + condition_id`), that marker is
 used for the condition; otherwise the standard global marker `55` is used.
 
+For marker integrity plans with Studio-imported oddball provenance, 58
+(early stop) and 59 (linked restart) close any preceding block at the
+recorded sample and flag it for review. They never open an occurrence or
+contribute oddball cycles. A leading 59 leaves the next onset intact.
+The plan retains the original samples in `session_markers`. Explicit
+historical condition and oddball assignments take precedence. Manual
+protocols do not acquire these meanings from a number alone.
+
 ## Oddball-Marker Deduplication And Gap Warnings
 
 The expected oddball-marker interval is `fs / f_oddball`, evaluated from the

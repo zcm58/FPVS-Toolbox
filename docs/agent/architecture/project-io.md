@@ -358,6 +358,26 @@ transport, condition and oddball codes, marker order, frames and run length.
 It compares those attempts to the compiled schedule when available. Trigger
 indices can continue across conditions; callback times can be absent.
 
+Studio reserves 58 (early stop) and 59 (linked restart). An optional ordered
+`session_markers` array travels with the acquisition receipt, completed-session
+evidence and whole-study visits. It records sender attempts separately from
+stimulus frames. Accept 58, 59 or 59 followed by 58. Require a continuation
+identity for 59. Only a successful 59 can appear on a completed visit.
+A failed write remains unresolved. A missing marker cannot prove a clean
+finish. The Unicorn comparison includes these attempts on the correct sides
+of the run events. No UTC timestamp establishes an EEG sample or delivery.
+
+Keep incomplete visits separate as exceptions even when a later visit
+finishes. Historical maps without boundary evidence retain their explicit
+codes. Reject new conflicting onset and oddball assignments on ordinary
+Studio project saves. Independent non-Studio maps retain their own semantics.
+
+For a visible smoke check, use File > Review Studio Cohort with a synthetic
+stop, interrupted continuation and completed continuation. Inspect the
+three visit rows for 58, 59 then 58, and 59. Defer the two exceptions.
+Check the saved recording for the accepted visit and inspect marker review
+before processing. Never splice separate recording clocks.
+
 For a Studio EGI DIN run, compare the per-run schedule and trigger log with the
 selected Net Station MFF event track using the [read-only marker diagnostic](eeg-loading-contract.md#egi-din-marker-verification).
 For an ANT eego mylab TTL run, select the original eego Recorder CNT and keep

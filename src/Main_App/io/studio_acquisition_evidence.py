@@ -19,6 +19,7 @@ from types import MappingProxyType
 from typing import Any
 
 
+STUDIO_SESSION_MARKERS = {58: "early_stop", 59: "linked_restart"}
 SCHEMA_VERSION = "1.0"
 CONTRACT_STATUS = "candidate_receiver_validation_pending"
 _CLOCK_MEANINGS = {
@@ -72,6 +73,10 @@ class StudioAcquisitionEvidence:
     recording: Mapping[str, Any]
     runs: tuple[StudioAcquisitionRun, ...]
     raw_payload: Mapping[str, Any]
+
+    @property
+    def session_markers(self) -> tuple[Mapping[str, Any], ...]:
+        return tuple(self.raw_payload.get("session_markers") or ())
 
     @property
     def attempted_events(self) -> tuple[StudioAttemptedEvent, ...]:
@@ -175,6 +180,31 @@ def _event(value: Any) -> StudioAttemptedEvent:
     )
 
 
+def validate_session_markers(data: Mapping[str, Any], assigned_codes=()) -> None:
+    """Validate optional Studio visit markers independently of per-run frame events."""
+    if data.get("session_markers") is None:
+        return
+    markers = _array(data["session_markers"], "session_markers")
+    backend = _object(data.get("recording"), "recording").get("effective_backend")
+    if (not markers or not isinstance(backend, str) or backend == "null"
+            or any(code in (58, 59) for code in assigned_codes)):
+        raise StudioAcquisitionEvidenceError("Studio session markers conflict with the recording or stimulus codes.")
+    codes = []
+    for item in markers:
+        marker = _object(item, "session marker")
+        code = _integer(marker.get("code"), "session marker code", 58, 59)
+        codes.append(code)
+        _utc_datetime(marker.get("attempted_at_utc"), "session marker time")
+        status = _choice(marker.get("status"), "session marker status", {"sent", "error"})
+        if (marker.get("label") != STUDIO_SESSION_MARKERS[code] or marker.get("backend_name") != backend
+                or (data.get("state") == "completed" and (code == 58 or status != "sent"))):
+            raise StudioAcquisitionEvidenceError("Studio session marker contradicts the visit or recorder.")
+    if codes not in ([58], [59], [59, 58]) or (59 in codes and not re.fullmatch(
+        r"continuation-[0-9a-f]{32}-[0-9a-f]{32}", str(data.get("session_id"))
+    )):
+        raise StudioAcquisitionEvidenceError("Invalid Studio stop/restart sequence or continuation identity.")
+
+
 def parse_studio_acquisition_evidence(payload: Mapping[str, Any]) -> StudioAcquisitionEvidence:
     """Validate the observed envelope and expose immutable ordered attempt evidence.
 
@@ -228,6 +258,11 @@ def parse_studio_acquisition_evidence(payload: Mapping[str, Any]) -> StudioAcqui
         ))
     if len({run.run_id for run in runs}) != len(runs):
         raise StudioAcquisitionEvidenceError("Duplicate run_id makes run association ambiguous.")
+    validate_session_markers(data, (
+        code for run in runs for code in (
+            *(pair[0] for pair in run.code_map), *(event.code for event in run.attempted_events)
+        )
+    ))
     return StudioAcquisitionEvidence(
         schema_version=SCHEMA_VERSION, contract_status=CONTRACT_STATUS,
         execution_id=_text(data.get("execution_id"), "execution_id"),
@@ -281,8 +316,16 @@ def reconcile_studio_marker_codes(
         raise StudioAcquisitionEvidenceError("Disabled marker output cannot be reconciled as Unicorn emission.")
     codes = tuple(_integer(code, "recorded code", 1, 255) for code in recorded_codes)
     attempts = evidence.attempted_events
-    equal = tuple(event.code for event in attempts) == codes
-    errors = sum(event.status == "error" for event in attempts)
+    boundaries = evidence.session_markers
+    expected = (
+        *(m["code"] for m in boundaries if m["code"] == 59),
+        *(event.code for event in attempts),
+        *(m["code"] for m in boundaries if m["code"] == 58),
+    )
+    equal = expected == codes
+    errors = sum(event.status == "error" for event in attempts) + sum(
+        m["status"] == "error" for m in boundaries
+    )
     complete = evidence.state == "completed" and bool(evidence.runs) and all(
         run.state == "completed" and len(run.attempted_events) == run.planned_event_count
         for run in evidence.runs
@@ -292,4 +335,4 @@ def reconcile_studio_marker_codes(
         status = "sender_errors_unresolved"
     elif not complete:
         status = "incomplete_sender_evidence"
-    return StudioMarkerComparison(association, status, equal, len(attempts), len(codes), errors)
+    return StudioMarkerComparison(association, status, equal, len(expected), len(codes), errors)

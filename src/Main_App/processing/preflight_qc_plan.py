@@ -205,7 +205,10 @@ def plan_preflight_qc_events(
         fs=sample_rate,
         f_oddball=frequency_protocol.oddball_rate_hz,
     )
-    warnings: list[str] = []
+    warnings: list[str] = [
+        f"Studio {'early stop' if code == 58 else 'linked restart'} ({code}) at sample {sample}."
+        for sample, code in marker_plan.session_markers
+    ]
     if step_error:
         warnings.append(step_error)
     if not n_step:

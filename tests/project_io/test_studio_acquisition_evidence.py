@@ -247,3 +247,32 @@ def test_retained_receiver_fixture_preserves_all_426_samples_and_adjacent_repeat
     assert not receipt["format"]["bdf_plus_annotations_present"]
     assert "sender_monotonic_s" not in text and "bdf_header_date" not in text
     assert all(set(event) == {"sample", "code"} for event in events)
+
+
+def test_session_markers_reconcile_only_in_recorded_order():
+    payload = _payload()
+    payload["session_id"] = "continuation-" + "a" * 32 + "-" + "b" * 32
+    restart = dict(code=59, label="linked_restart", backend_name="unicorn_udp", status="sent",
+                   attempted_at_utc="2026-12-16T10:00:00Z")
+    payload["session_markers"] = [restart]
+    valid = parse_studio_acquisition_evidence(payload)
+    result = reconcile_studio_marker_codes(valid, [59, 55, 55, 2], association=_association())
+    assert result.status == "code_sequence_match" and result.attempted_count == 4
+    assert len(valid.attempted_events) == 3
+    for codes in ([55, 55, 2], [55, 59, 55, 2], [59, 59, 55, 55, 2]):
+        assert not reconcile_studio_marker_codes(valid, codes, association=_association()).code_sequence_equal
+    stop = dict(restart, code=58, label="early_stop")
+    payload["session_markers"].append(stop)
+    with pytest.raises(StudioAcquisitionEvidenceError):
+        parse_studio_acquisition_evidence(payload)
+    payload["state"] = "aborted"
+    partial = parse_studio_acquisition_evidence(payload)
+    result = reconcile_studio_marker_codes(partial, [59, 55, 55, 2, 58], association=_association())
+    assert result.code_sequence_equal and result.status == "incomplete_sender_evidence"
+    stop["status"] = "error"
+    result = reconcile_studio_marker_codes(parse_studio_acquisition_evidence(payload),
+                                           [59, 55, 55, 2], association=_association())
+    assert result.status == "sender_errors_unresolved"
+    payload["session_markers"].reverse()
+    with pytest.raises(StudioAcquisitionEvidenceError):
+        parse_studio_acquisition_evidence(payload)
