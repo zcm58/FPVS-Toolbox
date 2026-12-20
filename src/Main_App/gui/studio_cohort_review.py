@@ -8,7 +8,7 @@ from pathlib import Path
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
     QCheckBox, QComboBox, QFileDialog, QHBoxLayout, QHeaderView, QInputDialog, QLabel, QListWidget, QListWidgetItem,
-    QMessageBox, QTableWidget, QTableWidgetItem,
+    QMessageBox, QPlainTextEdit, QTableWidget, QTableWidgetItem,
 )
 
 from Main_App.gui.components import AppDialog, SubsectionHeaderLabel, SurfaceSize, make_action_button, make_action_row
@@ -31,9 +31,11 @@ class StudioCohortReview(AppDialog):
     def __init__(self, imported, review, parent=None, *, project_root=None):
         super().__init__("Review Studio cohort", parent,
                          size=SurfaceSize(width=990, height=610, min_width=720, min_height=450))
+        self.root_layout.setSpacing(8)
         self.review = review
         self.imported = imported
         self.decisions = {}
+        self._recording_indices = {}
         self.omissions = {}
         self.warnings = ()
         counts = Counter(row.status for row in review.rows)
@@ -96,6 +98,19 @@ class StudioCohortReview(AppDialog):
             information = "Review required" if row.problem else row.status.replace("_", " ").capitalize()
             if review.prior and row.change != "unchanged":
                 information = f"{row.change} · {information}"
+            difference = row.cadence_difference
+            timing = ""
+            if difference:
+                if information == "Clear":
+                    information = "Clear match"
+                information = f"Check timing · {information}"
+                runs = len(v["runs"])
+                coverage = "" if difference.verified_runs == runs else f" ({difference.verified_runs} of {runs} runs)"
+                timing = (
+                    f"Planned {difference.planned_base:.8g} Hz base and "
+                    f"{difference.planned_oddball:.8g} Hz oddball{coverage}. FFT targets are "
+                    f"{difference.requested_base:.8g} Hz and {difference.requested_oddball:.8g} Hz."
+                )
             index = self._row(v["participant_number"], v.get("participant_session_number"), short_version, information)
             self.table.item(index, 2).setToolTip(version)
             setup = imported.provenance.get("setups", {}).get(v.get("setup_id"), {}) if hasattr(imported, "provenance") else {}
@@ -111,7 +126,7 @@ class StudioCohortReview(AppDialog):
             refresh = v.get("compiled_refresh_hz")
             refresh_label = f"{refresh:g} Hz" if isinstance(refresh, (float, int)) else "Refresh rate unavailable"
             self.details[index] = "\n".join(filter(None, (
-                row.problem, f"{hardware} · {refresh_label}",
+                row.problem, f"{hardware} · {refresh_label}", timing,
                 *(
                     f"{'Early stop' if marker['code'] == 58 else 'Linked restart'} "
                     f"({marker['code']}) · {'sent by Studio' if marker['status'] == 'sent' else 'send failed'}"
@@ -131,6 +146,9 @@ class StudioCohortReview(AppDialog):
                     if name in review.files:
                         choice.addItem(name, ("matched", name))
                 choice.addItem("Choose another EEG recording…", "choose_file")
+                choice.currentIndexChanged.connect(
+                    lambda index, box=choice: self._remember_recording(box, index)
+                )
                 choice.activated.connect(lambda _, box=choice: self._choose_recording(box))
             if row.status == "excluded":
                 choice.addItem("Excluded after QC", ("excluded", None))
@@ -142,7 +160,7 @@ class StudioCohortReview(AppDialog):
                 choice.setCurrentIndex(choice.findText(label))
             if row.status == "clear":
                 self.clear_rows[key] = row.candidates[0]
-            if row.status in {"clear", "matched", "excluded"}:
+            if row.status in {"clear", "matched", "excluded"} and not difference:
                 self.full_only.append(index)
             elif first_exception is None:
                 first_exception = index
@@ -170,11 +188,15 @@ class StudioCohortReview(AppDialog):
         self.full.setChecked(first_exception is None)
         self.full.setVisible(bool(self.full_only and first_exception is not None))
         self._show_full(self.full.isChecked())
-        detail = QLabel(self)
-        detail.setTextFormat(Qt.PlainText)
-        detail.setWordWrap(True)
+        # A single visit may have hundreds of runs. Keep the full sequence
+        # readable without displacing the roster, version choices or actions.
+        detail = QPlainTextEdit(self)
+        detail.setReadOnly(True)
+        detail.setAccessibleName("Selected visit details")
+        detail.setTabChangesFocus(True)
+        detail.setFixedHeight(3 * detail.fontMetrics().lineSpacing() + 24)
         self.root_layout.addWidget(detail)
-        self.table.currentCellChanged.connect(lambda row, *_: detail.setText(self.details.get(row, "")))
+        self.table.currentCellChanged.connect(lambda row, *_: detail.setPlainText(self.details.get(row, "")))
         if first_exception is not None:
             self.table.setCurrentCell(first_exception, 4)
         self.versions = QListWidget(self)
@@ -249,13 +271,18 @@ class StudioCohortReview(AppDialog):
                     self.table.setCurrentCell(row, 4)
                     break
 
+    def _remember_recording(self, choice, index):
+        if choice.currentData() != "choose_file":
+            self._recording_indices[choice] = index
+
     def _choose_recording(self, choice):
         if choice.currentData() != "choose_file":
             return
+        # The picker is an action. Keep the prior decision until its replacement is valid.
+        choice.setCurrentIndex(self._recording_indices.get(choice, 0))
         from Main_App.io.file_filters import EEG_RECORDING_FILTER
         source, _ = QFileDialog.getOpenFileName(self, "Match this visit to a recording",
                                                 str(self.review.folder), EEG_RECORDING_FILTER)
-        choice.setCurrentIndex(0)
         if not source:
             return
         path = Path(source).resolve()
@@ -272,6 +299,7 @@ class StudioCohortReview(AppDialog):
         if choice.findText(name) < 0:
             choice.insertItem(choice.count() - 1, name, ("matched", name))
         choice.setCurrentIndex(choice.findText(name))
+        self.feedback.clear()
 
     def _confirm_clear(self):
         for key, name in self.clear_rows.items():

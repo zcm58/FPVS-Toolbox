@@ -59,6 +59,32 @@ class StudioAcquisitionRun:
     planned_event_count: int
     attempted_events: tuple[StudioAttemptedEvent, ...]
     state: str
+    completed_frames: int | None = None
+
+    def has_complete_attempts(self) -> bool:
+        attempts = self.attempted_events
+        if (self.state != "completed" or self.completed_frames == 0
+                or not attempts or len(attempts) != self.planned_event_count):
+            return False
+        # Studio may send the start before a frame-zero event. A lead alone
+        # cannot represent the complete sequence, even without frame totals.
+        if attempts[0].frame_index == -1 and (
+            len(attempts) == 1 or (attempts[0].code, "condition_start") not in self.code_map
+        ):
+            return False
+        # Preserve incomplete evidence for inspection. Indices may continue across
+        # runs, while frame numbers and callback clocks are local to each run.
+        codes = {code for code, _ in self.code_map}
+        last_frame, last_time = -2, 0.0
+        for index, event in enumerate(attempts, start=attempts[0].trigger_index):
+            if event.trigger_index != index or event.frame_index <= last_frame or event.code not in codes:
+                return False
+            last_frame = event.frame_index
+            if event.time_s is not None:
+                if event.time_s < last_time:
+                    return False
+                last_time = event.time_s
+        return self.completed_frames is None or last_frame < self.completed_frames
 
 
 @dataclass(frozen=True)
@@ -168,12 +194,13 @@ def _event(value: Any) -> StudioAttemptedEvent:
         type(time_s) not in (int, float) or not math.isfinite(time_s) or time_s < 0
     ):
         raise StudioAcquisitionEvidenceError("time_s must be finite, nonnegative, or null.")
+    label = _text(item.get("label"), "label")
     return StudioAttemptedEvent(
         trigger_index=_integer(item.get("trigger_index"), "trigger_index"),
-        frame_index=_integer(item.get("frame_index"), "frame_index"),
+        frame_index=_integer(item.get("frame_index"), "frame_index", minimum=-1 if label == "condition_start" else 0),
         time_s=time_s,
         code=_integer(item.get("code"), "code", 1, 255),
-        label=_text(item.get("label"), "label"),
+        label=label,
         backend_name=_choice(item.get("backend_name"), "backend_name", {"unicorn_udp"}),
         status=_choice(item.get("status"), "attempt status", {"sent", "error"}),
         message=_text(item.get("message"), "message", optional=True),
@@ -227,7 +254,8 @@ def parse_studio_acquisition_evidence(payload: Mapping[str, Any]) -> StudioAcqui
     _integer(recording.get("schema_version"), "recording.schema_version", 1, 1)
     _choice(recording.get("selected_backend"), "selected_backend", {"unicorn_udp"})
     _choice(recording.get("effective_backend"), "effective_backend", {"unicorn_udp", "null"})
-    _choice(recording.get("selection_source"), "selection_source", {"legacy_project", "local_settings"})
+    _choice(recording.get("selection_source"), "selection_source",
+            {"legacy_project", "local_settings", "project_settings"})
     _choice(recording.get("udp_host"), "udp_host", {"127.0.0.1"})
     _integer(recording.get("udp_port"), "udp_port", 1, 65535)
     if type(recording.get("operator_confirmed_raw_bdf_recording")) is not bool:
@@ -255,6 +283,7 @@ def parse_studio_acquisition_evidence(payload: Mapping[str, Any]) -> StudioAcqui
             planned_event_count=_integer(item.get("planned_event_count"), "planned_event_count"),
             attempted_events=tuple(_event(event) for event in _array(item.get("attempted_events"), "attempted_events")),
             state=_choice(item.get("state"), "run state", _RUN_STATES),
+            completed_frames=item.get("completed_frames"),
         ))
     if len({run.run_id for run in runs}) != len(runs):
         raise StudioAcquisitionEvidenceError("Duplicate run_id makes run association ambiguous.")
@@ -326,9 +355,9 @@ def reconcile_studio_marker_codes(
     errors = sum(event.status == "error" for event in attempts) + sum(
         m["status"] == "error" for m in boundaries
     )
-    complete = evidence.state == "completed" and bool(evidence.runs) and all(
-        run.state == "completed" and len(run.attempted_events) == run.planned_event_count
-        for run in evidence.runs
+    complete = (
+        evidence.state == "completed" and not evidence.raw_payload.get("export_error")
+        and bool(evidence.runs) and all(run.has_complete_attempts() for run in evidence.runs)
     )
     status = "code_sequence_match" if equal else "code_sequence_mismatch"
     if errors:

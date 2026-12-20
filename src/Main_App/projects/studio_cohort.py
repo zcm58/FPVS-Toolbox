@@ -23,6 +23,7 @@ from Main_App.projects.raw_identity import infer_raw_participant_id
 from Main_App.projects.studio_archive import archive_reviewed_result, studio_evidence_path
 from Main_App.projects.studio_handoff import (
     STUDIO_MARKER_DIAGNOSTICS, STUDIO_RECORDER_PLATFORMS, StudioRecordingSelection, studio_recording_selection,
+    StudioCadenceDifference, studio_completed_frame_count, studio_visit_cadence_difference,
     validate_studio_marker_code_map,
 )
 
@@ -32,9 +33,12 @@ _SHA = re.compile("[0-9a-f]{64}")
 logger = logging.getLogger(__name__)
 
 
+def _canonical_bytes(value: object) -> bytes:
+    return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False).encode("utf-8")
+
+
 def digest(value: object) -> str:
-    data = json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False)
-    return hashlib.sha256(data.encode("utf-8")).hexdigest()
+    return hashlib.sha256(_canonical_bytes(value)).hexdigest()
 
 
 def validate_study_handoff(source: Mapping[str, Any]) -> tuple[dict, dict]:
@@ -146,10 +150,23 @@ def _visit_selection(source, visit) -> StudioRecordingSelection | None:
     return studio_recording_selection(source["setups"][visit["setup_id"]], as_run=visit.get("recording") or {})
 
 
-def _validate_run_markers(run, condition_code, oddball_code, condition):
+def _validate_run_markers(run, condition_code, oddball_code, condition, compiled_refresh):
     """Reconcile the compact as-run marker records when a Studio roster carries them."""
     expected = {"condition_start": condition_code, "oddball_onset": oddball_code}
     problem = f"Studio marker evidence for {run['condition_name']} ({run['run_id']})"
+    display = run.get("display")
+    if display is not None and not isinstance(display, dict):
+        raise ValueError(f"{problem} has invalid compiled display evidence.")
+    display = display or {}
+    limit = studio_completed_frame_count(run.get("completed_frames"), problem, planned=display.get("total_frames"))
+    # The authored target may differ from the compiled rate. Compare only actual plan snapshots.
+    run_refresh = display.get("refresh_hz")
+    for rate in (compiled_refresh, run_refresh):
+        if rate is not None and (type(rate) not in (int, float) or rate <= 0
+                                 or (isinstance(rate, float) and not math.isfinite(rate))):
+            raise ValueError(f"{problem} has an invalid compiled refresh rate.")
+    if compiled_refresh is not None and run_refresh is not None and run_refresh != compiled_refresh:
+        raise ValueError(f"{problem} has a refresh rate inconsistent with the compiled visit.")
     sequences, repeats = condition.get("sequence_count"), condition.get("oddball_cycle_repeats_per_sequence")
     expected_count = 1 + sequences * repeats if type(sequences) is int and type(repeats) is int else None
     for key in ("planned_event_count", "sent_events", "error_events"):
@@ -171,11 +188,18 @@ def _validate_run_markers(run, condition_code, oddball_code, condition):
                 or (expected_count is not None and len(markers) != expected_count)
                 or any(len(markers) != run[k] for k in ("planned_event_count", "sent_events") if k in run)):
             raise ValueError(f"{problem} has an incomplete {key} list.")
+        if declared is not None and ("condition_start" not in declared
+                                     or (len(markers) > 1 and "oddball_onset" not in declared)):
+            raise ValueError(f"{problem} has a {key} entry inconsistent with the captured condition.")
+        attempted = key == "attempted_markers"
+        planned = run.get("planned_markers") if attempted else None
+        if planned is not None and len(planned) != len(markers):
+            raise ValueError(f"{problem} has sends that differ from its planned marker sequence.")
+        width = 6 if attempted else 3
         last_frame, last_time = -1, 0
         last_index = None
-        attempted = key == "attempted_markers"
         for i, marker in enumerate(markers):
-            if not isinstance(marker, list) or len(marker) != (6 if attempted else 3):
+            if not isinstance(marker, list) or len(marker) != width:
                 raise ValueError(f"{problem} has an invalid {key} entry.")
             if attempted:
                 index, frame, code, label, elapsed, status = marker
@@ -184,21 +208,22 @@ def _validate_run_markers(run, condition_code, oddball_code, condition):
                     raise ValueError(f"{problem} has a failed or out-of-order marker attempt.")
                 last_index = index
                 if elapsed is not None:
-                    if (type(elapsed) not in (int, float) or (type(elapsed) is float and not math.isfinite(elapsed))
-                            or elapsed < last_time):
+                    valid_time = type(elapsed) is float and math.isfinite(elapsed) or type(elapsed) is int
+                    if not valid_time or elapsed < last_time:
                         raise ValueError(f"{problem} has an invalid or out-of-order callback time.")
                     last_time = elapsed
             else:
                 frame, code, label = marker
-            role = "condition_start" if i == 0 else "oddball_onset"
-            if (type(frame) is not int or frame <= last_frame or type(code) is not int or label != role
-                    or code != expected[role] or (declared is not None and role not in declared)):
+            # Both sequences must use the captured role and code at each position.
+            if (type(frame) is not int or frame <= last_frame or type(code) is not int
+                    or label != ("oddball_onset" if i else "condition_start")
+                    or code != (oddball_code if i else condition_code)):
                 raise ValueError(f"{problem} has a {key} entry inconsistent with the captured condition.")
+            if planned is not None and frame != planned[i][0]:
+                raise ValueError(f"{problem} has sends that differ from its planned marker sequence.")
             last_frame = frame
-    if "planned_markers" in run and "attempted_markers" in run:
-        planned, attempted = run["planned_markers"], run["attempted_markers"]
-        if len(planned) != len(attempted) or any(p != a[1:4] for p, a in zip(planned, attempted)):
-            raise ValueError(f"{problem} has sends that differ from its planned marker sequence.")
+        if limit is not None and last_frame >= limit:
+            raise ValueError(f"{problem} has a {key} entry outside the completed frame range.")
 
 
 def study_recording_consensus(source) -> tuple[str | None, StudioRecordingSelection | None]:
@@ -218,10 +243,13 @@ def study_recording_consensus(source) -> tuple[str | None, StudioRecordingSelect
             selections.pop() if len(selections) == 1 else None)
 
 
-def _visit_method(source, visit):
+def _visit_method(source, visit, methods: dict[str, tuple]):
+    # Only the protocol is shared. Check each visit's acquisition and montage independently.
+    setup_id = visit["setup_id"]
+    if setup_id not in methods:
+        methods[setup_id] = _method(source["setups"][setup_id])
     recording = visit["recording"] or {}
-    method = (_method(source["setups"][visit["setup_id"]]), recording.get("selected_backend"),
-              recording.get("acquisition_profile"))
+    method = (methods[setup_id], recording.get("selected_backend"), recording.get("acquisition_profile"))
     selection = _visit_selection(source, visit)
     # Retained visits from historical rosters already use the three-field digest.
     return (*method, selection.montage) if selection else method
@@ -244,6 +272,7 @@ class ReviewRow:
     status: str
     change: str
     problem: str
+    cadence_difference: StudioCadenceDifference | None = None
 
 
 @dataclass(frozen=True)
@@ -258,6 +287,28 @@ class StudyReview:
     source_sha256: str = ""
     existing_root: Path | None = None
     signal_ids: dict = field(default_factory=dict)
+    header_sha256: str = ""
+
+
+def _review_header_digest(source: Mapping) -> str:
+    # Includes the validated roster_revision that binds the ordered list of visits.
+    return digest({key: value for key, value in source.items() if key != "visits"})
+
+
+def _reviewed_visit_hashes(rows: tuple[ReviewRow, ...], revision: str) -> list[str]:
+    """Verify the list digest with the same canonical bytes needed for the per-visit receipts."""
+    roster = hashlib.sha256(b"[")
+    hashes = []
+    for index, row in enumerate(rows):
+        data = _canonical_bytes(row.visit)
+        if index:
+            roster.update(b",")
+        roster.update(data)
+        hashes.append(hashlib.sha256(data).hexdigest())
+    roster.update(b"]")
+    if roster.hexdigest() != revision:
+        raise ValueError("Studio visit evidence changed after review. Reopen the roster before confirming.")
+    return hashes
 
 
 def _recording_inventory(folder: Path, *, hash_names: set[str] | None = None):
@@ -370,7 +421,9 @@ def review_study(imported, folder: Path, existing=None, *, hardware: str | None 
     for visit in visits:
         key = visit["visit_id"]
         prior = prior_visits.get(key, {})
-        if prior.get("execution_id") and any(
+        if prior.get("execution_id") and prior["execution_id"] != visit.get("execution_id"):
+            raise ValueError(f"Studio visit {key} lost its execution identity. Check the source roster.")
+        if prior and any(
             prior.get(field) is not None and prior[field] != visit.get(field)
             for field in ("participant_number", "participant_session_number")
         ):
@@ -395,7 +448,10 @@ def review_study(imported, folder: Path, existing=None, *, hardware: str | None 
                 (event_map, _, oddball), conditions = methods[setup_id]
                 selection = _visit_selection(source, visit)
                 for run in visit["runs"]:
-                    _validate_run_markers(run, event_map[run["condition_name"].strip()], oddball, conditions[run["condition_id"]])
+                    _validate_run_markers(
+                        run, event_map[run["condition_name"].strip()], oddball, conditions[run["condition_id"]],
+                        visit.get("compiled_refresh_hz"),
+                    )
                 if hardware and platform != hardware:
                     reason = f"Recorded hardware {platform or 'unknown'} differs from project hardware {hardware}"
                 elif selection and existing and not selection.matches(existing.preprocessing):
@@ -415,12 +471,14 @@ def review_study(imported, folder: Path, existing=None, *, hardware: str | None 
             status = "clear"
         else:
             status = "ambiguous" if candidates else "missing"
-        rows.append(ReviewRow(visit, prior, candidates, status, change, reason))
+        difference = None if reason else studio_visit_cadence_difference(source["setups"][visit["setup_id"]], visit)
+        rows.append(ReviewRow(visit, prior, candidates, status, change, reason, difference))
     ids = {row.visit["visit_id"] for row in rows}
     omitted = {key: row for key, row in prior_visits.items() if key not in ids and (
         row.get("in_source_roster", True) or key in overlapping or _retained_recording_needs_review(row, files, same_folder))}
     return StudyReview(tuple(rows), files, omitted, folder, baseline, previous, unreadable,
-                       imported.source_sha256, existing.project_root if existing is not None else None, signal_ids)
+                       imported.source_sha256, existing.project_root if existing is not None else None, signal_ids,
+                       _review_header_digest(source))
 
 
 def _hardware(visit):
@@ -466,6 +524,10 @@ def find_study_project(projects_root: Path, study_id: str, *, warnings: list[str
 
 def _reviewed_state(imported, review, decisions, omissions, versions, warnings, hardware):
     source = imported.provenance
+    if (_review_header_digest(source) != review.header_sha256
+            or source.get("visits") != [row.visit for row in review.rows]):
+        raise ValueError("The Studio roster changed after review. Reopen the roster before confirming.")
+    hashes = _reviewed_visit_hashes(review.rows, source["roster_revision"])
     if not versions or set(versions) - {version_key(r.visit) for r in review.rows}:
         raise ValueError("Select an experiment version present in the roster.")
     if len(versions) > 1 and tuple(warnings) != (True, True):
@@ -474,8 +536,9 @@ def _reviewed_state(imported, review, decisions, omissions, versions, warnings, 
         raise ValueError("Explicitly resolve each omitted visit before changing project membership.")
     matches = {}
     used = set()
+    methods: dict[str, tuple] = {}
     selected_setup = selection = signature = None
-    for row in review.rows:
+    for row, evidence_sha256 in zip(review.rows, hashes, strict=True):
         visit, key = row.visit, row.visit["visit_id"]
         decision, name = decisions.get(key, (None, None))
         if decision not in {"matched", "awaiting_eeg", "excluded"}:
@@ -487,7 +550,7 @@ def _reviewed_state(imported, review, decisions, omissions, versions, warnings, 
             "participant_session_number": visit.get("participant_session_number"),
             "protocol_version_id": visit.get("protocol_version_id"), "setup_id": visit.get("setup_id"),
             "manual_removed_electrodes": visit.get("manual_removed_electrodes"),
-            "evidence_sha256": digest(visit), "decision": decision, "in_source_roster": True,
+            "evidence_sha256": evidence_sha256, "decision": decision, "in_source_roster": True,
         }
         if visit.get("session_markers"):
             entry["session_markers"] = deepcopy(visit["session_markers"])
@@ -501,7 +564,7 @@ def _reviewed_state(imported, review, decisions, omissions, versions, warnings, 
             entry.update(raw_file=name, **review.files[name],
                          recording_id="studio_" + hashlib.sha256(key.encode()).hexdigest()[:20])
             setup = source["setups"][visit["setup_id"]]
-            method = _visit_method(source, visit)
+            method = _visit_method(source, visit, methods)
             entry["method_sha256"] = digest(method)
             platform = _hardware(visit)
             if not _compatible_recording(name, platform):
@@ -520,7 +583,7 @@ def _reviewed_state(imported, review, decisions, omissions, versions, warnings, 
             if version_key(row.visit) in versions and not row.problem and row.visit.get("setup_id"):
                 if _hardware(row.visit) != hardware:
                     raise ValueError("Selected visit hardware conflicts with the project recording system.")
-                method = _visit_method(source, row.visit)
+                method = _visit_method(source, row.visit, methods)
                 if selected_setup is None:
                     selected_setup = source["setups"][row.visit["setup_id"]]
                     selection = _visit_selection(source, row.visit)
@@ -586,7 +649,7 @@ def commit_study_review(projects_root, imported, review, *, decisions, omissions
         else:
             raise ValueError("Select the project recording system for this study.")
     hash_names = {name for decision, name in decisions.values() if decision == "matched"}
-    present = {row.visit["visit_id"] for row in review.rows}
+    present = {row.visit.get("visit_id") for row in review.rows}
     hash_names.update(visit["raw_file"] for key, visit in review.prior.get("visits", {}).items()
                       if key not in present and visit["decision"] == "matched" and omissions.get(key) != "archive")
     files, _, signal_ids = _recording_inventory(review.folder, hash_names=hash_names)

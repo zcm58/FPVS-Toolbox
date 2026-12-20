@@ -226,7 +226,8 @@ def test_nonportable_project_title_keeps_its_original_display_name(tmp_path, tit
 
 
 @pytest.mark.parametrize("problem", ["failed", "transport", "duplicate_index", "missing", "frame", "wrong_plan_code",
-                                     "boolean_code", "code_map", "shortened_run", "coincident", "clock_reversal"])
+                                     "boolean_code", "code_map", "shortened_run", "coincident", "clock_reversal",
+                                     "zero_frames", "negative_frames", "boolean_frames", "after_end"])
 def test_contradictory_marker_evidence_cannot_create_a_completed_project(tmp_path, problem):
     source = tmp_path / "completed.fpvsconfig"
     payload = json.loads((STUDIO_FIXTURES / "v2-completed-biosemi.fpvsconfig").read_bytes())
@@ -252,6 +253,10 @@ def test_contradictory_marker_evidence_cannot_create_a_completed_project(tmp_pat
         attempts[0]["code"] = planned[0]["code"] = 29
     elif problem == "code_map":
         run["code_map"][1]["code"] = 29
+    elif problem in {"zero_frames", "negative_frames", "boolean_frames", "after_end"}:
+        run["completed_frames"] = {
+            "zero_frames": 0, "negative_frames": -1, "boolean_frames": True, "after_end": attempts[-1]["frame_index"],
+        }[problem]
     elif problem == "shortened_run":
         attempts.pop()
         planned.pop()

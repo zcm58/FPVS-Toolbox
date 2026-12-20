@@ -116,6 +116,18 @@ The Unicorn acquisition foundation adds a read-only
 top-level schema string `1.0`, nested RecordingSnapshot schema integer `1`, and
 `candidate_receiver_validation_pending` status. It preserves ordered send attempts
 and errors, participant/session evidence, raw unknowns and run-relative clocks.
+It accepts the Studio recording source from project settings, local settings
+or the legacy project. A code sequence can match even when the sender's run
+receipt is impossible. Report `incomplete_sender_evidence` for an empty
+log, an export failure, missing or repeated attempt indices, non-increasing
+frames, undeclared codes, decreasing callback times or an attempt outside
+the completed frames. Studio can send a `condition_start` at frame −1
+before a letter stream's first distractor at frame zero. Only that role
+can precede frame zero. This early attempt must come first and agree
+with the start code in the map. A start alone cannot establish that any
+frames ran. Raw comparison leaves the FPVS analysis restrictions in place.
+Indices can start above zero. Optional callback times are compared only
+within each run. Send errors still take precedence.
 Code-order comparison requires a caller-reviewed recording ID/hash association;
 it does not infer participant membership, import a project, produce EEG samples,
 estimate a timing offset, or approve scientific processing. Canonical project
@@ -356,7 +368,9 @@ transport-neutral identity check is separate from the Unicorn code-order adapter
 For a run with recorded marker attempts, Toolbox checks the local send status,
 transport, condition and oddball codes, marker order, frames and run length.
 It compares those attempts to the compiled schedule when available. Trigger
-indices can continue across conditions; callback times can be absent.
+indices can continue across conditions and callback times can be absent.
+When present, the completed frame count must be a positive integer. A run
+of N frames ends at frame N − 1. Older handoffs may omit the count.
 
 Studio reserves 58 (early stop) and 59 (linked restart). An optional ordered
 `session_markers` array travels with the acquisition receipt, completed-session
@@ -390,7 +404,13 @@ condition and regular compiled oddball events, the importer derives its planned
 base and oddball rates from the compiled refresh and event frame spacing. For
 example, 60.02 Hz across 10 frames per stimulus and 50 frames per oddball gives
 6.002 and 1.2004 Hz. A completed run with inadequate or inconsistent schedule
-evidence has no inferred cadence. These rates describe the compiled frame schedule
+evidence has no inferred cadence. In cohort review, an otherwise clear match
+stays visible with **Check timing** when the recorded frame plan gives
+different rates from the requested FFT targets. Select it to compare the
+base and oddball rates. The details count verified runs if only some have
+enough evidence. The comparison uses the compiled visit refresh and keeps
+the analysis frequencies and recording decision intact. These rates describe
+the compiled frame schedule
 in display time. They do not measure panel light, BDF timing, or an EEG sample clock.
 
 The importer retains relevant source fields in the new project at
@@ -464,8 +484,13 @@ Each completed run needs a condition ID and matching name from its captured
 setup. When the roster includes planned markers, attempts, counts or a code
 map, review checks them against that run's own condition and oddball codes
 and its captured sequence and repeat counts. Trigger indices can continue
-across runs and callback times can be absent. Failed sends, incomplete sequences and disagreements about frames or order
-identify the affected run in the review row. Older rosters can omit those fields.
+across runs and callback times can be absent. Failed sends, incomplete
+sequences and disagreements about frames or order identify the affected run
+in the review row. The completed count must match the compiled length when
+both are present. Neither planned nor attempted markers may exceed the last
+frame. Each recorded run's compiled refresh must match the compiled visit
+rate, which can differ from the authored target. Older rosters can omit
+those fields.
 A contradictory recorder or effective transport requires review even
 when a legacy visit omits the montage. Recording proposals use the entry
 formats supported for that recorder. An all-deferred selection still needs a
@@ -527,8 +552,14 @@ its registration, review and prior results until the analyst explicitly
 resolves the discrepancy. Preserve the evidence behind any resulting decision.
 
 Accept the revision into that same project after confirmation. Revalidate the
-preview against the same source export and current project before saving the accepted roster, reviewed
-changes and result status together. An identical revision leaves registrations,
+preview against the same source export and current project before saving the
+accepted roster, reviewed changes and result status together. Compare the
+reviewed metadata, setups, visit order and each visit's evidence again before
+publication. A deferral cannot remove a known execution ID or change the
+recorded participant and visit number. During confirmation the per-visit
+receipt bytes also verify the ordered roster revision. Each distinct setup
+is parsed once while building that decision, with fresh recorder and
+montage checks for each visit. An identical revision leaves registrations,
 reviews and result status intact. Cancellation or an identity conflict leaves
 the existing project untouched. Follow the
 [registration and release rules](#multi-group-processing-foundation) for new

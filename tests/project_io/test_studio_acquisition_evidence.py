@@ -71,6 +71,52 @@ def _association(**updates):
     return ReviewedRecordingAssociation(**(values | updates))
 
 
+def _letter_stream():
+    payload = _payload()
+    run = payload["runs"][0]
+    run["code_map"] = [{"code": 1, "label": "condition_start"}, {"code": 57, "label": "distractor_onset"}]
+    for event, frame in zip(run["attempted_events"], [-1, 0, 6], strict=True):
+        event.update(frame_index=frame, **run["code_map"][0 if frame == -1 else 1])
+    return payload
+
+
+def test_unicorn_preserves_a_studio_letter_stream_start_before_frame_zero():
+    evidence = parse_studio_acquisition_evidence(_letter_stream())
+    assert [event.frame_index for event in evidence.attempted_events] == [-1, 0, 6]
+    result = reconcile_studio_marker_codes(evidence, [1, 57, 57], association=_association())
+    assert result.status == "code_sequence_match"
+
+
+@pytest.mark.parametrize("frame,label", [(-1, "distractor_onset"), (-2, "condition_start"), (False, "condition_start")])
+def test_only_the_studio_condition_start_can_use_frame_minus_one(frame, label):
+    payload = _letter_stream()
+    payload["runs"][0]["attempted_events"][0].update(frame_index=frame, label=label)
+    with pytest.raises(StudioAcquisitionEvidenceError, match="frame_index"):
+        parse_studio_acquisition_evidence(payload)
+
+
+@pytest.mark.parametrize("fault", ["repeated", "zero frames", "stopped", "wrong role", "only lead"])
+def test_pre_stream_evidence_does_not_imply_complete_presentation(fault):
+    payload = _letter_stream()
+    run = payload["runs"][0]
+    events = run["attempted_events"]
+    if fault == "repeated":
+        events[1].update(frame_index=-1, code=1, label="condition_start")
+    elif fault == "wrong role":
+        run["code_map"][0]["label"] = "distractor_onset"
+    else:
+        del events[1:]
+        run.update(completed_frames=0, planned_event_count=1)
+        if fault == "only lead":
+            run.pop("completed_frames")
+        if fault == "stopped":
+            payload["state"] = run["state"] = "aborted"
+    evidence = parse_studio_acquisition_evidence(payload)
+    codes = [attempt["code"] for attempt in events]
+    result = reconcile_studio_marker_codes(evidence, codes, association=_association())
+    assert result.status == "incomplete_sender_evidence"
+
+
 def test_candidate_envelope_preserves_order_repeats_clocks_and_immutable_raw_data():
     payload = _payload()
     evidence = parse_studio_acquisition_evidence(payload)
@@ -109,7 +155,7 @@ def test_rejects_unknown_or_ambiguous_envelope(field, value):
 
 @pytest.mark.parametrize("field,value", [
     ("schema_version", "1"), ("schema_version", True),
-    ("selected_backend", "serial"), ("effective_backend", "serial"),
+    ("selection_source", "unknown"), ("selected_backend", "serial"), ("effective_backend", "serial"),
     ("udp_host", "remote-host"), ("udp_port", True), ("udp_port", 65536),
     ("operator_confirmed_raw_bdf_recording", 1), ("receiver_validation", "passed"),
     ("recorded_marker_integrity", "verified"), ("physical_timing", "calibrated"),
@@ -206,6 +252,65 @@ def test_partial_evidence_cannot_report_unqualified_match(change):
     result = reconcile_studio_marker_codes(evidence, codes, association=_association())
     assert result.code_sequence_equal
     assert result.status == "incomplete_sender_evidence"
+
+
+@pytest.mark.parametrize("selection", ["project_settings", "legacy_project", "local_settings"])
+def test_recognizes_studio_recording_selection_sources(selection):
+    payload = _payload()
+    payload["recording"]["selection_source"] = selection
+    evidence = parse_studio_acquisition_evidence(payload)
+    assert evidence.recording["selection_source"] == selection
+    assert reconcile_studio_marker_codes(evidence, [55, 55, 2], association=_association()).status == "code_sequence_match"
+
+
+@pytest.mark.parametrize("frames,complete", [(0, False), (100, False), (101, True), (None, True)])
+def test_code_equality_preserves_but_flags_impossible_frame_receipts(frames, complete):
+    payload = _payload()
+    payload["runs"][0]["completed_frames"] = frames
+    evidence = parse_studio_acquisition_evidence(payload)
+    result = reconcile_studio_marker_codes(evidence, [55, 55, 2], association=_association())
+    assert result.code_sequence_equal
+    assert result.status == ("code_sequence_match" if complete else "incomplete_sender_evidence")
+    assert evidence.raw_payload["runs"][0]["completed_frames"] == frames
+
+
+@pytest.mark.parametrize("fault", ["empty", "index", "frame", "clock", "code_map", "export"])
+def test_inconsistent_sender_evidence_stays_inspectable_even_if_recorded_codes_agree(fault):
+    payload = _payload()
+    run = payload["runs"][0]
+    events = run["attempted_events"]
+    if fault == "empty":
+        run["planned_event_count"] = 0
+        events.clear()
+    elif fault == "index":
+        events[-1]["trigger_index"] += 1
+    elif fault == "frame":
+        events[-1]["frame_index"] = events[-2]["frame_index"]
+    elif fault == "clock":
+        events[0]["time_s"] = 1.7
+        events[1]["time_s"] = None
+    elif fault == "code_map":
+        run["code_map"][0]["code"] = 199
+    else:
+        payload["export_error"] = "Incomplete write"
+    evidence = parse_studio_acquisition_evidence(payload)
+    codes = [item["code"] for item in events]
+    result = reconcile_studio_marker_codes(evidence, codes, association=_association())
+    assert result.code_sequence_equal and result.attempted_count == len(codes)
+    assert result.status == "incomplete_sender_evidence"
+
+
+def test_optional_times_and_session_wide_attempt_indices_reset_per_run():
+    payload = _payload()
+    second = _payload()["runs"][0]
+    second["run_id"] = "run-2"
+    second["attempted_events"][1]["time_s"] = None
+    for attempt in second["attempted_events"]:
+        attempt["trigger_index"] += 3
+    payload["runs"].append(second)
+    evidence = parse_studio_acquisition_evidence(payload)
+    comparison = reconcile_studio_marker_codes(evidence, [55, 55, 2] * 2, association=_association())
+    assert comparison.status == "code_sequence_match"
 
 
 def test_disabled_backend_remains_inspectable_but_not_reconcilable():

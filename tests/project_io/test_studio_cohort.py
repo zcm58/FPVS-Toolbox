@@ -38,6 +38,146 @@ def write_source(tmp, source):
     return read_fpvs_config(dest)
 
 
+def _set_visit_grid(source, index, hz, step):
+    visit = source["visits"][index]
+    visit["compiled_refresh_hz"] = hz
+    condition = source["setups"][visit["setup_id"]]["conditions"][0]
+    count = condition["sequence_count"] * condition["oddball_cycle_repeats_per_sequence"]
+    run = visit["runs"][0]
+    run["planned_markers"] = [[0, 1, "condition_start"]] + [
+        [(4 + i * 5) * step, 55, "oddball_onset"] for i in range(count)
+    ]
+    run["display"] = {"refresh_hz": hz, "frames_per_stimulus": step, "total_frames": count * step * 5}
+    return run
+
+
+def test_roster_compares_each_visits_frame_schedule_with_its_requested_fft_grid(tmp_path):
+    from fractions import Fraction
+
+    source = make_source()
+    for index, pair in enumerate([(60, 10), (60.02, 10), (100, 17)]):
+        _set_visit_grid(source, index, *pair)
+    imported = write_source(tmp_path, source)
+    before = deepcopy(imported.provenance)
+    first, second, third = review_study(imported, tmp_path).rows
+    assert first.cadence_difference is None
+    for row, base, oddball in [(second, 6.002, 1.2004), (third, 100 / 17, 100 / 85)]:
+        assert not row.problem
+        rates = row.cadence_difference
+        assert (rates.planned_base, rates.planned_oddball) == (base, oddball)
+        assert (rates.requested_base, rates.requested_oddball) == (6.0, 1.2)
+        assert rates.verified_runs == 1
+    assert imported.frequency_protocol.oddball_rate_hz == Fraction(6, 5)
+    assert imported.provenance == before
+
+
+def test_roster_timing_coverage_counts_only_runs_supported_by_the_capture(tmp_path):
+    source = make_source()
+    run = _set_visit_grid(source, 0, 100, 17)
+    other = deepcopy(run)
+    other["run_id"] = "second-run"
+    other["display"]["frames_per_stimulus"] = 16
+    source["visits"][0]["runs"].append(other)
+    review = review_study(write_source(tmp_path, source), tmp_path)
+    assert review.rows[0].cadence_difference.verified_runs == 1
+
+
+def test_no_cohort_rate_inferred_from_a_target_or_irregular_or_incomplete_plan(tmp_path):
+    source = make_source()
+    run = _set_visit_grid(source, 0, 60.02, 10)
+    run["planned_markers"][3][0] += 1
+    run = _set_visit_grid(source, 1, 100, 17)
+    run.pop("planned_markers")
+    # An old visit has no compiled refresh or frame log.
+    review = review_study(write_source(tmp_path, source), tmp_path)
+    assert all(row.cadence_difference is None for row in review.rows)
+
+
+def test_deferred_revision_cannot_erase_a_recorded_execution(tmp_path):
+    source = make_source()
+    visit = source["visits"][0]
+    imported = write_source(tmp_path, source)
+    raw = tmp_path / "raw"
+    raw.mkdir()
+    (raw / "P001.bdf").write_bytes(b"synthetic")
+    options = dict(decisions={"exec-1": ("matched", "P001.bdf"), "exec-2": ("awaiting_eeg", None),
+                              "exec-3": ("awaiting_eeg", None)},
+                   versions=[visit["protocol_version_id"]], hardware="biosemi", omissions={})
+    root = tmp_path / "projects"
+    project = commit_study_review(root, imported, review_study(imported, raw), **options)
+    manifest = project.project_root / "project.json"
+    before = manifest.read_bytes()
+    source["roster_sequence"] += 1
+    visit.update(issues=["missing_acquisition_evidence"])
+    # A genuine deferral is still available when the execution stays identified.
+    assert review_study(write_source(tmp_path, source), raw, project).rows[0].status == "exception"
+    visit.pop("execution_id")
+    with pytest.raises(ValueError, match="execution identity"):
+        review_study(write_source(tmp_path, source), raw, project)
+    assert manifest.read_bytes() == before
+
+
+@pytest.mark.parametrize("fault", ["before_preview", "visit", "missing_id", "setup", "order", "roster"])
+def test_changed_in_memory_roster_cannot_publish_after_preview(tmp_path, fault):
+    source = make_source()
+    imported = write_source(tmp_path, source)
+    raw = tmp_path / "raw"
+    raw.mkdir()
+    (raw / "P001.bdf").write_bytes(b"synthetic")
+    if fault == "before_preview":
+        imported.provenance["visits"][1]["manual_removed_electrodes"] = ["FZ"]
+    preview = review_study(imported, raw)
+    visit = preview.rows[0].visit
+    if fault == "visit":
+        visit["runs"][0]["completed_frames"] = 0
+    elif fault == "missing_id":
+        del visit["visit_id"]
+    elif fault == "setup":
+        imported.provenance["setups"][visit["setup_id"]]["project"]["name"] = "Changed"
+    elif fault == "order":
+        imported.provenance["visits"].reverse()
+    elif fault == "roster":
+        imported.provenance["roster_sequence"] += 1
+    decisions = {"exec-1": ("matched", "P001.bdf"), "exec-2": ("awaiting_eeg", None),
+                 "exec-3": ("awaiting_eeg", None)}
+    root = tmp_path / "projects"
+    with pytest.raises(ValueError, match="changed after review"):
+        commit_study_review(root, imported, preview, decisions=decisions, omissions={},
+                            versions=[visit["protocol_version_id"]], hardware="biosemi")
+    assert not list(root.rglob("project.json"))
+
+
+@pytest.mark.parametrize("matched", [True, False])
+def test_confirm_parses_a_shared_setup_once_per_review(tmp_path, monkeypatch, matched):
+    from Main_App.projects import studio_cohort
+
+    source = make_source()
+    imported = write_source(tmp_path, source)
+    raw = tmp_path / "raw"
+    raw.mkdir()
+    decisions = {}
+    for visit in source["visits"]:
+        name = f"P{visit['participant_number']}.bdf"
+        (raw / name).write_bytes(name.encode())
+        decisions[visit["visit_id"]] = ("matched", name) if matched else ("awaiting_eeg", None)
+    calls = []
+    original = studio_cohort._method
+
+    def count_setup(value):
+        calls.append(digest(value))
+        return original(value)
+
+    monkeypatch.setattr(studio_cohort, "_method", count_setup)
+    for _ in range(2):
+        review = review_study(imported, raw)
+        calls.clear()
+        state, _, _ = studio_cohort._reviewed_state(
+            imported, review, decisions, {}, [source["visits"][0]["protocol_version_id"]], (), "biosemi",
+        )
+        assert calls == list(source["setups"])
+        assert len(state["visits"]) == 3
+
+
 def _set_brainvision_cap(source, visit_index, montage):
     visit = source["visits"][visit_index]
     setup = deepcopy(source["setups"][visit["setup_id"]])
@@ -104,7 +244,9 @@ def test_one_physical_signal_cannot_be_selected_twice_even_under_different_names
 
 
 @pytest.mark.parametrize("fault", ["second condition code", "failed send", "missing attempt", "different frame",
-                                   "out-of-order send", "missing index", "wrong code map", "truncated run", "clean"])
+                                   "out-of-order send", "missing index", "wrong code map", "truncated run",
+                                   "short frame count", "zero frames", "boolean frames", "invalid total",
+                                   "marker after end", "wrong refresh", "invalid refresh", "invalid visit rate", "clean"])
 def test_each_cohort_run_must_agree_with_its_own_condition_and_recorded_sends(tmp_path, fault):
     source = make_source()
     setup = next(iter(source["setups"].values()))
@@ -125,7 +267,26 @@ def test_each_cohort_run_must_agree_with_its_own_condition_and_recorded_sends(tm
                                                                for n, m in enumerate(markers)],
                    code_map=[{"code": code, "label": "condition_start"}, {"code": 55, "label": "oddball"}],
                    planned_event_count=len(markers), sent_events=len(markers), error_events=0)
-    if fault == "second condition code":
+    # A saved target may differ from the compiled rate. Only compare as-run evidence.
+    source["visits"][0].update(compiled_refresh_hz=60.02, display={"refresh_hz": 60})
+    runs[1].update(completed_frames=130, display={"total_frames": 130, "refresh_hz": 60.02})
+    if fault == "short frame count":
+        runs[1]["completed_frames"] -= 1
+    elif fault == "zero frames":
+        runs[1]["completed_frames"] = 0
+    elif fault == "boolean frames":
+        runs[1]["completed_frames"] = True
+    elif fault == "invalid total":
+        runs[1]["display"]["total_frames"] = -1
+    elif fault == "marker after end":
+        runs[1]["planned_markers"][-1][0] = runs[1]["attempted_markers"][-1][1] = 130
+    elif fault == "wrong refresh":
+        runs[1]["display"]["refresh_hz"] = 60
+    elif fault == "invalid refresh":
+        runs[1]["display"]["refresh_hz"] = True
+    elif fault == "invalid visit rate":
+        source["visits"][0]["compiled_refresh_hz"] = True
+    elif fault == "second condition code":
         runs[1]["planned_markers"][0][1] = 1
         runs[1]["attempted_markers"][0][2] = 1
     elif fault == "failed send":
@@ -154,7 +315,9 @@ def test_each_cohort_run_must_agree_with_its_own_condition_and_recorded_sends(tm
         assert review.rows[0].status == "clear"
         assert len(commit_study_review(tmp_path / "projects", imported, review, **options).recordings) == 1
     else:
-        assert review.rows[0].status == "exception" and "Faces (run-2)" in review.rows[0].problem
+        # Invalid visit-wide metadata affects the very first run.
+        affected = "Words (run-1)" if fault == "invalid visit rate" else "Faces (run-2)"
+        assert review.rows[0].status == "exception" and affected in review.rows[0].problem
         with pytest.raises(ValueError, match="compatible evidence"):
             commit_study_review(tmp_path / "projects", imported, review, **options)
         assert not (tmp_path / "projects").exists()

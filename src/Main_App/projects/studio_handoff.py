@@ -12,7 +12,6 @@ from collections.abc import Mapping
 from copy import deepcopy
 from dataclasses import dataclass
 from fractions import Fraction
-from itertools import pairwise
 from math import floor, isfinite
 from typing import Any
 
@@ -400,10 +399,54 @@ def _has_regular_studio_oddballs(
         if type(frame) is not int or frame < 0 or type(code) is not int or code != oddball_code:
             return False
         oddballs.append(frame)
-    return (
-        len(oddballs) >= 2
-        and oddballs[0] == (every - 1) * frames
-        and all(right - left == every * frames for left, right in pairwise(oddballs))
+    return _regular_oddball_frames(oddballs, frames, every)
+
+
+def _regular_oddball_frames(oddballs: list[int], frames: int, every: int) -> bool:
+    start = (every - 1) * frames
+    if len(oddballs) < 2 or oddballs[0] != start:
+        return False
+    gap = every * frames
+    # Bound the expected sequence by the supplied markers, never the frame count.
+    return oddballs == list(range(start, start + gap * len(oddballs), gap))
+
+
+@dataclass(frozen=True)
+class StudioCadenceDifference:
+    requested_base: float
+    requested_oddball: float
+    planned_base: float
+    planned_oddball: float
+    verified_runs: int
+
+
+def studio_visit_cadence_difference(setup: Mapping, visit: Mapping) -> StudioCadenceDifference | None:
+    """Compare validated compact run schedules to the captured protocol, never to EEG time."""
+    protocol = setup.get("protocol")
+    if not isinstance(protocol, Mapping) or visit.get("compiled_refresh_hz") is None:
+        return None
+    base = _optional_cadence_rate(protocol.get("base_hz"))
+    refresh = _optional_cadence_rate(visit["compiled_refresh_hz"])
+    every = protocol.get("oddball_every_n")
+    if base is None or refresh is None or type(every) is not int or every < 1:
+        return None
+    frames = _studio_frames_per_stimulus(refresh, base)
+    if frames is None or base * frames == refresh:
+        return None
+    verified = 0
+    for run in visit["runs"]:
+        # The caller checked the role, code and ordering of each compact marker.
+        markers = run.get("planned_markers")
+        step = (run.get("display") or {}).get("frames_per_stimulus")
+        if not markers or (step is not None and (type(step) is not int or step != frames)):
+            continue
+        if _regular_oddball_frames([m[0] for m in markers[1:]], frames, every):
+            verified += 1
+    if not verified:
+        return None
+    planned = _cadence_for_frames(refresh, frames, every)
+    return StudioCadenceDifference(
+        float(base), float(base / every), planned["base_hz"], planned["oddball_hz"], verified,
     )
 
 
@@ -589,6 +632,18 @@ def _validate_acquisition_identity(
         )
 
 
+def studio_completed_frame_count(
+    completed: Any, problem: str, *, planned: Any = None,
+) -> int | None:
+    """Get the exclusive end of a completed run when the receipt records it."""
+    for count in (completed, planned):
+        if count is not None and (type(count) is not int or count <= 0):
+            raise ValueError(f"{problem} has an invalid frame count.")
+    if completed is not None and planned is not None and completed != planned:
+        raise ValueError(f"{problem} disagrees with the compiled frame count.")
+    return completed if completed is not None else planned
+
+
 def validate_studio_marker_code_map(code_map: Any, expected: Mapping[str, int], problem: str) -> set[str]:
     """Read either producer spelling of the oddball role in a recorded run's code map."""
     declared: set[str] = set()
@@ -613,6 +668,7 @@ def _validate_completed_markers(
     declared = None
     if "code_map" in run:
         declared = validate_studio_marker_code_map(run["code_map"], codes, "Studio marker evidence")
+    limit = studio_completed_frame_count(run.get("completed_frames"), "Studio marker evidence")
     if "attempted_events" not in run and "planned_event_count" not in run:
         return  # Historical summary-only evidence.
     attempts = run.get("attempted_events")
@@ -636,6 +692,8 @@ def _validate_completed_markers(
         if (type(index) is not int or index < 0 or (previous_index is not None and index != previous_index + 1)
                 or type(frame) is not int or frame <= previous_frame):
             raise ValueError("Studio marker indices or frames are out of order.")
+        if limit is not None and frame >= limit:
+            raise ValueError("A Studio marker is outside the completed run's frame range.")
         previous_index, previous_frame = index, frame
         callback = event.get("time_s")
         if callback is not None:

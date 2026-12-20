@@ -23,6 +23,97 @@ def test_partial_condition_evidence_can_be_reviewed_and_deferred(qtbot, tmp_path
     assert dialog.result() == QDialog.Accepted
 
 
+def test_long_visit_details_scroll_without_displacing_the_roster_or_actions(qtbot, tmp_path):
+    from PySide6.QtWidgets import QPlainTextEdit, QPushButton
+
+    visits = [
+        {"visit_id": "one", "participant_number": "007", "participant_session_number": 1,
+         "protocol_version_id": "version-one",
+         "runs": [{"condition_name": f"Familiar faces with a long condition name {i}"} for i in range(96)]},
+        {"visit_id": "two", "participant_number": "007", "participant_session_number": 2,
+         "protocol_version_id": "version-two", "runs": [{"condition_name": "Words"}]},
+    ]
+    rows = tuple(ReviewRow(v, {}, (), "exception", "new", "Incomplete visit") for v in visits)
+    study = SimpleNamespace(project_title="Synthetic study")
+    dialog = StudioCohortReview(study, StudyReview(rows, {}, {}, tmp_path, None, {}))
+    qtbot.addWidget(dialog)
+    dialog.resize(720, 450)
+    dialog.show()
+    qtbot.waitExposed(dialog)
+    submit = next(b for b in dialog.findChildren(QPushButton) if b.text() == "Apply review")
+    qtbot.mouseClick(submit, Qt.LeftButton)
+    assert dialog.height() <= 450 and dialog.width() <= 720
+    assert dialog.table.viewport().height() >= dialog.table.rowHeight(0)
+    assert dialog.rect().contains(submit.rect().translated(submit.mapTo(dialog, submit.rect().topLeft())))
+    detail = dialog.findChild(QPlainTextEdit)
+    assert detail is not None and detail.isReadOnly() and detail.accessibleName()
+    assert "name 95" in detail.toPlainText()
+    detail.verticalScrollBar().setValue(detail.verticalScrollBar().maximum())
+    assert detail.verticalScrollBar().value() > 0
+    dialog.table.setCurrentCell(1, 4)
+    assert "Words" in detail.toPlainText() and detail.verticalScrollBar().value() == 0
+
+
+def test_clear_visit_with_non_nominal_timing_stays_visible_during_review(qtbot, tmp_path):
+    from PySide6.QtWidgets import QPlainTextEdit
+
+    from Main_App.projects.studio_cohort import review_study
+    from tests.project_io.test_studio_cohort import _set_visit_grid, make_source, write_source
+
+    source = make_source()
+    _set_visit_grid(source, 0, 60.02, 10)
+    _set_visit_grid(source, 1, 60, 10)
+    for name in ("P001.bdf", "P002.bdf"):
+        (tmp_path / name).write_bytes(name.encode())
+    imported = write_source(tmp_path, source)
+    review = review_study(imported, tmp_path)
+    assert [r.status for r in review.rows] == ["clear", "clear", "missing"]
+    dialog = StudioCohortReview(imported, review)
+    qtbot.addWidget(dialog)
+    dialog.resize(720, 450)
+    dialog.show()
+    qtbot.waitExposed(dialog)
+    assert not dialog.table.isRowHidden(0) and dialog.table.isRowHidden(1)
+    assert "timing" in dialog.table.item(0, 3).text().lower()
+    dialog.table.setCurrentCell(0, 4)
+    info = dialog.findChild(QPlainTextEdit).toPlainText()
+    assert "6.002 Hz" in info and "1.2004 Hz" in info and "FFT" in info and "1.2 Hz" in info
+    assert dialog.decisions["exec-1"].currentData() is None
+    assert dialog.table.horizontalScrollBar().maximum() == 0
+
+
+def test_cancel_or_invalid_recording_selection_preserves_the_previous_decision(qtbot, tmp_path, monkeypatch):
+    from PySide6.QtWidgets import QFileDialog
+
+    visit = {"visit_id": "one", "participant_number": "007", "participant_session_number": 1,
+             "protocol_version_id": "version-one"}
+    row = ReviewRow(visit, {}, ("P007.bdf",), "ambiguous", "new", "")
+    files = {"P007.bdf": {}, "alternate.bdf": {}}
+    review = StudyReview((row,), files, {}, tmp_path, None, {})
+    dialog = StudioCohortReview(SimpleNamespace(project_title="Synthetic study"), review)
+    qtbot.addWidget(dialog)
+    dialog.show()
+    qtbot.waitExposed(dialog)
+    choice = dialog.decisions["one"]
+
+    def select_file(path):
+        monkeypatch.setattr(QFileDialog, "getOpenFileName", lambda *_: (path, ""))
+        choice.setCurrentIndex(choice.findData("choose_file"))
+        choice.activated.emit(choice.currentIndex())
+
+    for selected in ("Awaiting EEG", "P007.bdf"):
+        choice.setCurrentIndex(choice.findText(selected))
+        previous = choice.currentData()
+        select_file("")
+        assert choice.currentData() == previous
+        select_file(str(tmp_path.parent / "outside.bdf"))
+        assert choice.currentData() == previous and dialog.feedback.text()
+    select_file(str(tmp_path / "alternate.bdf"))
+    assert choice.currentData() == ("matched", "alternate.bdf")
+    select_file("")
+    assert choice.currentData() == ("matched", "alternate.bdf")
+
+
 def test_archived_result_is_verified_before_desktop_dispatch(qtbot, tmp_path, monkeypatch):
     from hashlib import sha256
     from openpyxl import Workbook

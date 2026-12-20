@@ -740,6 +740,16 @@ Activity. Check that the window size stays at 1200 × 800 and that the controls
 fit without page-level scrolling. Repeat navigation after enlarging and
 maximizing the window.
 
+With a nominal 6 Hz study compiled at 60.02 Hz, check the affected visit
+remains visible. Its details compare 6.002 and 1.2004 Hz with the 6 and
+1.2 Hz FFT targets. Repeat at 60 Hz and verify the timing notice clears.
+
+Open **File > Review Studio Cohort** with long condition histories in both
+themes at 720 × 450 and 990 × 610. Scroll to the last condition, then select
+another visit. The new details start at the top. Keep the roster, versions
+and Apply review reachable. Canceling a replacement recording or choosing
+a file outside the reviewed folder preserves the last recording or deferral.
+
 Exercise both project creation methods with disposable fixtures. For Studio
 import, confirm hardware and select the recordings folder. On Home, check
 keyboard navigation, long condition lists, invalid Save from Settings, and
