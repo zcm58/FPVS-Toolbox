@@ -2,6 +2,7 @@
 
 from collections import Counter
 from dataclasses import replace
+from html import escape
 import json
 from pathlib import Path
 
@@ -19,6 +20,19 @@ from Main_App.projects.preprocessing_settings import new_project_preprocessing_s
 from Main_App.projects.studio_cohort import (
     NAMESPACE, commit_study_review, find_study_project, review_study, version_key,
 )
+
+
+def _version_text(visit):
+    if assignment := visit.get("manual_version_assignment"):
+        return f"Manually assigned · {assignment['version_label']}"
+    version = version_key(visit)
+    return version[:8] if visit.get("protocol_version_id") else version
+
+
+def _assignment_reason(visit):
+    if assignment := visit.get("manual_version_assignment"):
+        return f"{_version_text(visit)}\nReason: {assignment['reason']}"
+    return ""
 
 
 def _trigger_codes(setup):
@@ -81,6 +95,11 @@ class StudioCohortReview(AppDialog):
         for column, example in ((0, "Participant ID"), (1, "Visit"), (3, "Additional visit · Ambiguous")):
             header.setSectionResizeMode(column, QHeaderView.Interactive)
             header.resizeSection(column, self.fontMetrics().horizontalAdvance(example) + 20)
+        if any(v.get("manual_version_assignment") for v in (
+            *(row.visit for row in review.rows), *review.omitted.values(),
+        )):
+            header.setSectionResizeMode(2, QHeaderView.Interactive)
+            header.resizeSection(2, self.fontMetrics().horizontalAdvance("Manually assigned · Version 99") + 24)
         header.setSectionResizeMode(4, QHeaderView.Stretch)
         self.root_layout.addWidget(self.table, 1)
         self.clear_rows = {}
@@ -111,8 +130,11 @@ class StudioCohortReview(AppDialog):
                     f"{difference.planned_oddball:.8g} Hz oddball{coverage}. FFT targets are "
                     f"{difference.requested_base:.8g} Hz and {difference.requested_oddball:.8g} Hz."
                 )
-            index = self._row(v["participant_number"], v.get("participant_session_number"), short_version, information)
-            self.table.item(index, 2).setToolTip(version)
+            index = self._row(v["participant_number"], v.get("participant_session_number"), _version_text(v), information)
+            assignment_reason = _assignment_reason(v)
+            self.table.item(index, 2).setToolTip(
+                escape(assignment_reason).replace("\n", "<br>") if assignment_reason else version
+            )
             setup = imported.provenance.get("setups", {}).get(v.get("setup_id"), {}) if hasattr(imported, "provenance") else {}
             conditions = []
             for run in v.get("runs", ()):
@@ -126,7 +148,7 @@ class StudioCohortReview(AppDialog):
             refresh = v.get("compiled_refresh_hz")
             refresh_label = f"{refresh:g} Hz" if isinstance(refresh, (float, int)) else "Refresh rate unavailable"
             self.details[index] = "\n".join(filter(None, (
-                row.problem, f"{hardware} · {refresh_label}", timing,
+                row.problem, assignment_reason, f"{hardware} · {refresh_label}", timing,
                 *(
                     f"{'Early stop' if marker['code'] == 58 else 'Linked restart'} "
                     f"({marker['code']}) · {'sent by Studio' if marker['status'] == 'sent' else 'send failed'}"
@@ -166,7 +188,7 @@ class StudioCohortReview(AppDialog):
                 first_exception = index
         for key, entry in review.omitted.items():
             index = self._row(entry["participant_number"], entry.get("participant_session_number"),
-                              version_key(entry)[:8], "Omitted from revision")
+                              _version_text(entry), "Omitted from revision")
             choice = QComboBox(self.table)
             choice.setAccessibleName(f"Decision for omitted visit {entry.get('participant_session_number')} of {entry['participant_number']}")
             choice.addItem("Resolve discrepancy…", None)
@@ -183,7 +205,7 @@ class StudioCohortReview(AppDialog):
         for name, problem in review.unreadable.items():
             index = self._row("", "", "", "Unreadable recording")
             self.table.setItem(index, 4, QTableWidgetItem(name))
-            self.details[index] = problem
+            self.details[index] = "\n".join(filter(None, (problem, _assignment_reason(entry))))
         self.full.toggled.connect(self._show_full)
         self.full.setChecked(first_exception is None)
         self.full.setVisible(bool(self.full_only and first_exception is not None))

@@ -34,6 +34,18 @@ hardware and physical timing.
   whole-study handoffs to the saved processing configuration. Keep manual
   selection available for older exports with no declared cap.
 
+## Manual version review
+
+Accept the optional whole-study `manual_version_assignment` only for a visit
+with a missing as-run version. Display the saved version and reason in cohort
+review and retain the annotation when the Toolbox project is reopened.
+Keep incomplete visits as review exceptions. Importing a revised Studio export
+after an assignment is cleared removes the active annotation.
+
+For visible acceptance, open the revised import review for a manually assigned
+visit. Check the Version column and reason, then defer while its as-run
+evidence is missing. Import the cleared revision and verify the label is removed.
+
 ## Verification and acceptance
 
 Source verification on 2026-11-10: Toolbox project-I/O focused checks passed

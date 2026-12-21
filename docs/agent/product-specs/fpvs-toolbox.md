@@ -174,7 +174,10 @@ When Studio's protocol changed during collection, identify the affected
 conditions, the reason recorded for the change, and which visits used each
 revision. Keep earlier visits tied to
 their original stimuli and settings. Flag incompatible revisions before any
-analysis combines those visits.
+analysis combines those visits. When Studio reports a manual version assignment,
+the Version column labels it **Manually assigned**. Select the visit to read
+the researcher's reason. The visit still requires its as-run evidence for
+recording admission and analysis.
 The analyst resolves the exceptions, then uses the existing Batch workflow
 for the cohort. Repeated visits retain distinct recording identities.
 

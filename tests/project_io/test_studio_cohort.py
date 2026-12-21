@@ -51,6 +51,68 @@ def _set_visit_grid(source, index, hz, step):
     return run
 
 
+def test_manually_assigned_visit_stays_an_exception_and_retains_its_reason(tmp_path):
+    from Main_App.projects.project import Project
+
+    source = make_source()
+    first, _, unrecorded = source["visits"]
+    version = first["protocol_version_id"]
+    assignment = {
+        "version_id": version, "version_label": "Version 1 — Recognition pilot",
+        "reason": "Confirmed against the session log.", "assigned_at": "2026-12-21T15:30:00+00:00",
+    }
+    unrecorded.update(protocol_version_id=None, issues=["missing_as_run_protocol"],
+                      manual_version_assignment=assignment)
+    raw = tmp_path / "eeg"
+    raw.mkdir()
+    for name in ("P001.bdf", "P003.bdf"):
+        (raw / name).write_bytes(b"synthetic")
+    imported = write_source(tmp_path, source)
+    review = review_study(imported, raw)
+    row = review.rows[2]
+    assert row.status == "exception" and row.visit["manual_version_assignment"] == assignment
+    assert "as-run evidence" in row.problem
+    options = dict(omissions={}, versions=[version], hardware="biosemi")
+    decisions = {"exec-1": ("matched", "P001.bdf"), "exec-2": ("awaiting_eeg", None),
+                 "exec-3": ("matched", "P003.bdf")}
+    with pytest.raises(ValueError, match="compatible evidence"):
+        commit_study_review(tmp_path / "projects", imported, review, decisions=decisions, **options)
+    decisions["exec-3"] = ("awaiting_eeg", None)
+    root = tmp_path / "projects"
+    project = commit_study_review(root, imported, review, decisions=decisions, **options)
+    project = Project.load(project.project_root)
+    saved = project.manifest["tools"]["studio_cohort"]["visits"]["exec-3"]
+    assert saved["protocol_version_id"] is None
+    assert saved["manual_version_assignment"] == assignment
+    assert review_study(imported, raw, project).rows[2].visit["manual_version_assignment"] == assignment
+    del unrecorded["manual_version_assignment"]
+    source["roster_sequence"] += 1
+    cleared = write_source(tmp_path, source)
+    revised = review_study(cleared, raw, project)
+    assert revised.rows[2].change == "changed" and revised.rows[2].status == "exception"
+    project = commit_study_review(root, cleared, revised, existing=project, decisions=decisions, **options)
+    assert "manual_version_assignment" not in project.manifest["tools"]["studio_cohort"]["visits"]["exec-3"]
+
+
+@pytest.mark.parametrize("invalid", ["already_recorded", "no_review_issue", "blank_reason", "local_stamp", "non_uuid"])
+def test_manual_version_assignment_requires_valid_provenance(tmp_path, invalid):
+    from Main_App.projects.fpvs_config_import import FPVSConfigImportError
+
+    source = make_source()
+    visit = source["visits"][2]
+    version = visit["protocol_version_id"]
+    visit["protocol_version_id"] = version if invalid == "already_recorded" else None
+    visit["issues"] = [] if invalid == "no_review_issue" else ["missing_as_run_protocol"]
+    visit["manual_version_assignment"] = {
+        "version_id": "fake" if invalid == "non_uuid" else version,
+        "version_label": "Version 1",
+        "reason": "  " if invalid == "blank_reason" else "Session log",
+        "assigned_at": "2026-12-21T15:30:00" if invalid == "local_stamp" else "2026-12-21T15:30:00+00:00",
+    }
+    with pytest.raises(FPVSConfigImportError, match="Invalid manual version assignment"):
+        write_source(tmp_path, source)
+
+
 def test_roster_compares_each_visits_frame_schedule_with_its_requested_fft_grid(tmp_path):
     from fractions import Fraction
 

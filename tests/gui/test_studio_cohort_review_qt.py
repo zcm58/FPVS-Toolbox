@@ -23,6 +23,29 @@ def test_partial_condition_evidence_can_be_reviewed_and_deferred(qtbot, tmp_path
     assert dialog.result() == QDialog.Accepted
 
 
+def test_manual_version_and_reason_are_shown_without_enabling_eeg_matching(qtbot, tmp_path):
+    from PySide6.QtWidgets import QPlainTextEdit
+
+    visit = {
+        "visit_id": "partial", "participant_number": "003", "participant_session_number": 2,
+        "manual_version_assignment": {
+            "version_label": "Version 1 — Recognition pilot", "reason": "Verified in the log <A>",
+        },
+    }
+    row = ReviewRow(visit, {}, (), "exception", "new", "Incomplete or unverified as-run evidence")
+    study = SimpleNamespace(project_title="Study")
+    dialog = StudioCohortReview(study, StudyReview((row,), {}, {}, tmp_path, None, {}))
+    qtbot.addWidget(dialog)
+    dialog.resize(720, 450)
+    dialog.show()
+    qtbot.waitExposed(dialog)
+    item = dialog.table.item(0, 2)
+    assert item.text() == "Manually assigned · Version 1 — Recognition pilot"
+    assert "Verified in the log &lt;A&gt;" in item.toolTip()
+    assert "Verified in the log <A>" in dialog.findChild(QPlainTextEdit).toPlainText()
+    assert dialog.decisions["partial"].findText("Choose another EEG recording…") == -1
+
+
 def test_long_visit_details_scroll_without_displacing_the_roster_or_actions(qtbot, tmp_path):
     from PySide6.QtWidgets import QPlainTextEdit, QPushButton
 

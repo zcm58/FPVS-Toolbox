@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections import Counter
 from collections.abc import Mapping
 from dataclasses import dataclass, field, replace
+from datetime import datetime, timedelta
 from copy import deepcopy
 import hashlib
 import json
@@ -39,6 +40,21 @@ def _canonical_bytes(value: object) -> bytes:
 
 def digest(value: object) -> str:
     return hashlib.sha256(_canonical_bytes(value)).hexdigest()
+
+
+def _valid_manual_version_assignment(visit: Mapping[str, Any]) -> bool:
+    assignment = visit["manual_version_assignment"]
+    fields = {"version_id", "version_label", "reason", "assigned_at"}
+    if (visit.get("protocol_version_id") is not None or "missing_as_run_protocol" not in visit["issues"]
+            or not isinstance(assignment, dict) or set(assignment) != fields
+            or any(not isinstance(value, str) or not value.strip() for value in assignment.values())
+            or len(assignment["reason"]) > 500):
+        return False
+    try:
+        return (str(UUID(assignment["version_id"])) == assignment["version_id"]
+                and datetime.fromisoformat(assignment["assigned_at"]).utcoffset() == timedelta(0))
+    except ValueError:
+        return False
 
 
 def validate_study_handoff(source: Mapping[str, Any]) -> tuple[dict, dict]:
@@ -81,6 +97,8 @@ def validate_study_handoff(source: Mapping[str, Any]) -> tuple[dict, dict]:
                 UUID(visit["protocol_version_id"])
             except (ValueError, TypeError, AttributeError) as exc:
                 raise FPVSConfigImportError("Invalid as-run protocol version identifier.") from exc
+        if "manual_version_assignment" in visit and not _valid_manual_version_assignment(visit):
+            raise FPVSConfigImportError("Invalid manual version assignment in Studio visit.")
         electrodes = visit.get("manual_removed_electrodes")
         if electrodes is not None and (not isinstance(electrodes, list) or
                                       any(not isinstance(e, str) or not e.strip() for e in electrodes)):
@@ -554,6 +572,8 @@ def _reviewed_state(imported, review, decisions, omissions, versions, warnings, 
         }
         if visit.get("session_markers"):
             entry["session_markers"] = deepcopy(visit["session_markers"])
+        if "manual_version_assignment" in visit:
+            entry["manual_version_assignment"] = deepcopy(visit["manual_version_assignment"])
         if decision == "matched":
             if row.problem or not name or name not in review.files or name in used:
                 raise ValueError(f"Visit {key} requires a distinct reviewed recording and compatible evidence.")
