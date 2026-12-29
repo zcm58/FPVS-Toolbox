@@ -317,6 +317,24 @@ def _reviewed_epoch_rows(
         raise SpectralEligibilityError(f"Cannot verify reviewed epoch metadata: {exc}") from exc
 
 
+def _validate_onset_epoch_metadata(
+    rows: pd.DataFrame, settings: dict, condition: str, n_epochs: int, n_samples: int, sfreq: float,
+) -> None:
+    """Match original file onsets, before MNE's combined event indices replace them."""
+    roster = settings.get("_fpvs_trial_roster")
+    expected = roster.get(condition) if isinstance(roster, dict) else None
+    if (not expected or len(expected) != n_epochs or len(rows) != n_epochs or not rows.columns.is_unique
+            or n_samples != settings["onset_epoch"]["sample_count"]
+            or sfreq != settings.get("downsample_rate", settings.get("downsample"))):
+        raise SpectralEligibilityError("Onset-relative epochs do not match the reviewed trials or FFT grid.")
+    for i, (row, grid) in enumerate(zip(rows.to_dict("records"), expected, strict=True), 1):
+        if (row.keys() != grid.keys() or row.get("crop_mode") != "onset_relative_linear_v1"
+                or row.get("N_used") != n_samples or row.get("output_rate_hz") != sfreq
+                or any(type(row.get(k)) is not type(v) or row[k] != v for k, v in grid.items())
+                or any(row.get(k) != v for k, v in settings["onset_epoch"].items())):
+            raise SpectralEligibilityError(f"Onset epoch {i} differs from its reviewed trial or sampling grid.")
+
+
 def _validate_target_epoch_metadata(
     rows: pd.DataFrame, n_epochs: int, n_samples: int, sfreq: float, rate: Fraction, *,
     events: np.ndarray | None = None, protocol: FrequencyProtocol | None = None,
@@ -1157,6 +1175,8 @@ def post_process(app: Any, condition_labels_present: List[str]) -> None:
                     if data_eeg is None
                     else data_eeg.info["sfreq"]
                 )
+                if onset_epoching and (is_evoked or frequency_protocol.status != "onset_only" or len(data_list) != 1):
+                    raise SpectralEligibilityError("Expected one group of reviewed onset epochs per condition.")
                 if is_evoked:
                     if any(method.stage_id == "repetition_average" and method.implementation is not None for method in pipeline_plan.methods):
                         raise PipelineExecutionError(
@@ -1184,11 +1204,9 @@ def post_process(app: Any, condition_labels_present: List[str]) -> None:
                         raise SpectralEligibilityError("Locked FFT crop metadata is required for every epoch.")
                     if onset_epoching:
                         crop_mode = "onset_relative_linear_v1"
-                        if (frequency_protocol.status != "onset_only" or len(md) != len(ep_data)
-                                or list(md["crop_mode"]) != [crop_mode] * len(md)
-                                or not (md["N_used"] == ep_data.shape[-1]).all()
-                                or ep_data.shape[-1] != app.settings["onset_epoch"]["sample_count"]):
-                            raise SpectralEligibilityError("Onset-relative crop metadata does not match the configured FFT grid.")
+                        _validate_onset_epoch_metadata(
+                            md, app.settings, cond_label_from_keys, len(ep_data), ep_data.shape[-1], sfreq,
+                        )
                         n55 = first55_samp = last55_samp = n_step = None
                     else:
                         if frequency_protocol.oddball_rate_hz is None:
@@ -1676,7 +1694,10 @@ def post_process(app: Any, condition_labels_present: List[str]) -> None:
                     object_index=data_idx + 1,
                 )
                 del data_eeg
-                gc.collect()
+                # Trial files export a single, still-referenced combined array.
+                # The final collection below already covers that group.
+                if not onset_epoching:
+                    gc.collect()
 
         if 0 < valid_data_count < len(data_list):
             reason = (

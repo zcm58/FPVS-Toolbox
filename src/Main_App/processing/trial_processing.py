@@ -92,6 +92,7 @@ def run_trial_recordings(project, settings, *, progress=lambda current, total, m
     presets = run_preset_provenance_by_recording(manifest, settings, owners) if preset else {}
     source_stats = {}
     source_digests = {}
+    inspected = {}
     groups = defaultdict(list)
     for row in rows:
         stat = row.path.stat()
@@ -107,7 +108,8 @@ def run_trial_recordings(project, settings, *, progress=lambda current, total, m
         if row.expected_sha256 and digest != row.expected_sha256:
             raise ValueError(f"Recording does not match its registered checksum: {row.path.name}.")
         source_digests[row.path] = digest
-        inspect_recording_epoch(row.path, _source_settings(settings, row), row.onset_code)
+        grid = inspect_recording_epoch(row.path, _source_settings(settings, row), row.onset_code)
+        inspected[row.path] = {**grid, "onset_code": row.onset_code}
         done += 1
 
     root = Path(project.subfolders["excel"]).resolve()
@@ -119,21 +121,25 @@ def run_trial_recordings(project, settings, *, progress=lambda current, total, m
         stage = Path(temp)
         stage_changed(TrialStage.PROCESS)
         for (pid, condition), trials in groups.items():
-            epochs, sources = [], []
+            epochs, sources, reviewed = [], [], []
             for row in trials:
                 _stop(cancelled)
                 progress(done, total, f"Processing {pid} / {condition} / repetition {row.repetition}")
                 epoch, evidence = prepare_recording_epoch(row.path, _source_settings(settings, row), row.onset_code, log=log)
                 if len(epoch) != 1:
                     raise ValueError(f"Expected exactly one reviewed epoch in {row.path.name}.")
+                grid = inspected[row.path]
+                if any(type(evidence.get(k)) is not type(v) or evidence[k] != v for k, v in grid.items()):
+                    raise ValueError(f"Onset grid changed after preflight for {row.path.name}.")
                 stat = row.path.stat()
                 if (stat.st_size, stat.st_mtime_ns) != source_stats[row.path]:
                     raise ValueError(f"Recording changed during processing: {row.path.name}.")
-                epoch.metadata["trial_source"] = row.path.name
-                epoch.metadata["trial_scalp_banks"] = row.scalp_banks
-                epoch.metadata["trial_sha256"] = source_digests[row.path]
-                epoch.metadata["trial_repetition"] = row.repetition
-                epoch.metadata["trial_onset_code"] = row.onset_code
+                identity = dict(trial_source=row.path.name, trial_scalp_banks=row.scalp_banks,
+                                trial_sha256=source_digests[row.path], trial_repetition=row.repetition,
+                                trial_onset_code=row.onset_code)
+                reviewed.append({**grid, **identity})
+                for key, value in identity.items():
+                    epoch.metadata[key] = value
                 # The analysis epoch has one category; original codes remain in metadata.
                 epoch.events[:, 2] = 1
                 epoch.event_id = {"onset": 1}
@@ -150,8 +156,10 @@ def run_trial_recordings(project, settings, *, progress=lambda current, total, m
             _stop(cancelled)
             progress(done, total, f"Preparing result for {pid} / {condition}")
             combined = mne.concatenate_epochs(epochs, on_mismatch="raise", verbose=False)
+            # The combined array now owns the EEG used by the exporter.
+            del epochs, epoch
             opts = dict(settings, output_recording_stem=pid, _fpvs_participant_id=pid,
-                        _fpvs_recording_id=pid, _fpvs_trial_roster=True,
+                        _fpvs_recording_id=pid, _fpvs_trial_roster={condition: reviewed},
                         _fpvs_processing_fingerprint=processing_id,
                         _fpvs_processing_fingerprint_version=PROCESSING_FINGERPRINT_VERSION,
                         _fpvs_fft_multinotch_applied_centers_hz=sources[0]["evidence"]["applied_notch_centers_hz"],
@@ -165,6 +173,7 @@ def run_trial_recordings(project, settings, *, progress=lambda current, total, m
             ctx = LegacyCtx({condition: [combined]}, stage, [str(r.path) for r in trials], opts,
                             log, export_receipts=receipts)
             run_post_export(ctx, [condition])
+            del ctx, combined
             if len(receipts) != 1 or receipts[0]["status"] != "written":
                 reason = receipts[0].get("reason") if receipts else "No export receipt."
                 raise ValueError(f"Incomplete export for {pid}, {condition}: {reason}")

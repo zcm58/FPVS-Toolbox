@@ -47,10 +47,13 @@ def test_registration_integrity_and_portable_roundtrip(tmp_path):
         trial_rows_for_project(reloaded)
 
 
-@pytest.mark.parametrize(("count", "presentation_hz", "different_notches"), [
-    (14999, 10, False), (14999, 10, True), (1250, "80.5", False),
+@pytest.mark.parametrize(("count", "presentation_hz", "fault"), [
+    (14999, 10, None), (14999, 10, "notches"), (1250, "80.5", None),
+    (1250, "80.5", "onset"), (1250, "80.5", "end"), (1250, "80.5", "fractional"),
+    (1250, "80.5", "rate"), (1250, "80.5", "reordered"), (1250, "80.5", "missing"),
+    (1250, "80.5", "code"), (1250, "80.5", "duplicate"),
 ])
-def test_group_export_averages_repetitions_before_undoubled_fft(tmp_path, monkeypatch, count, presentation_hz, different_notches):
+def test_group_export_averages_repetitions_before_undoubled_fft(tmp_path, monkeypatch, count, presentation_hz, fault):
     csv = _map(tmp_path)
     project = Project.load(tmp_path)
     rows = read_trial_table(csv)
@@ -78,25 +81,61 @@ def test_group_export_averages_repetitions_before_undoubled_fft(tmp_path, monkey
         project.manifest["tools"][PRESET_KEY] = {"id": "toolbox_defaults", "version": 1, "baseline": baseline}
         project.save(updated_tool_namespaces=(PRESET_KEY,))
 
+    def grid():
+        return dict(crop_mode=onset_epochs.ONSET_METHOD, N_used=count, source_onset_sample=123,
+                    source_first_samp=0, source_start_coordinate=624., source_last_coordinate=623. + count,
+                    source_sfreq_hz=250., output_rate_hz=250., **spec)
+
     def prepare(path, settings, code, log):
         data = values[code - 101][None]
-        md = pd.DataFrame([{"crop_mode": onset_epochs.ONSET_METHOD, "N_used": count}])
-        evidence = {"source_onset_sample": 123, "applied_notch_centers_hz": [] if different_notches and code == 102 else [60.]}
+        md = pd.DataFrame([{**grid(), "onset_code": code}])
+        evidence = {**grid(), "onset_code": code, "applied_notch_centers_hz": [60.]}
+        if code == 102:
+            if fault == "notches":
+                evidence["applied_notch_centers_hz"] = []
+            elif fault == "onset":
+                for key in ("source_onset_sample", "source_start_coordinate", "source_last_coordinate"):
+                    evidence[key] += 1
+                    md[key] += 1
+            elif fault == "end":
+                md["source_last_coordinate"] -= 1
+            elif fault == "fractional":
+                md["source_onset_sample"] = 123.5
+            elif fault == "rate":
+                md["source_sfreq_hz"] = 500.
+            elif fault == "code":
+                md["onset_code"] = 101
         return mne.EpochsArray(data, info, events=np.array([[0, 0, code]]), event_id={"onset": code},
                                metadata=md, verbose=False), evidence
 
     def inspect(path, params, code):
         assert params["project_root"] == str(project.project_root)
         assert path == rows[code - 101].path
+        return grid()
 
     monkeypatch.setattr(onset_epochs, "inspect_recording_epoch", inspect)
     monkeypatch.setattr(onset_epochs, "prepare_recording_epoch", prepare)
     stages = []
-    if different_notches:
-        with pytest.raises(ValueError, match="notch centers differ"):
+    if fault in ("reordered", "missing", "duplicate"):
+        concatenate = mne.concatenate_epochs
+
+        def altered(epochs, **kwargs):
+            result = concatenate(epochs, **kwargs)
+            if fault == "reordered":
+                return result[[1, 0, 2]]
+            if fault == "missing":
+                return result[:2]
+            result.metadata.loc[1, "trial_repetition"] = 1
+            return result
+
+        monkeypatch.setattr(mne, "concatenate_epochs", altered)
+    if fault:
+        reason = {"notches": "notch centers differ", "onset": "changed after preflight"}.get(fault, "reviewed trial")
+        with pytest.raises(ValueError, match=reason):
             run_trial_recordings(project, settings, stage_changed=stages.append)
         assert stages == [TrialStage.CHECK, TrialStage.PROCESS]
         assert not (project.subfolders["excel"] / "trial_recording_run.json").exists()
+        assert not list(project.subfolders["excel"].rglob("*.fpvs"))
         return
     result = run_trial_recordings(project, settings, stage_changed=stages.append)
     assert stages == [TrialStage.CHECK, TrialStage.PROCESS, TrialStage.PUBLISH]

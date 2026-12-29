@@ -225,6 +225,10 @@ marker-relative grid. Each epoch records its native onset, first and last
 coordinates, sample count and both rates. Downsampling requires a low-pass
 cutoff at or below the output Nyquist frequency. An acquisition gap, ambiguous
 onset or incomplete recording fails before a trial can contribute.
+Keep the original marker sample, native grid, output grid and onset code from
+preflight. Check them again at extraction and match every combined epoch to
+its reviewed file, repetition and coordinates before averaging. The combined
+MNE event indices cannot establish the original onsets.
 
 For a BioSemi recording using the legacy initial EXG pair, the independent
 `keep_acquired_reference_v1` option can omit that initial subtraction while
