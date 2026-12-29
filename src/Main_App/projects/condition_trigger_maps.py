@@ -34,28 +34,20 @@ def _mapping(value: Any, name: str) -> Mapping[str, Any]:
     return value
 
 
-def loaded_event_map(value) -> dict[str, int]:
-    """Read the historical label-to-integer map using the Project loader's coercion."""
-    events = {}
-    if isinstance(value, dict):
-        for label, code in value.items():
-            try:
-                events[str(label)] = int(code)
-            except (TypeError, ValueError, OverflowError):
-                continue
-    return events
-
-
 def comparable_event_map(value) -> dict[str, int]:
-    """Compare supported integer encodings without dropping or truncating assignments."""
-    if not isinstance(value, dict):
+    """Read supported integer encodings without dropping or truncating assignments."""
+    if not isinstance(value, Mapping):
         raise TriggerMapError("The project event map must be an object.")
-    events = loaded_event_map(value)
-    if events.keys() != value.keys() or any(
-        isinstance(code, bool) or (isinstance(code, float) and not code.is_integer())
-        for code in value.values()
-    ):
-        raise TriggerMapError("The project event map contains invalid trigger codes. Restore whole-number assignments before saving.")
+    events = {}
+    for label, code in value.items():
+        problem = f"Invalid trigger codes in the project event map. Restore a whole-number assignment for {label!r}."
+        try:
+            number = int(code)
+        except (TypeError, ValueError, OverflowError) as exc:
+            raise TriggerMapError(problem) from exc
+        if not isinstance(label, str) or isinstance(code, bool) or (not isinstance(code, str) and code != number):
+            raise TriggerMapError(problem)
+        events[label] = number
     return events
 
 

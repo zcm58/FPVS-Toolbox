@@ -47,6 +47,12 @@ def test_scan_recording_not_started_files_uses_bdf_header(monkeypatch, tmp_path:
     assert flagged[0].group_id == "control"
 
 
+@pytest.mark.parametrize("code", [1.25, True, None, "unreadable"])
+def test_scan_rejects_invalid_trigger_codes_before_loading_recordings(code) -> None:
+    with pytest.raises(ValueError, match="trigger codes"):
+        scan_preprocessing_qc([], {}, event_map={"Faces": code})
+
+
 def test_scan_carries_canonical_project_frequency_protocol() -> None:
     protocol = FrequencyProtocol.from_recurrence(
         10,

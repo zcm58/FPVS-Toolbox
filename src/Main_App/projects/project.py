@@ -638,8 +638,8 @@ class Project:
             data = dict(manifest)
         raw_manifest: Dict[str, Any] = dict(data)
 
-        from .condition_trigger_maps import loaded_event_map
-        ev_map = loaded_event_map(data.get("event_map", {}))
+        from .condition_trigger_maps import comparable_event_map
+        ev_map = comparable_event_map(data.get("event_map", {}))
         data["event_map"] = ev_map
 
         # A directory with no manifest is a new project. Seed canonical rates,

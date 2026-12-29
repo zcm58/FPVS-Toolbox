@@ -2844,11 +2844,9 @@ def scan_preprocessing_qc(
                 and frequency_protocol.oddball_rate_hz is not None
             ):
                 oddball_frequency_hz = float(frequency_protocol.oddball_rate_hz)
-    resolved_event_map = (
-        {str(label): int(code) for label, code in event_map.items()}
-        if event_map
-        else None
-    )
+    from Main_App.projects.condition_trigger_maps import comparable_event_map
+
+    resolved_event_map = comparable_event_map(event_map) if event_map else None
     resolved_project_root = Path(project_root) if project_root is not None else None
     if resolved_project_root is not None and _has_condition_context(qc_settings, resolved_event_map):
         from Main_App.projects.studio_cohort import archived_visit_orders

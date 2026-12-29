@@ -199,6 +199,21 @@ def test_maps_preserved_by_duration_cycle_and_window_updates(payload):
     assert cycles.analysis_window is None
 
 
+@pytest.mark.parametrize("code", [1.25, True, None, "unreadable"])
+def test_loading_project_never_truncates_or_drops_trigger_assignments(tmp_path, code):
+    path = tmp_path / "project.json"
+    original = json.dumps({"event_map": {"Faces": code, "Objects": 2}})
+    path.write_text(original, encoding="utf-8")
+    with pytest.raises(TriggerMapError, match="trigger codes"):
+        Project.load(tmp_path)
+    assert path.read_text(encoding="utf-8") == original
+
+
+def test_loading_historical_whole_number_triggers(tmp_path):
+    project = Project.load(tmp_path, manifest={"event_map": {"Faces": "1", "Objects": 2.0}})
+    assert project.event_map == {"Faces": 1, "Objects": 2}
+
+
 def test_legacy_semantic_identity_exactly_preserved():
     protocol = _protocol()
     expected = {"version": "1.1.0", "status": "ready", "presentation_rate_hz": "6",
