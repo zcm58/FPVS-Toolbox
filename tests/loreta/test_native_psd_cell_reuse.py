@@ -10,6 +10,7 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
+from Main_App.processing.processing_fingerprint import PROCESSING_FINGERPRINT_VERSION
 from Tools.LORETA_Visualizer.source_producers import hauk_source_psd, native_cell_runtime, native_psd_cells
 
 
@@ -156,14 +157,15 @@ def test_model_structure_and_arrays_are_bound():
     assert identity != native_cell_runtime.model_digest(info, {"weights": alternate})
 
 
-def test_sidecar_requires_current_science_and_keeps_unknown_fields():
+@pytest.mark.parametrize("version", ["processing_fingerprint_v13_v3_trigger_alignment", PROCESSING_FINGERPRINT_VERSION])
+def test_sidecar_requires_current_science_and_keeps_unknown_fields(version):
     document = {
         "format": "fpvs-source-ready-time-domain-v1",
         "complete": True,
         "fif_sha256": "a" * 64,
         "processing": {
             "fingerprint": "old",
-            "fingerprint_version": "processing_fingerprint_v13_v3_trigger_alignment",
+            "fingerprint_version": version,
             "provenance": {"processing_fingerprint": "old", "unknown_calibration": 0.25},
         },
         "source_signature": {"raw_file": "old/P1.bdf", "raw_mtime_ns": 2, "raw_size": 450},
@@ -189,6 +191,25 @@ def test_sidecar_requires_current_science_and_keeps_unknown_fields():
     altered = deepcopy(changed)
     altered["processing"]["provenance"]["unknown_calibration"] = 0.5
     assert digest(altered) != digest(document)
+
+
+def test_method_reuses_only_known_release_changes():
+    frequencies = {"selected_harmonics_hz": [1.2]}
+    method = {
+        **frequencies,
+        "method_id": "l2_mne_hauk_source_psd_cortical_normal_v1",
+        "method_version": "hauk_source_psd_v1",
+        "custom_metadata": {"harmonic_selection": {"source": "saved_processing_harmonics", **frequencies}},
+    }
+
+    def digest(version, release):
+        method["custom_metadata"].update(processing_fingerprint_version=version, processing_fingerprint=release)
+        return native_psd_cells.base_digest({}, method, frequencies)
+
+    original = digest(PROCESSING_FINGERPRINT_VERSION, "old")
+    assert original and original == digest(PROCESSING_FINGERPRINT_VERSION, "new")
+    assert original != digest("processing_fingerprint_v13_v3_trigger_alignment", "old")
+    assert digest("future", "old") != digest("future", "new")
 
 
 def test_numerical_thread_count_is_checked_in_executing_process():

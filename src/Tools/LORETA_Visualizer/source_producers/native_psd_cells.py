@@ -25,6 +25,11 @@ from .source_psd_cache import (
 SCHEMA = "fpvs_native_hauk_cell_v1"
 logger = logging.getLogger(__name__)
 SUPPORTED_METHODS = {"l2_mne_hauk_source_psd_cortical_normal_v1", "eloreta_volume_hauk_source_psd_vector_norm_v1"}
+# Keep unknown versions fully bound until their derivative contracts are checked.
+KNOWN_RELEASE_VERSIONS = (
+    "processing_fingerprint_v13_v3_trigger_alignment",
+    "processing_fingerprint_v14_reviewed_electrodes",
+)
 SHA256 = re.compile(r"[0-9a-f]{64}")
 UNAVAILABLE = (
     OSError,
@@ -95,7 +100,7 @@ def projected_method(method, frequencies):
     ):
         return None
     custom["harmonic_selection"] = {k: v for k, v in selection.items() if k not in SELECTION_PROVENANCE}
-    if custom.get("processing_fingerprint_version") == "processing_fingerprint_v13_v3_trigger_alignment":
+    if custom.get("processing_fingerprint_version") in KNOWN_RELEASE_VERSIONS:
         custom.pop("processing_fingerprint", None)
     return {**method, "custom_metadata": custom}
 
@@ -108,7 +113,7 @@ def base_digest(model, method, frequencies):
 
 
 def source_sidecar_digest(record):
-    """Keep all signed derivative metadata except the known v13 release/location fields."""
+    """Keep all signed derivative metadata except known release/location fields."""
     document = dict(record.sidecar)
     if document.get("format") != "fpvs-source-ready-time-domain-v1" or document.get("complete") is not True:
         raise ValueError("Unknown or incomplete source-ready sidecar")
@@ -116,7 +121,7 @@ def source_sidecar_digest(record):
         raise ValueError("Source-ready sidecar checksum mismatch")
     processing = dict(document["processing"])
     if (
-        processing.get("fingerprint_version") != "processing_fingerprint_v13_v3_trigger_alignment"
+        processing.get("fingerprint_version") not in KNOWN_RELEASE_VERSIONS
         or processing.get("fingerprint") != record.processing_fingerprint
     ):
         return canonical_digest(document)
