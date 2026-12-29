@@ -150,10 +150,10 @@ def repeated_session_contract_from_index(
 def _yes_no(value: object) -> bool:
     if isinstance(value, bool):
         return value
-    text = str(value or "").strip().casefold()
+    text = str(value).strip().casefold()
     if text in {"yes", "true", "1", "y"}:
         return True
-    if text in {"", "no", "false", "0", "n", "nan"}:
+    if text in {"no", "false", "0", "n"}:
         return False
     raise ValueError(f"Expected a Yes/No audit value, got {value!r}.")
 

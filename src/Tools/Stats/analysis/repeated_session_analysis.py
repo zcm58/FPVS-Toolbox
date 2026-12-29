@@ -159,6 +159,24 @@ def _canonicalize_contract_ids(
     frame[column] = raw.map(lambda value: lookup[value.casefold()])
 
 
+def _numeric_column(raw: pd.Series, *, allow_missing: bool = False) -> pd.Series:
+    # Excel booleans otherwise become measured 0/1 values, even in mixed columns.
+    if raw.dtype.kind == "b" or (
+        raw.dtype.kind == "O" and any(isinstance(value, (bool, np.bool_)) for value in raw)
+    ):
+        raise RepeatedSessionDesignError(f"{raw.name} cannot contain boolean values.")
+    values = pd.to_numeric(raw, errors="coerce")
+    if allow_missing:
+        invalid = values.isna() & raw.notna()
+        if invalid.any():
+            examples = [v for v in raw.loc[invalid] if str(v).strip()][:10]
+            if examples:
+                raise RepeatedSessionDesignError(
+                    f"{raw.name} must be numeric or missing; invalid value(s): {examples!r}."
+                )
+    return values
+
+
 def _coerce_boolean(value: object, *, column: str) -> bool:
     if value is None or bool(pd.isna(value)):
         return False
@@ -238,7 +256,7 @@ def prepare_repeated_session_data(
         expected=contract.session_label_map,
     )
 
-    visit_numeric = pd.to_numeric(frame["visit_index"], errors="coerce")
+    visit_numeric = _numeric_column(frame["visit_index"])
     invalid_visit = visit_numeric.isna() | (visit_numeric % 1 != 0)
     if bool(invalid_visit.any()):
         raise RepeatedSessionDesignError(
@@ -259,17 +277,9 @@ def prepare_repeated_session_data(
 
     if "days_from_baseline" not in frame:
         frame["days_from_baseline"] = np.nan
-    days_raw = frame["days_from_baseline"]
-    days_numeric = pd.to_numeric(days_raw, errors="coerce")
-    invalid_days = days_numeric.isna() & days_raw.notna() & days_raw.map(
-        lambda value: str(value).strip() != ""
-    )
-    if bool(invalid_days.any()):
-        examples = days_raw.loc[invalid_days].head(10).tolist()
-        raise RepeatedSessionDesignError(
-            "days_from_baseline must be numeric or missing; invalid value(s): "
-            f"{examples!r}."
-        )
+    days_numeric = _numeric_column(frame["days_from_baseline"], allow_missing=True)
+    if np.isinf(days_numeric).any():
+        raise RepeatedSessionDesignError("days_from_baseline must be finite or missing.")
     frame["days_from_baseline"] = days_numeric.astype(float)
 
     observed_groups = tuple(
@@ -333,19 +343,9 @@ def prepare_repeated_session_data(
             f"ROI; duplicates: {examples}"
         )
 
-    original_value = frame["summed_bca_uv"]
-    numeric_value = pd.to_numeric(original_value, errors="coerce")
-    original_missing = original_value.isna() | original_value.map(
-        lambda value: str(value).strip() == "" if not pd.isna(value) else True
-    )
-    invalid_numeric = numeric_value.isna() & ~original_missing
-    if bool(invalid_numeric.any()):
-        examples = original_value.loc[invalid_numeric].head(10).tolist()
-        raise RepeatedSessionDesignError(
-            "summed_bca_uv must be numeric or missing; invalid value(s): "
-            f"{examples!r}."
-        )
-    frame["summed_bca_uv"] = numeric_value.astype(float)
+    frame["summed_bca_uv"] = _numeric_column(
+        frame["summed_bca_uv"], allow_missing=True
+    ).astype(float)
 
     for column in ("qc_flag", "excluded"):
         if column not in frame:

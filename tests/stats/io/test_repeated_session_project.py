@@ -330,8 +330,16 @@ def test_project_adapter_retains_literal_manifest_ids(tmp_path, ids):
 @pytest.mark.parametrize("column, value, message", [
     ("Condition", "", "condition values must be non-empty"),
     ("Raw Summed BCA", "unknown", "summed_bca_uv must be numeric"),
+    ("Raw Summed BCA", False, "summed_bca_uv"),
+    ("Raw Summed BCA", True, "summed_bca_uv"),
     ("Visit Index", "??", "visit_index must contain"),
+    ("Visit Index", True, "visit_index"),
+    ("Days From Baseline", False, "days_from_baseline"),
+    ("Days From Baseline", float("inf"), "days_from_baseline"),
     ("QC Flag", "unknown", "Expected a Yes/No"),
+    ("QC Flag", "", "Expected a Yes/No"),
+    ("Current Toolbox Exclusion", "nan", "Expected a Yes/No"),
+    ("Current Toolbox Exclusion", "", "Expected a Yes/No"),
 ])
 def test_literal_reader_still_rejects_malformed_audit_rows(tmp_path, column, value, message):
     root = _write_project(tmp_path / "Project")
