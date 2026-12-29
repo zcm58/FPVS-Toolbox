@@ -137,10 +137,18 @@ def _explicit_recording(recording: Mapping[str, Any], backend_key: str) -> Studi
     return StudioRecordingSelection(platform, montage)
 
 
+@lru_cache(maxsize=16)
+def _registered_contract(identity: tuple[tuple[str, str], ...]):
+    """Reuse only the frozen registry definitions, never a visit's wiring or review."""
+    from Main_App.io.acquisition_profiles import resolve_acquisition_contract
+
+    return resolve_acquisition_contract({"acquisition_profile": dict(identity)})
+
+
 def _validate_selected_profile(backend: str, value: Any) -> None:
     if value is None:
         return
-    from Main_App.io.acquisition_profiles import UNICORN_FACTORY_RECORDED_LABEL_MAP, resolve_acquisition_contract
+    from Main_App.io.acquisition_profiles import UNICORN_FACTORY_RECORDED_LABEL_MAP
 
     profile = _object(value, "acquisition_profile")
     if profile.get("montage_id") not in _STUDIO_MONTAGES[STUDIO_RECORDER_PLATFORMS[backend]]:
@@ -149,7 +157,9 @@ def _validate_selected_profile(backend: str, value: Any) -> None:
     # verified label policy that Toolbox applies to an explicit selection.
     identity = {k: v for k, v in profile.items() if k not in ("source_to_canonical", "label_mapping_evidence")}
     try:
-        contract = resolve_acquisition_contract({"acquisition_profile": identity})
+        if not all(isinstance(k, str) and isinstance(v, str) for k, v in identity.items()):
+            raise ValueError("Acquisition profile identifiers must be text.")
+        contract = _registered_contract(tuple(sorted(identity.items())))
     except ValueError as exc:
         raise ValueError(f"Invalid Studio acquisition profile. {exc}") from exc
     if backend == "unicorn_udp" and contract.event_decoder.id != "unicorn_sample":

@@ -463,34 +463,80 @@ def _accepted_project_id(previous, imported, root):
     raise ValueError("Restore the accepted Studio study export before reviewing a different handoff.")
 
 
-def _same_marker_plan(earlier: Mapping, retry: Mapping) -> bool:
-    if "planned_markers" not in earlier or "planned_markers" not in retry:
-        return True  # An older, interrupted attempt may have no compiled plan.
-    if "image_marker_evidence" not in earlier and "image_marker_evidence" not in retry:
-        return True  # The shared analysis plan is already checked below.
-    previous = earlier.get("image_marker_evidence", earlier)
-    current = retry.get("image_marker_evidence", retry)
-    return (isinstance(previous, Mapping) and isinstance(current, Mapping)
-            and isinstance(previous.get("planned_markers"), list)
-            and _canonical_bytes(previous["planned_markers"]) == _canonical_bytes(current.get("planned_markers")))
+def _retry_plan(run: Mapping) -> dict:
+    """Only immutable observations. Playback and sender attempts belong to each visit."""
+    plan = {k: run[k] for k in ("run_id", "condition_id", "condition_name", "presentation_number",
+                                "random_seed", "randomization", "display", "pre_stream_fixation_frames")
+            if k in run}
+    full = run.get("image_marker_evidence", run)
+    if not isinstance(full, Mapping):
+        raise ValueError("Invalid Studio continuation marker evidence.")
+    if full is not run and "planned_markers" in run:
+        plan["analysis_markers"] = run["planned_markers"]
+        if not isinstance(full.get("planned_markers"), list):
+            raise ValueError("Missing full Studio continuation marker plan.")
+    if "planned_markers" in full:
+        plan["planned_markers"] = full["planned_markers"]
+    # A receipt can survive a missing prelaunch snapshot. Empty historical
+    # summaries establish neither a marker count nor a code map.
+    mapping = full.get("code_map")
+    if "planned_event_count" in full and (full["planned_event_count"] or mapping):
+        plan["planned_event_count"] = full["planned_event_count"]
+    if mapping:
+        if not isinstance(mapping, list) or any(
+            not isinstance(m, Mapping) or not isinstance(m.get("label"), str) or type(m.get("code")) is not int
+            for m in mapping
+        ):
+            raise ValueError("Invalid Studio continuation marker map.")
+        plan["code_map"] = {
+            ("oddball_onset" if m["label"] == "oddball" else m["label"]): m["code"] for m in mapping
+        }
+        if len(plan["code_map"]) != len(mapping):
+            raise ValueError("Duplicate role in the retained Studio marker map.")
+    return plan
+
+
+def _same_retry_plan(previous: Mapping, current: Mapping) -> bool:
+    for key in previous.keys() & current.keys():
+        left, right = previous[key], current[key]
+        if type(left) is not type(right) or left != right:
+            return False
+        if key in ("planned_markers", "analysis_markers"):
+            # Compare directly on long plans, but never equate True with code 1.
+            if not isinstance(left, list) or any(
+                not isinstance(m, list) or len(m) != 3 or type(m[0]) is not int
+                or type(m[1]) is not int or not isinstance(m[2], str)
+                for markers in (left, right) for m in markers
+            ):
+                return False
+        elif isinstance(left, (dict, list)) and key != "code_map":
+            if _canonical_bytes(left) != _canonical_bytes(right):
+                return False
+    return True
 
 
 def _check_continuation(visit: Mapping, executions: Mapping) -> None:
     """Verify the retained restart chain without inferring missing history."""
-    seen = {visit["visit_id"]}
+    child_id = visit["visit_id"]
+    seen = {child_id}
+    protocol = visit.get("protocol_version_id")
+    retained = {}
+    next_attempts = {}
     while parent_id := studio_continuation_parent(visit.get("session_id")):
         parent = executions.get(parent_id)
         if parent is None:
             return
-        conflict = f"Studio continuation {visit['visit_id']} conflicts with parent visit {parent_id}."
+        conflict = f"Studio continuation {child_id} conflicts with parent visit history at {parent_id}."
         before, after = parent.get("participant_session_number"), visit.get("participant_session_number")
         if (parent_id in seen or parent["state"] == "completed"
                 or parent["participant_number"] != visit["participant_number"]
                 or (before is not None and after is not None and before >= after)
-                or (parent.get("protocol_version_id") and visit.get("protocol_version_id")
-                    and parent["protocol_version_id"] != visit["protocol_version_id"])):
+                or (parent.get("protocol_version_id") and protocol and parent["protocol_version_id"] != protocol)):
             raise ValueError(conflict)
         seen.add(parent_id)
+        protocol = protocol or parent.get("protocol_version_id")
+        session = parent.get("session_id")
+        original = isinstance(session, str) and session and not session.startswith(("continuation-", "recovery-"))
         prior, runs = parent["runs"], visit["runs"]
         if prior and runs:
             offset = len(prior) - len(runs)
@@ -498,21 +544,30 @@ def _check_continuation(visit: Mapping, executions: Mapping) -> None:
                     or any(r.get(k) not in (None, "completed") for r in prior[:offset]
                            for k in ("state", "completion_status"))):
                 raise ValueError(conflict)
-            for earlier, retry in zip(prior[offset:], runs, strict=True):
+            # A continuation is a suffix. Positions from the end stay fixed
+            # even if a middle visit lacks the original schedule.
+            for index, retry in enumerate(runs, -len(runs)):
+                earlier = prior[index]
                 attempt = earlier.get("attempt_number")
-                # A retry keeps the compiled plan. Actual playback and attempts can differ.
-                if (earlier.get("completion_status") == "completed"
-                        or any(
-                            _canonical_bytes(earlier[k]) != _canonical_bytes(retry[k])
-                            for k in ("run_id", "condition_id", "condition_name", "presentation_number",
-                                      "random_seed", "randomization", "planned_markers", "display",
-                                      "pre_stream_fixation_frames")
-                            if k in earlier and k in retry
-                        )
-                        or not _same_marker_plan(earlier, retry)
-                        or (attempt is not None and "attempt_number" in retry
-                            and (type(attempt) is not int or retry["attempt_number"] != attempt + 1))):
+                status = earlier.get("completion_status")
+                following = next_attempts.pop(index, retry.get("attempt_number"))
+                if status == "completed":
                     raise ValueError(conflict)
+                if status == "not_started":
+                    # Stopping before this occurrence consumes no attempt.
+                    if attempt is not None or (original and following not in (None, 1)):
+                        raise ValueError(conflict)
+                    next_attempts[index] = following
+                elif attempt is not None and (
+                    type(attempt) is not int or attempt < 1 or (original and attempt != 1)
+                    or (following is not None and following != attempt + 1)
+                ):
+                    raise ValueError(conflict)
+                previous = _retry_plan(earlier)
+                current = retained.get(index) or _retry_plan(retry)
+                if not _same_retry_plan(previous, current):
+                    raise ValueError(conflict)
+                retained[index] = previous | current
         visit = parent
 
 

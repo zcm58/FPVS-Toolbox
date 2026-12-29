@@ -1019,6 +1019,29 @@ def test_study_profile_must_match_the_recorder_even_without_a_cap(tmp_path, fiel
     assert "profile" in rows[0].problem and data.recording_selection is None
 
 
+def test_repeated_recorder_profiles_recheck_changed_wiring_and_version(tmp_path):
+    from Main_App.projects.studio_handoff import _registered_contract
+
+    source = make_source()
+    profile = next(iter(source["setups"].values()))["recording"]["acquisition_profile"]
+    for visit in source["visits"]:
+        visit["recording"]["acquisition_profile"] = deepcopy(profile)
+    _registered_contract.cache_clear()
+    try:
+        initial = review_study(write_source(tmp_path, source), tmp_path)
+        assert all(not row.problem for row in initial.rows)
+        assert _registered_contract.cache_info().misses == 1
+        source["visits"][1]["recording"]["acquisition_profile"]["source_to_canonical"] = {"Oz": "Fp1"}
+        source["visits"][2]["recording"]["acquisition_profile"]["version"] = "9.0"
+        rows = review_study(write_source(tmp_path, source), tmp_path).rows
+        assert not rows[0].problem
+        assert "channel mapping" in rows[1].problem
+        assert "profile" in rows[2].problem
+        assert _registered_contract.cache_info().misses == 2
+    finally:
+        _registered_contract.cache_clear()
+
+
 def test_versioned_study_snapshot_requires_its_effective_output(tmp_path):
     source = make_source()
     source["visits"][0]["recording"]["schema_version"] = 1
@@ -1706,6 +1729,77 @@ def test_continuation_checks_known_parent_visits_before_recording_assignment(tmp
         assert not row.problem
     else:
         assert row.status == "exception" and "conflicts with parent" in row.problem
+
+
+@pytest.mark.parametrize("change", [None, "seed", "plan", "boolean", "protocol", "count", "code", "image count"])
+def test_retries_compare_only_retained_plans_across_a_missing_snapshot(tmp_path, change):
+    source = make_source()
+    first, middle, last = source["visits"]
+    mapping = [{"code": 1, "label": "condition_start"}, {"code": 55, "label": "oddball_onset"}]
+    for i, visit in enumerate(source["visits"], 1):
+        visit.update(visit_id=str(i) * 32, execution_id=str(i) * 32,
+                     participant_number="001", participant_session_number=i)
+        if i > 1:
+            visit["session_id"] = f"continuation-{str(i - 1) * 32}-{'a' * 32}"
+        if i < 3:
+            visit.update(state="aborted", issues=["interrupted"])
+        run = _set_visit_grid(source, i - 1, 60, 10)
+        run.update(run_id="same", state=visit["state"], code_map=deepcopy(mapping),
+                   planned_event_count=len(run["planned_markers"]))
+        if i == 2:
+            del run["planned_markers"]
+        else:
+            run["random_seed"] = 47
+    middle["protocol_version_id"] = None
+    prior = middle["runs"][0]
+    prior["code_map"] = [{"code": 55, "label": "oddball"}, mapping[0]]
+    if change == "seed":
+        first["runs"][0]["random_seed"] += 1
+    elif change == "plan":
+        first["runs"][0]["planned_markers"][-1][0] += 1
+    elif change == "boolean":
+        first["runs"][0]["planned_markers"][0][1] = True
+    elif change == "protocol":
+        first["protocol_version_id"] = str(uuid4())
+    elif change == "count":
+        prior["planned_event_count"] += 1
+    elif change == "code":
+        prior["code_map"][0]["code"] += 1
+    elif change == "image count":
+        prior["image_marker_evidence"] = {"planned_event_count": 61}
+    review = review_study(write_source(tmp_path, source), tmp_path)
+    row = review.rows[-1]
+    if change is None:
+        assert not row.problem
+        assert "planned_markers" not in review.rows[1].visit["runs"][0]
+    else:
+        assert row.status == "exception" and "conflicts with parent" in row.problem
+
+
+@pytest.mark.parametrize(("first_attempt", "last_attempt", "missing", "conflict"), [
+    (None, 1, False, False), (None, 3, False, True), (1, 2, False, False),
+    (1, 1, False, True), (0, 1, False, True), (None, 3, True, False),
+])
+def test_unstarted_retry_preserves_known_attempt_history(tmp_path, first_attempt, last_attempt, missing, conflict):
+    source = make_source()
+    first, _, last = source["visits"]
+    for i, visit in enumerate(source["visits"], 1):
+        visit.update(visit_id=str(i) * 32, execution_id=str(i) * 32, participant_number="001",
+                     participant_session_number=i, session_id="session-original" if i == 1
+                     else f"continuation-{str(i - 1) * 32}-{'b' * 32}")
+        visit["runs"][0]["run_id"] = "words"
+        if i < 3:
+            visit.update(state="aborted", issues=["interrupted"])
+            visit["runs"][0].update(state="not_started", completion_status="not_started")
+    if first_attempt is not None:
+        first["runs"][0].update(state="aborted", completion_status="interrupted", attempt_number=first_attempt)
+    last["runs"][0]["attempt_number"] = last_attempt
+    if missing:
+        source["visits"].remove(first)
+    row = review_study(write_source(tmp_path, source), tmp_path).rows[-1]
+    assert ("conflicts with parent" in row.problem) is conflict
+    if not conflict:
+        assert not row.problem
 
 
 def test_cohort_stop_and_linked_restart_are_separate_from_run_markers(tmp_path):
