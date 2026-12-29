@@ -65,7 +65,9 @@ from Main_App.processing.recording_condition_outcomes import (
     reconcile_recording_condition_outputs,
 )
 
-from Main_App.projects.studio_recording_identity import studio_source_approval, studio_source_approvals
+from Main_App.projects.studio_recording_identity import (
+    matches_bdf_revision, studio_bdf_approval, studio_source_approval, studio_source_approvals,
+)
 from Main_App.projects.frequency_protocol import normalize_frequency_protocol
 from Main_App.projects.experimental_qc_settings import (
     normalize_experimental_qc_settings,
@@ -766,6 +768,9 @@ def entry_matches_studio_approval(approvals: Mapping, info: RawFileInfo, entry: 
         return True
     if info.studio_order is not None and entry.get("studio_visit_sha256") != info.studio_order.evidence_sha256:
         return False
+    bdf = studio_bdf_approval(approvals, info.path)
+    if bdf is not None:
+        return matches_bdf_revision(bdf, entry.get("source_revision"))
     approved = studio_source_approval(approvals, info.path)
     return approved is None or approved == entry.get("source_sha256_by_file")
 

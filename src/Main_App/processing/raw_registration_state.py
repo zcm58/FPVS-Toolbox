@@ -219,7 +219,9 @@ def _studio_reviews(manifest: Mapping) -> dict[str, Mapping]:
 def _matches_studio_review(visit: Mapping, recording, entry: Mapping) -> bool:
     """Compare the approved visit with frozen processing evidence, even offline."""
     from Main_App.processing.processing_ledger import excluded_before_source_admission
-    from Main_App.projects.studio_recording_identity import require_studio_source_hashes
+    from Main_App.projects.studio_recording_identity import (
+        approved_bdf_revision, matches_bdf_revision, require_studio_source_hashes,
+    )
 
     raw = recording.raw_file_identity
     if not isinstance(entry, Mapping) or visit.get("file_identity") != [raw["raw_size"], raw["raw_mtime_ns"]]:
@@ -229,14 +231,7 @@ def _matches_studio_review(visit: Mapping, recording, entry: Mapping) -> bool:
     if not visit.get("evidence_sha256") or entry.get("studio_visit_sha256") != visit["evidence_sha256"]:
         return False
     if Path(raw["raw_file"]).suffix.lower() == ".bdf":
-        revisions = entry.get("source_revision")
-        approved = visit.get("bdf_change_identity")
-        return bool(
-            isinstance(approved, Mapping) and {"device", "inode", "ctime_ns"} <= approved.keys()
-            and isinstance(revisions, list) and len(revisions) == 1 and isinstance(revisions[0], Mapping)
-            and [revisions[0].get("size"), revisions[0].get("mtime_ns")] == visit["file_identity"]
-            and all(revisions[0].get(key) == value for key, value in approved.items())
-        )
+        return matches_bdf_revision(approved_bdf_revision(visit), entry.get("source_revision"))
     return entry.get("source_sha256_by_file") == require_studio_source_hashes(visit.get("source_sha256_by_file"))
 
 

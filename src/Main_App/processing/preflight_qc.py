@@ -1808,6 +1808,7 @@ def _scan_one_preflight_file_v2(
         str(file_path),
         **source_load_kwargs(qc_settings),
         acquisition_settings=acquisition_settings,
+        raise_on_error=True,
     )
     raw = None
     context_entered = False
@@ -2849,7 +2850,12 @@ def scan_preprocessing_qc(
     resolved_project_root = Path(project_root) if project_root is not None else None
     if resolved_project_root is not None and _has_condition_context(qc_settings, resolved_event_map):
         from Main_App.projects.studio_cohort import archived_visit_orders
+        from Main_App.projects.studio_recording_identity import (
+            STUDIO_SOURCE_APPROVALS_KEY, read_project_studio_source_approvals,
+        )
 
+        if pending_infos and STUDIO_SOURCE_APPROVALS_KEY not in qc_settings:
+            qc_settings[STUDIO_SOURCE_APPROVALS_KEY] = read_project_studio_source_approvals(resolved_project_root)
         legacy = defaultdict(dict)
         for index, info in enumerate(pending_infos):
             order = info.studio_order

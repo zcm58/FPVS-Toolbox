@@ -28,7 +28,7 @@ from Main_App.projects.preprocessing_settings import (
 )
 from Main_App.projects.studio_recording_identity import (
     STUDIO_SOURCE_APPROVALS_KEY,
-    studio_source_path_key,
+    studio_approval_key,
 )
 
 REMOVED_ELECTRODE_REVIEW_LIST_KEYS = (
@@ -215,13 +215,8 @@ def recording_job_settings(file_path: Path, settings: Dict[str, object]) -> Dict
         scope_recording_methods(local, identity)
     approvals = local.get(STUDIO_SOURCE_APPROVALS_KEY)
     if approvals:
-        local[STUDIO_SOURCE_APPROVALS_KEY] = {}
-        if file_path.suffix.lower() in {".vhdr", ".bvrh"}:
-            key = studio_source_path_key(file_path)
-            if key not in approvals:
-                key = studio_source_path_key(file_path.resolve())
-            if key in approvals:
-                local[STUDIO_SOURCE_APPROVALS_KEY] = {key: approvals[key]}
+        key = studio_approval_key(approvals, file_path)
+        local[STUDIO_SOURCE_APPROVALS_KEY] = {key: approvals[key]} if key in approvals else {}
     plans = settings.get("_fpvs_preflight_event_plans_by_file")
     if type(plans) is dict:
         local["_fpvs_preflight_event_plans_by_file"] = {

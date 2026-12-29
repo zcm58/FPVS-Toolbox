@@ -104,6 +104,39 @@ def test_older_brainvision_imports_require_intact_grid_at_reuse(tmp_path, monkey
         assert prepare_bids_recording(source, project_root=tmp_path, settings=BP).reused
 
 
+def test_studio_bdf_replaced_after_discovery_requires_review_before_import_or_reuse(tmp_path):
+    from Main_App.io.recording_sources import bdf_change_identity, recording_revision
+    from Main_App.processing.processing_ledger import entry_matches_studio_approval
+    from Main_App.processing.recording_discovery import RawFileInfo
+    from Main_App.processing.recording_job_settings import recording_job_settings
+    from Main_App.projects.studio_recording_identity import STUDIO_SOURCE_APPROVALS_KEY, studio_source_approvals
+
+    source = write_bdf(tmp_path / "recorded.bdf", variant="BDF", record_onsets=("0", "1"))
+    stat = source.stat()
+    visit = {"raw_file": source.name, "decision": "matched", "protocol_version_id": "1",
+             "file_identity": [stat.st_size, stat.st_mtime_ns], "bdf_change_identity": bdf_change_identity(source, stat)}
+    cohort = {"raw_folder": str(tmp_path), "visits": {"visit": visit}, "versions": ["1"]}
+    manifest = {"tools": {"studio_cohort": cohort}}
+    (tmp_path / "project.json").write_text(json.dumps(manifest), encoding="utf-8")
+    approvals = studio_source_approvals(manifest)
+    settings = recording_job_settings(source, {STUDIO_SOURCE_APPROVALS_KEY: approvals})
+    info = RawFileInfo(source, "P01")
+    entry = {"source_revision": recording_revision(source)}
+    assert entry_matches_studio_approval(approvals, info, entry)
+    assert not prepare_bids_recording(source, project_root=tmp_path, settings=settings).reused
+    assert prepare_bids_recording(source, project_root=tmp_path).reused
+
+    replacement = tmp_path / "replacement.bdf"
+    replacement.write_bytes(source.read_bytes())
+    os.utime(replacement, ns=(stat.st_atime_ns, stat.st_mtime_ns))
+    replacement.replace(source)
+    for params in (settings, {}):
+        with pytest.raises(ValueError, match="differs from its Studio approval"):
+            prepare_bids_recording(source, project_root=tmp_path, settings=params)
+    assert not entry_matches_studio_approval(approvals, info, {})
+    assert not entry_matches_studio_approval(approvals, info, {"source_revision": recording_revision(source)})
+
+
 @pytest.mark.parametrize("writer", [_write_bvcdf, _write_bvrf])
 def test_studio_bound_brainvision_admission_checks_every_member_hash(tmp_path, writer):
     from Main_App.io.bids_loader import read_project_bids_raw

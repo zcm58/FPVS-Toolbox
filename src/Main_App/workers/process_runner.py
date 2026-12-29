@@ -35,6 +35,7 @@ from Main_App.processing.signal_admission import signal_evidence
 from Main_App.projects.studio_recording_identity import (
     STUDIO_SOURCE_APPROVALS_KEY,
     read_project_studio_source_approvals,
+    require_studio_bdf,
     studio_source_approval,
 )
 from Main_App.processing.pipeline_plan import (
@@ -721,11 +722,12 @@ def _run_full_pipeline_for_file(
 
         # 1) Cache lookup, then load/preprocess only on misses.
         stage = "cache_lookup"
-        if file_path.suffix.lower() in {".vhdr", ".bvrh"} and STUDIO_SOURCE_APPROVALS_KEY not in settings:
+        if STUDIO_SOURCE_APPROVALS_KEY not in settings:
             settings[STUDIO_SOURCE_APPROVALS_KEY] = read_project_studio_source_approvals(project_root)
         logger.debug("[PIPELINE STAGE] file=%s stage=cache_lookup_start", file_path.name)
         section_started = time.perf_counter()
         source_revision = recording_revision(file_path)
+        require_studio_bdf(settings[STUDIO_SOURCE_APPROVALS_KEY], file_path, source_revision)
         raw_proc, audit_before, n_rejected, cache_status = _load_preprocessed_cache(
             source_revision=source_revision,
             file_path=file_path,

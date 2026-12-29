@@ -1425,7 +1425,7 @@ def test_run_full_pipeline_manual_removed_electrodes_supersede_auto_detection(
     assert captured["_fpvs_removed_electrode_agreement_status"] == "Not evaluated (disabled)"
 
 
-@pytest.mark.parametrize("source_evidence", ["ordinary", "matched", "headless", "missing", "changed"])
+@pytest.mark.parametrize("source_evidence", ["ordinary", "matched", "headless", "missing", "changed", "changed_bdf"])
 def test_run_full_pipeline_publishes_available_source_conditions(
     monkeypatch,
     tmp_path: Path,
@@ -1513,9 +1513,16 @@ def test_run_full_pipeline_publishes_available_source_conditions(
     monkeypatch.setattr(mne, "find_events", lambda *_args, **_kwargs: events)
 
     approval_settings = {}
-    if source_evidence == "ordinary":
+    if source_evidence in {"ordinary", "changed_bdf"}:
         source = tmp_path / "fake.bdf"
         source.write_bytes(b"fake bdf")
+        if source_evidence == "changed_bdf":
+            from Main_App.io.recording_sources import recording_revision
+
+            approved = recording_revision(source)[0]
+            approval_settings[STUDIO_SOURCE_APPROVALS_KEY] = {studio_source_path_key(source): approved}
+            source.write_bytes(b"replacement")
+            monkeypatch.setattr(process_runner, "_load_preprocessed_cache", lambda **_: pytest.fail("Stale cache lookup"))
         expected_geometry = biosemi64_geometry_identity(retained_channels=("Cz", "Pz"))
     else:
         from Main_App.io.recorded_eeg_geometry import attach_raw_recorded_geometry
@@ -1572,6 +1579,10 @@ def test_run_full_pipeline_publishes_available_source_conditions(
         project_root=tmp_path / "project",
     )
 
+    if source_evidence == "changed_bdf":
+        assert result["status"] == "error" and result["stage"] == "cache_lookup"
+        assert "differs from its Studio approval" in result["error"] and not captured
+        return
     if source_evidence in {"missing", "changed"}:
         assert result["status"] == "error" and result["stage"] == "load"
         assert "source admission evidence" in result["error"]

@@ -594,8 +594,10 @@ BDF matches use the reviewed folder, filename, size, modification time,
 device, file ID and change metadata. Windows adds the native change time when
 the filesystem supplies it, since Python's Windows ctime records creation.
 Review and processing selection check file attributes without scanning the BDF signal. Older
-approvals without this identity need a fresh match. BIDS admission separately
-hashes the complete source when reading or reusing a dataset.
+approvals without this identity need a fresh match. Recheck that revision
+at BIDS admission and before preprocessing cache lookup. Reuse signal-based
+results only with matching worker evidence. BIDS admission separately hashes
+the complete source when reading or reusing a dataset.
 If the EEG folder moves, reconfirm the files in the new folder. Toolbox
 relocates cohort-owned registrations and preserves their earlier receipts.
 A deferred registration must trace back to a matching approval in the same

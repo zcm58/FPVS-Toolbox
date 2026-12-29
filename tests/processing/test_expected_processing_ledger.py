@@ -1285,10 +1285,12 @@ def test_successive_incremental_additions_keep_the_origin_of_each_export(tmp_pat
 
 
 def test_studio_subset_reconciles_only_the_retained_visit_without_rewriting_exports(tmp_path):
+    from Main_App.io.recording_sources import bdf_change_identity, recording_revision
     from Main_App.processing.incremental_recording_plan import RetainedStudioBatch
     from Main_App.processing.processing_ledger import load_ledger
     from Main_App.processing.recording_condition_outcomes import load_recording_condition_outcomes
     from Main_App.projects.studio_cohort import StudioVisitOrder
+    from Main_App.projects.studio_recording_identity import studio_source_approvals
 
     project, matrix, first, markers = _incremental_fixture(tmp_path, "repeated")
     old, added = matrix.states
@@ -1302,10 +1304,13 @@ def test_studio_subset_reconciles_only_the_retained_visit_without_rewriting_expo
     visit = StudioVisitOrder("a" * 64, (1,))
     ledger["entries"][old.processing_id]["studio_visit_sha256"] = visit.evidence_sha256
     save_ledger(tmp_path, ledger)
+    stat = old.info.path.stat()
     cohort = {
         "versions": ["v1"], "previous_processing_run": both.run_id, "raw_folder": str(tmp_path),
         "visits": {
             "one": {"decision": "matched", "recording_id": old.processing_id, "raw_file": old.info.path.name,
+                    "file_identity": [stat.st_size, stat.st_mtime_ns],
+                    "bdf_change_identity": bdf_change_identity(old.info.path, stat),
                     "protocol_version_id": "v1", "evidence_sha256": visit.evidence_sha256},
             "two": {"decision": "awaiting_eeg"},
         },
@@ -1316,11 +1321,16 @@ def test_studio_subset_reconciles_only_the_retained_visit_without_rewriting_expo
     project.manifest = manifest
     path.write_text(json.dumps(manifest), encoding="utf-8")
     retained = replace(old, info=replace(old.info, studio_order=visit))
-    batch = RetainedStudioBatch(replace(matrix, states=(retained,)), {"frequency_protocol": _protocol()}, project.event_map)
+    plan = replace(matrix, states=(retained,), studio_source_approvals=studio_source_approvals(manifest))
+    batch = RetainedStudioBatch(plan, {"frequency_protocol": _protocol()}, project.event_map)
     original = {s.expected_outputs[0]: s.expected_outputs[0].read_bytes() for s in matrix.states}
     with pytest.raises(ValueError, match="roster"):
         replace(batch, plan=matrix).prepare(project)
+    with pytest.raises(ValueError, match="evidence changed"):
+        batch.prepare(project)
     assert load_ledger(tmp_path) == ledger
+    ledger["entries"][old.processing_id]["source_revision"] = recording_revision(old.info.path)
+    save_ledger(tmp_path, ledger)
     batch.prepare(project)
     after = load_ledger(tmp_path)
     reviewed = load_recording_condition_outcomes(after)

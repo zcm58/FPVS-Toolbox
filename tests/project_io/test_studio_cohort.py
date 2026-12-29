@@ -364,8 +364,9 @@ def test_recording_order_binds_preflight_and_reuse_to_each_approved_visit(tmp_pa
     imported = write_source(tmp_path, source)
     project = commit_study_review(tmp_path, imported, review_study(imported, raw), **options)
 
-    def check(current):
-        infos = prepare_batch_file_infos(current)
+    def check(current, infos=None):
+        if infos is None:
+            infos = prepare_batch_file_infos(current)
         settings = {**current.preprocessing, "frequency_protocol": current.frequency_protocol.to_manifest()}
         scan = scan_preprocessing_qc(infos, settings, project_root=current.project_root,
                                      event_map=current.event_map, max_workers=1)
@@ -410,6 +411,8 @@ def test_recording_order_binds_preflight_and_reuse_to_each_approved_visit(tmp_pa
         stream.seek(first_start)
         stream.write(b"\x02")
     os.utime(path, ns=(stat.st_atime_ns, stat.st_mtime_ns))
+    stale, _ = check(revised, list(infos.values()))
+    assert "differs from its Studio approval" in stale["002"].load_error
     renewed = commit_study_review(tmp_path, updated, review_study(updated, raw, revised), existing=revised, **options)
     results, _ = check(renewed)
     assert "Studio condition order differs at start 1" in results["002"].load_error

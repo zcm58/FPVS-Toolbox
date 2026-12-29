@@ -408,16 +408,18 @@ def prepare_bids_recording(
             tempfile.TemporaryDirectory(prefix="bids-", dir=publication_root),
         )
         cache = _contained(Path(temporary), publication_root)
+    from Main_App.projects.studio_recording_identity import (
+        STUDIO_SOURCE_APPROVALS_KEY, read_project_studio_source_approvals, require_studio_bdf, studio_source_approval,
+    )
+
+    approvals = settings.get(STUDIO_SOURCE_APPROVALS_KEY)
+    if approvals is None:
+        approvals = read_project_studio_source_approvals(root)
     identity = recording_content_identity(source)
     studio_source_hashes = None
-    if source.suffix.lower() in {".vhdr", ".bvrh"}:
-        from Main_App.projects.studio_recording_identity import (
-            STUDIO_SOURCE_APPROVALS_KEY, read_project_studio_source_approvals, studio_source_approval,
-        )
-
-        approvals = settings.get(STUDIO_SOURCE_APPROVALS_KEY)
-        if approvals is None:
-            approvals = read_project_studio_source_approvals(root)
+    if source.suffix.lower() == ".bdf":
+        require_studio_bdf(approvals, selected)
+    else:
         approved = studio_source_approval(approvals, selected)
         if approved is not None:
             studio_source_hashes = source_hashes_by_file(identity)

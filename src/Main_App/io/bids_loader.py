@@ -41,7 +41,7 @@ def read_project_bids_raw(
 
     import_settings = {**settings, "stim_channel": stim_channel}
     root = project_import_root(app, settings)
-    if Path(path).suffix.lower() in {".vhdr", ".bvrh"} and STUDIO_SOURCE_APPROVALS_KEY not in import_settings:
+    if STUDIO_SOURCE_APPROVALS_KEY not in import_settings:
         project = getattr(app, "currentProject", None)
         manifest = getattr(project, "manifest", None)
         current_root = getattr(project, "project_root", None)
