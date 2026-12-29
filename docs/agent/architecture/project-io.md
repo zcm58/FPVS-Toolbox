@@ -587,6 +587,9 @@ Carry forward a match or review only while its source evidence is still valid.
 One physical EEG signal can belong to only one matched visit, including
 retained visits. Duplicate filenames linked to the same BDF or BrainVision
 headers pointing to a common signal require an explicit recording choice.
+Discovery and validation each resolve the project once and check every
+approved visit. Reject duplicate recording IDs and batches with missing,
+extra or substituted recordings, even when the total count matches.
 BDF matches use the reviewed folder, filename, size, modification time,
 device, file ID and change metadata. Windows adds the native change time when
 the filesystem supplies it, since Python's Windows ctime records creation.

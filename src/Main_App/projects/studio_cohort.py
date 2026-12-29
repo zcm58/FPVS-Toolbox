@@ -780,14 +780,24 @@ def archived_visit_orders(root: Path, source: str, requested: set[str]) -> dict[
     return orders
 
 
-def selected_recording_ids(manifest: Mapping[str, Any] | None) -> set[str] | None:
+def selected_recording_visits(manifest: Mapping[str, Any] | None) -> dict[str, str] | None:
+    """Map each active recording to its one approved visit."""
     cohort = (manifest or {}).get("tools", {}).get(NAMESPACE)
     if cohort is None:
         return None
-    return {
-        row["recording_id"] for row in cohort["visits"].values() if row["decision"] == "matched"
-        and version_key(row) in cohort["versions"]
-    }
+    visits = {}
+    for key, row in cohort["visits"].items():
+        if row["decision"] == "matched" and version_key(row) in cohort["versions"]:
+            recording = row["recording_id"]
+            if recording in visits:
+                raise ValueError("Two approved Studio visits share a recording. Review the study handoff again.")
+            visits[recording] = key
+    return visits
+
+
+def selected_recording_ids(manifest: Mapping[str, Any] | None) -> set[str] | None:
+    visits = selected_recording_visits(manifest)
+    return None if visits is None else set(visits)
 
 
 def commit_study_review(projects_root, imported, review, *, decisions, omissions, versions,

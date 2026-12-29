@@ -1059,7 +1059,9 @@ def test_retained_brainvision_visit_with_changed_bytes_can_be_archived(tmp_path)
     assert saved.manifest["tools"]["studio_cohort"]["visits"]["exec-1"]["decision"] == "archived"
 
 
-def test_cohort_review_and_revised_import_keep_history_and_filter_processing(tmp_path):
+def test_cohort_review_and_revised_import_keep_history_and_filter_processing(tmp_path, monkeypatch):
+    from unittest.mock import Mock
+    from Main_App.processing import recording_discovery as discovery
     from Main_App.processing.processing_controller import prepare_batch_files, raw_file_info_for_path
     from Main_App.projects.project import Project
 
@@ -1079,6 +1081,22 @@ def test_cohort_review_and_revised_import_keep_history_and_filter_processing(tmp
     assert project.recordings
     pipeline = prepare_batch_files(project)
     assert set(pipeline) == {raw / "P001.bdf", raw / "P002_raw.bdf"}
+    validate = discovery.validate_repeated_recording_sources_for_processing
+    with monkeypatch.context() as scoped:
+        contexts = Mock(wraps=discovery.project_recording_context)
+        scoped.setattr(discovery, "project_recording_context", contexts)
+        infos = discovery.prepare_batch_file_infos(project)
+        validate(project, infos[::-1])
+        assert contexts.call_count == 2
+    assert infos == [raw_file_info_for_path(project, file) for file in pipeline]
+    for invalid in ([], infos[:1], infos * 2, infos[:1] * 2):
+        with pytest.raises(ValueError, match="reviewed Studio roster"):
+            validate(project, invalid)
+    visits = project.manifest["tools"]["studio_cohort"]["visits"]
+    with monkeypatch.context() as scoped:
+        scoped.setitem(visits["exec-1"], "recording_id", visits["exec-2"]["recording_id"])
+        with pytest.raises(ValueError, match="share a recording"):
+            discovery.prepare_batch_file_infos(project)
     assert find_study_project(root, source["study_id"]).project_root == project.project_root
     damaged = root / "Unrelated project" / "project.json"
     damaged.parent.mkdir()
@@ -1122,6 +1140,8 @@ def test_cohort_review_and_revised_import_keep_history_and_filter_processing(tmp
     assert receipt["visits"]["exec-2"]["decision"] == "archived"
     assert len(project.recordings) == 3 and len(selected_recording_ids(project.manifest)) == 2
     assert set(prepare_batch_files(project)) == {raw / "P001.bdf", raw / "repeat.bdf"}
+    with pytest.raises(ValueError, match="reviewed Studio roster"):
+        validate(project, infos)
     with pytest.raises(ValueError, match="predates"):
         review_study(data, raw, project)
 

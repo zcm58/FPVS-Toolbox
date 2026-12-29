@@ -8,7 +8,7 @@ from typing import TYPE_CHECKING, Any, Iterable, Mapping, Sequence
 
 from Main_App.io.file_filters import is_eeg_recording_file
 from Main_App.projects.grouping import project_group_context
-from Main_App.projects.studio_cohort import StudioVisitOrder, reviewed_visit_order, selected_recording_ids
+from Main_App.projects.studio_cohort import StudioVisitOrder, reviewed_visit_order, selected_recording_visits
 from Main_App.projects.recordings import (
     ProjectRecordingContext,
     RecordingConfigurationError,
@@ -98,12 +98,12 @@ def validate_repeated_recording_sources_for_processing(
     context = project_recording_context(project)
     if not context.is_repeated_session:
         return None
-    reviewed = selected_recording_ids(getattr(project, "manifest", None))
+    reviewed = selected_recording_visits(getattr(project, "manifest", None))
     if reviewed is not None:
-        for info in discovered_files:
-            expected = raw_file_info_for_path(project, info.path)
-            if info != expected:
-                raise ValueError("Processing inputs disagree with the reviewed Studio roster.")
+        supplied = {info.recording_id: info for info in discovered_files}
+        if (len(discovered_files) != len(reviewed) or supplied.keys() != reviewed.keys()
+                or any(supplied[row.recording_id] != row for row in _studio_batch(project, context, reviewed))):
+            raise ValueError("Processing inputs disagree with the reviewed Studio roster.")
         return None
     source_files: dict[str, list[Path]] = {
         source.source_id: [] for source in context.sources
@@ -426,29 +426,43 @@ def _validate_locked_assignment(project: "Project", info: RawFileInfo) -> None:
         )
 
 
+def _studio_file_info(context: ProjectRecordingContext, state: Mapping, key: str) -> RawFileInfo:
+    row = state["visits"][key]
+    recording = context.recording(row["recording_id"])
+    path = recording.raw_file
+    stat = path.stat()
+    if [stat.st_size, stat.st_mtime_ns] != row["file_identity"]:
+        raise ValueError(f"Recording {path.name} changed after review. Review the study handoff again.")
+    if path.suffix.lower() == ".bdf":
+        from Main_App.io.recording_sources import bdf_change_identity
+
+        if row.get("bdf_change_identity") != bdf_change_identity(path, stat):
+            raise ValueError(f"Confirm the current BDF {path.name} by reviewing the Studio handoff again.")
+    info = _recording_info_for_source_path(context, context.source(recording.source_id), path)
+    if info.recording_id != row["recording_id"]:
+        raise ValueError("Processing inputs disagree with the reviewed Studio roster.")
+    return replace(info, studio_order=reviewed_visit_order(state, key))
+
+
+def _studio_batch(project: "Project", context: ProjectRecordingContext, reviewed: Mapping[str, str]) -> Iterable[RawFileInfo]:
+    state = project.manifest["tools"]["studio_cohort"]
+    for identity in sorted(reviewed):
+        yield _studio_file_info(context, state, reviewed[identity])
+
+
 def raw_file_info_for_path(project: "Project", file_path: Path) -> RawFileInfo:
     selected_path = Path(file_path).resolve()
     if not is_eeg_recording_file(selected_path):
         raise ValueError(f"Selected file is not a supported EEG recording: {selected_path}")
 
     recording_context = project_recording_context(project)
-    reviewed = selected_recording_ids(getattr(project, "manifest", None))
+    reviewed = selected_recording_visits(getattr(project, "manifest", None))
     if reviewed is not None:
         recording = recording_context.recording_for_raw_path(selected_path)
         if recording.recording_id not in reviewed:
             raise ValueError("This recording is outside the reviewed Studio cohort or version.")
         state = project.manifest["tools"]["studio_cohort"]
-        key, row = next((k, r) for k, r in state["visits"].items() if r.get("recording_id") == recording.recording_id)
-        stat = selected_path.stat()
-        if [stat.st_size, stat.st_mtime_ns] != row["file_identity"]:
-            raise ValueError(f"Recording {selected_path.name} changed after review. Review the study handoff again.")
-        if selected_path.suffix.lower() == ".bdf":
-            from Main_App.io.recording_sources import bdf_change_identity
-
-            if row.get("bdf_change_identity") != bdf_change_identity(selected_path, stat):
-                raise ValueError(f"Confirm the current BDF {selected_path.name} by reviewing the Studio handoff again.")
-        info = _recording_info_for_source_path(recording_context, recording_context.source(recording.source_id), selected_path)
-        return replace(info, studio_order=reviewed_visit_order(state, key))
+        return _studio_file_info(recording_context, state, reviewed[recording.recording_id])
     if recording_context.is_repeated_session:
         source = _recording_source_for_path(recording_context, selected_path)
         if source is None:
@@ -569,9 +583,9 @@ def discover_repeated_recordings(
     *,
     allow_unregistered: bool = False,
 ) -> list[RawFileInfo]:
-    reviewed = selected_recording_ids(getattr(project, "manifest", None))
+    reviewed = selected_recording_visits(getattr(project, "manifest", None))
     if reviewed is not None:
-        return [raw_file_info_for_path(project, context.recording(key).raw_file) for key in sorted(reviewed)]
+        return list(_studio_batch(project, context, reviewed))
     if not context.sessions:
         raise ValueError(
             "Repeated-session project has no declared sessions."
