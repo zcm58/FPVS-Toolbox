@@ -1416,6 +1416,8 @@ def test_fixed_canonical_profile_drives_stats_ready_schema_and_downstream_reader
     ].tolist()
     assert included == pytest.approx([1.2, 2.4, 7.2])
     assert excluded_base == pytest.approx([6.0])
+    assert accepted.selection_metadata["frequency_resolution_hz"] == pytest.approx(0.1)
+    assert accepted.selection_metadata["selected_bin_indices"] == [12, 24, 72]
     assert _read_selected_harmonics(result.workbook_path) == (1.2, 2.4, 7.2)
 
     summary = pd.read_excel(result.workbook_path, sheet_name="Selection_Summary")

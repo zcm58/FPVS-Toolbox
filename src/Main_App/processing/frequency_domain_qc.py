@@ -348,6 +348,7 @@ def run_frequency_domain_qc_review(
         base_frequency_hz=canonical_inputs.base_frequency_hz,
         oddball_frequency_hz=canonical_inputs.oddball_frequency_hz,
         eligible_harmonic_orders=canonical_inputs.eligible_harmonic_orders,
+        analyzed_oddball_cycles=canonical_inputs.analyzed_oddball_cycles,
         spectral_eligibility_fingerprint=(
             canonical_inputs.spectral_eligibility_fingerprint
         ),
@@ -1782,6 +1783,7 @@ def _provisional_harmonics(
     base_frequency_hz: float,
     oddball_frequency_hz: float,
     eligible_harmonic_orders: Sequence[int],
+    analyzed_oddball_cycles: int | None = None,
     spectral_eligibility_fingerprint: str,
     electrode_exclusions_by_subject_condition: Mapping[
         tuple[str, str], frozenset[str]
@@ -1843,6 +1845,7 @@ def _provisional_harmonics(
         upper_frequency_hz=settings.fixed_harmonic_upper_frequency_hz,
         oddball_frequency_hz=oddball_frequency_hz,
         eligible_harmonic_orders=eligible_harmonic_orders,
+        analyzed_oddball_cycles=analyzed_oddball_cycles,
     )
     metadata = selection.to_metadata()
     metadata.update(

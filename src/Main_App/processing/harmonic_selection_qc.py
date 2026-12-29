@@ -121,6 +121,7 @@ class ProcessingHarmonicSelectionInputs:
     spectral_eligibility_method_version: str = SPECTRAL_ELIGIBILITY_METHOD_VERSION
     preprocessing_excluded_cells: frozenset[tuple[str, str]] = frozenset()
     conditions_removed_by_preprocessing: tuple[str, ...] = ()
+    analyzed_oddball_cycles: int | None = None
 
     def __post_init__(self) -> None:
         oddball = float(self.oddball_frequency_hz)
@@ -370,6 +371,7 @@ def run_processing_harmonic_selection_qc(
             use_accepted_processing_selection=False,
             oddball_frequency_hz=oddball_frequency_hz,
             eligible_harmonic_orders=eligible_harmonic_orders,
+            analyzed_oddball_cycles=inputs.analyzed_oddball_cycles,
             final_roi_coverage=release_coverage,
         )
         if fixed_data is None:
@@ -619,6 +621,9 @@ def _processing_selection_input_fingerprint(
             ),
             "upstream_input_identity": upstream_identity,
             "dv_policy": _dv_policy_payload(inputs.settings),
+            # Fixed selections used to report BCA column positions as FFT bins.
+            **({"fixed_fft_cycles": inputs.analyzed_oddball_cycles}
+               if inputs.settings.name != GROUP_SIGNIFICANT_POLICY_NAME else {}),
             "frequency_protocol_fingerprint": str(
                 getattr(inputs, "frequency_protocol_fingerprint", "") or ""
             ),
@@ -1130,6 +1135,8 @@ def _processing_harmonic_selection_inputs(
         max_frequency_hz=None,
         oddball_frequency_hz=float(frequency_protocol.oddball_rate_hz),
         frequency_protocol_fingerprint=frequency_protocol.fingerprint,
+        # Each included Spectral Eligibility sheet verified this exact window.
+        analyzed_oddball_cycles=frequency_protocol.expected_analyzed_oddball_cycles,
         eligible_harmonic_orders=eligible_harmonic_orders,
         spectral_eligibility_fingerprint=spectral_eligibility_fingerprint,
         spectral_eligibility_workbooks=spectral_eligibility_workbooks,

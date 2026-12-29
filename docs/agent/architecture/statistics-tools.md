@@ -307,6 +307,10 @@ Rules:
     that statement. New projects seed this alternative as upper oddball-
     harmonic index 6 so its default follows the project rate; missing-mode
     legacy projects retain the historical exact-frequency list.
+    For an FFT spanning N verified oddball cycles, harmonic k occupies bin
+    k × N. The resolution is the oddball frequency divided by N. BCA column
+    positions and spacing alone establish neither value. Recalculate older
+    fixed selections in Settings to refresh this metadata.
   - `significant_only_exploratory` evaluates a bounded common adaptive domain
     and includes only the strict local `z > 1.64` detections. It is same-sample
     post-selection, not a confirmatory correction for searching harmonics.

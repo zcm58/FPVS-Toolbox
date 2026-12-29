@@ -72,6 +72,10 @@ def test_fixed_harmonic_selection_parses_dedupes_excludes_base_and_matches() -> 
     assert selection.oddball_frequency_hz == pytest.approx(1.2)
     assert selection.excluded_base_overlap_frequencies_hz == pytest.approx([6.0])
     assert selection.duplicate_frequencies_hz == pytest.approx([2.4])
+    # The spacing between BCA columns cannot establish the underlying FFT grid.
+    assert selection.frequency_resolution_hz is None
+    assert selection.included_bin_indices == []
+    assert all(row.matched_bin_index is None for row in selection.rows)
     assert selection.matched_columns == [
         "1.2000_Hz",
         "2.4000_Hz",
@@ -79,6 +83,17 @@ def test_fixed_harmonic_selection_parses_dedupes_excludes_base_and_matches() -> 
         "4.8000_Hz",
         "7.2000_Hz",
     ]
+
+
+def test_fixed_harmonics_use_analyzed_cycles_despite_reordered_rounded_columns():
+    selection = build_fixed_harmonic_selection(
+        requested_values=f"{6 / 7}, {18 / 7}", oddball_frequency_hz=6 / 7,
+        bca_columns=["Electrode", "2.5714_Hz", "0.8571_Hz"], base_frequency_hz=6,
+        eligible_harmonic_orders=[1, 3], analyzed_oddball_cycles=15,
+    )
+    assert selection.frequency_resolution_hz == pytest.approx(1 / 17.5)
+    assert selection.included_bin_indices == selection.matched_bin_indices == [15, 45]
+    assert [row.matched_bin_index for row in selection.rows] == [15, 45]
 
 
 def test_fixed_harmonic_selection_fails_when_requested_frequency_is_out_of_range() -> None:

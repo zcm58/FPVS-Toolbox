@@ -190,6 +190,7 @@ def build_fixed_harmonic_selection(
     upper_frequency_hz: float | None = None,
     oddball_frequency_hz: float | None = None,
     eligible_harmonic_orders: Sequence[int] | None = None,
+    analyzed_oddball_cycles: int | None = None,
 ) -> FixedHarmonicSelection:
     base = float(base_frequency_hz)
     oddball = float(
@@ -215,7 +216,13 @@ def build_fixed_harmonic_selection(
     if not bca_freqs:
         raise RuntimeError("No frequency columns found in the BCA (uV) sheet.")
 
-    frequency_resolution = _frequency_resolution([freq for freq, _column, _idx in bca_freqs])
+    # BCA columns contain selected harmonics, not consecutive FFT samples.
+    # Only a verified whole-cycle window establishes the bin of each order.
+    if analyzed_oddball_cycles is not None and (
+        type(analyzed_oddball_cycles) is not int or analyzed_oddball_cycles <= 0
+    ):
+        raise ValueError("The analyzed oddball cycle count must be a positive integer.")
+    frequency_resolution = oddball / analyzed_oddball_cycles if analyzed_oddball_cycles else None
     warnings: list[str] = []
     requested_base_overlap_exclusion = bool(auto_exclude_base_overlaps)
     if not requested_base_overlap_exclusion:
@@ -274,13 +281,14 @@ def build_fixed_harmonic_selection(
             )
             continue
 
-        if eligible_orders is not None:
+        matched_index = None
+        if eligible_orders is not None or analyzed_oddball_cycles is not None:
             raw_order = float(freq) / oddball
             harmonic_order = int(round(raw_order))
             if (
                 harmonic_order <= 0
                 or not np.isclose(raw_order, harmonic_order, rtol=0.0, atol=1e-9)
-                or harmonic_order not in eligible_orders
+                or (eligible_orders is not None and harmonic_order not in eligible_orders)
             ):
                 validation_errors.append(
                     f"{freq:g} Hz is unavailable under the canonical project "
@@ -302,6 +310,9 @@ def build_fixed_harmonic_selection(
                     )
                 )
                 continue
+
+            if analyzed_oddball_cycles is not None:
+                matched_index = harmonic_order * analyzed_oddball_cycles
 
         exact_match = _exact_bca_frequency(
             bca_freqs, freq, verified_order=eligible_orders is not None,
@@ -325,7 +336,7 @@ def build_fixed_harmonic_selection(
                 )
             )
             continue
-        matched_freq, matched_column, matched_index = exact_match
+        matched_freq, matched_column = exact_match
 
         if matched_column in seen_columns:
             warnings.append(f"Duplicate matched BCA column ignored: {matched_column}")
@@ -345,18 +356,19 @@ def build_fixed_harmonic_selection(
         seen_columns.add(matched_column)
         matched_freqs.append(float(matched_freq))
         matched_columns.append(str(matched_column))
-        matched_indices.append(int(matched_index))
+        if matched_index is not None:
+            matched_indices.append(matched_index)
+            included_indices.append(matched_index)
         # Preserve existing exact values and use the verified nominal frequency
         # when a four-decimal column can only store its rounded representation.
         included_freqs.append(float(freq) if abs(freq - matched_freq) > 1e-9 else float(matched_freq))
         included_columns.append(str(matched_column))
-        included_indices.append(int(matched_index))
         rows.append(
             FixedHarmonicRow(
                 requested_frequency_hz=float(freq),
                 matched_frequency_hz=float(matched_freq),
                 matched_column=str(matched_column),
-                matched_bin_index=int(matched_index),
+                matched_bin_index=matched_index,
                 included=True,
                 exclusion_reason="",
                 warning="",
@@ -483,6 +495,7 @@ def _prepare_fixed_predefined_bca_data(
     electrode_exclusions_by_subject: Mapping[str, frozenset[str]] | None = None,
     oddball_frequency_hz: float | None = None,
     eligible_harmonic_orders: Sequence[int] | None = None,
+    analyzed_oddball_cycles: int | None = None,
     final_roi_coverage: Any = None,
 ) -> Optional[Dict[str, Dict[str, Dict[str, float]]]]:
     if not subjects or not subject_data:
@@ -581,6 +594,7 @@ def _prepare_fixed_predefined_bca_data(
             upper_frequency_hz=settings.fixed_harmonic_upper_frequency_hz,
             oddball_frequency_hz=oddball_frequency_hz,
             eligible_harmonic_orders=eligible_harmonic_orders,
+            analyzed_oddball_cycles=analyzed_oddball_cycles,
         )
         selection = replace(
             selection,
@@ -984,24 +998,24 @@ def _empty_fixed_provenance(
     }
 
 
-def _parse_bca_frequency_columns(columns: Sequence[object]) -> list[tuple[float, str, int]]:
-    out: list[tuple[float, str, int]] = []
-    for idx, col_name in enumerate(columns):
+def _parse_bca_frequency_columns(columns: Sequence[object]) -> list[tuple[float, str]]:
+    out: list[tuple[float, str]] = []
+    for col_name in columns:
         if not isinstance(col_name, str) or not col_name.endswith("_Hz"):
             continue
         try:
-            out.append((float(col_name[:-3]), col_name, idx))
+            out.append((float(col_name[:-3]), col_name))
         except ValueError:
             continue
     return sorted(out, key=lambda item: item[0])
 
 
 def _exact_bca_frequency(
-    bca_freqs: Sequence[tuple[float, str, int]],
+    bca_freqs: Sequence[tuple[float, str]],
     requested_freq: float,
     *,
     verified_order: bool = False,
-) -> tuple[float, str, int] | None:
+) -> tuple[float, str] | None:
     # For an eligible integer order the canonical display string is exact,
     # even when the underlying rational rate has no decimal representation.
     required_column = f"{float(requested_freq):.4f}_Hz"
@@ -1011,17 +1025,6 @@ def _exact_bca_frequency(
     if verified_order or abs(candidates[0][0] - requested_freq) <= 1e-9:
         return candidates[0]
     return None
-
-
-def _frequency_resolution(freqs: Sequence[float]) -> float | None:
-    unique = sorted(set(float(freq) for freq in freqs))
-    if len(unique) < 2:
-        return None
-    diffs = np.diff(np.asarray(unique, dtype=float))
-    diffs = diffs[np.isfinite(diffs) & (diffs > 0)]
-    if diffs.size == 0:
-        return None
-    return float(np.median(diffs))
 
 
 def _is_base_overlap(freq: float, base: float, tolerance_hz: float) -> bool:
