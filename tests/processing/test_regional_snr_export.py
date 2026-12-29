@@ -91,6 +91,22 @@ def test_flat_noise_is_exactly_neutral_without_rounding_small_responses(tmp_path
     assert group.loc["Small", ["wilcoxon_v", "p_greater", "highest_snr"]].tolist() == [36, 1/256, 8]
 
 
+def test_historical_midpoint_uses_the_lower_bin_without_rounding_nearby_requests(tmp_path):
+    data = np.ones((2, 80))
+    data[:, 24] = 9.0
+    path = _workbook(tmp_path, "P01", data)
+    frame = pd.DataFrame(data, index=["P7", "P8"], columns=[f"{i / 20:.4f}_Hz" for i in range(80)])
+    frame.to_excel(path, sheet_name="FullFFT Amplitude (uV)", index_label="Electrode")
+    # 1.175 Hz is exactly between 1.1500 and 1.2000 Hz on this 20-second grid.
+    targets = (np.nextafter(1.175, 0), 1.175, np.nextafter(1.175, 2))
+    regions = [Region(f"R{i}", ("P7", "P8"), (float(hz),)) for i, hz in enumerate(targets)]
+    report = export_regional_snr(tmp_path, regions, Noise(2, 3, True, True, 1))
+    rows = pd.read_csv(report / "responses.csv").set_index("region").loc[["R0", "R1", "R2"]]
+    assert rows.fft_bin_labels_hz.tolist() == [1.15, 1.15, 1.2]
+    assert rows.snr.tolist() == [1., 1., 9.]
+    assert rows.highest_snr.tolist() == [False, False, True]
+
+
 def test_seventh_image_responses_require_contiguous_noise_bins(tmp_path):
     amplitudes = np.ones((2, 80))
     amplitudes[:, 36] = 4.0

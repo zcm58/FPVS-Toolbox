@@ -125,6 +125,18 @@ def _check_frequency_support(path, metadata, frequencies, eligibility_cache=None
     return "Verified against the applied filter and notch settings"
 
 
+def _nearest_reported_bin(frequencies: np.ndarray, target: float) -> int:
+    """Resolve ties on decimal workbook labels using the native grid's lower-bin rule."""
+    right = int(np.searchsorted(frequencies, target))
+    if right == len(frequencies):
+        return right - 1
+    if right == 0 or frequencies[right] == target:
+        return right
+    left = Fraction(str(frequencies[right - 1]))
+    step = Fraction(str(frequencies[right])) - left
+    return right - 1 + nearest_fft_bin(Fraction(str(target)) - left, step)
+
+
 def _responses(path, regions, noise, eligibility_cache=None):
     columns, metadata = read_full_fft_layout(path)
     if not columns or columns[0] != "Electrode":
@@ -148,7 +160,7 @@ def _responses(path, regions, noise, eligibility_cache=None):
             np.max((freq[1:] - tolerance) / bins) > np.min((freq[1:] + tolerance) / bins)
         ):
             raise ValueError(f"{path.name} requires a uniform FullFFT grid beginning at 0 Hz.")
-        centers = {hz: int(np.argmin(np.abs(freq - hz))) for hz in targets}
+        centers = {hz: _nearest_reported_bin(freq, hz) for hz in targets}
     extent = noise.rank_radius + noise.last
     if min(centers.values()) < extent or max(centers.values()) + extent >= len(freq):
         raise ValueError(f"{path.name} does not cover every target and its full noise and ranking window.")
