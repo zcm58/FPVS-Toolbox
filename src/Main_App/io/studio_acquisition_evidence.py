@@ -224,6 +224,11 @@ def _event(value: Any) -> StudioAttemptedEvent:
     )
 
 
+def studio_continuation_parent(session_id: object) -> str | None:
+    match = re.fullmatch(r"continuation-([0-9a-f]{32})-[0-9a-f]{32}", str(session_id))
+    return match[1] if match else None
+
+
 def validate_session_markers(data: Mapping[str, Any], assigned_codes=()) -> None:
     """Validate optional Studio visit markers independently of per-run frame events."""
     if data.get("session_markers") is None:
@@ -243,9 +248,7 @@ def validate_session_markers(data: Mapping[str, Any], assigned_codes=()) -> None
         if (marker.get("label") != STUDIO_SESSION_MARKERS[code] or marker.get("backend_name") != backend
                 or (data.get("state") == "completed" and (code == 58 or status != "sent"))):
             raise StudioAcquisitionEvidenceError("Studio session marker contradicts the visit or recorder.")
-    if codes not in ([58], [59], [59, 58]) or (59 in codes and not re.fullmatch(
-        r"continuation-[0-9a-f]{32}-[0-9a-f]{32}", str(data.get("session_id"))
-    )):
+    if codes not in ([58], [59], [59, 58]) or (59 in codes and not studio_continuation_parent(data.get("session_id"))):
         raise StudioAcquisitionEvidenceError("Invalid Studio stop/restart sequence or continuation identity.")
 
 

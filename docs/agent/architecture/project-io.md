@@ -535,6 +535,9 @@ zero-based. When randomization evidence is present, reconcile the run seeds
 and per-condition occurrence numbers with the session. A continuation can
 start above presentation one. Repeated presentations remain consecutive
 within each condition. Older handoffs may omit these fields.
+For a continuation, follow the retained parent visits. Check the participant,
+visit order, protocol, remaining run sequence and any recorded retry numbers
+before matching the EEG. A missing ancestor leaves the earlier history unknown.
 
 At preflight, compare the condition starts in each reviewed recording with
 that visit's captured order, including repeated and unselected runs. Use the

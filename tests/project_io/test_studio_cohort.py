@@ -1536,6 +1536,45 @@ def test_reviewed_relocation_keeps_deferred_ownership_and_locks(tmp_path, locked
             Project(project.project_root, broken)
 
 
+@pytest.mark.parametrize("change", [
+    None, "participant", "visit", "protocol", "self", "ancestor", "run", "attempt", "completed", "missing",
+])
+def test_continuation_checks_known_parent_visits_before_recording_assignment(tmp_path, change):
+    source = make_source()
+    parent, child, other = source["visits"]
+    key = "a" * 32
+    parent.update(visit_id=key, execution_id=key, state="aborted", issues=["incomplete"])
+    child.update(visit_id="b" * 32, execution_id="b" * 32, participant_number=parent["participant_number"],
+                 participant_session_number=2, session_id=f"continuation-{key}-{'c' * 32}")
+    parent["runs"][0].update(state="aborted", completion_status="interrupted", attempt_number=1)
+    child["runs"][0].update(run_id=parent["runs"][0]["run_id"], attempt_number=2)
+    if change == "participant":
+        child["participant_number"] = "009"
+    elif change == "visit":
+        child["participant_session_number"] = 1
+    elif change == "protocol":
+        child["protocol_version_id"] = str(uuid4())
+    elif change == "self":
+        child["session_id"] = child["session_id"].replace(key, child["visit_id"])
+    elif change == "ancestor":
+        other.update(visit_id="d" * 32, execution_id="d" * 32, state="aborted", issues=["incomplete"])
+        parent["session_id"] = f"continuation-{other['visit_id']}-{'e' * 32}"
+    elif change == "run":
+        child["runs"][0]["run_id"] = "another"
+    elif change == "attempt":
+        child["runs"][0]["attempt_number"] = 7
+    elif change == "completed":
+        parent["runs"][0].update(state="completed", completion_status="completed")
+    elif change == "missing":
+        source["visits"].remove(parent)
+    review = review_study(write_source(tmp_path, source), tmp_path)
+    row, = [row for row in review.rows if row.visit == child]
+    if change in (None, "missing"):
+        assert not row.problem
+    else:
+        assert row.status == "exception" and "conflicts with parent" in row.problem
+
+
 def test_cohort_stop_and_linked_restart_are_separate_from_run_markers(tmp_path):
     from Main_App.projects.studio_cohort import reviewed_visit_order
 

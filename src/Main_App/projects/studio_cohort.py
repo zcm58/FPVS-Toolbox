@@ -19,7 +19,9 @@ from uuid import UUID
 
 from Main_App.io.file_filters import is_eeg_recording_file
 from Main_App.io.recording_sources import bdf_change_identity, companion_identity, recording_content_identity, source_hashes_by_file
-from Main_App.io.studio_acquisition_evidence import unique_studio_json_fields, validate_session_markers
+from Main_App.io.studio_acquisition_evidence import (
+    studio_continuation_parent, unique_studio_json_fields, validate_session_markers,
+)
 from Main_App.projects.raw_identity import infer_raw_participant_id
 from Main_App.projects.studio_archive import archive_reviewed_result, studio_evidence_path
 from Main_App.projects.studio_handoff import (
@@ -461,6 +463,40 @@ def _accepted_project_id(previous, imported, root):
     raise ValueError("Restore the accepted Studio study export before reviewing a different handoff.")
 
 
+def _check_continuation(visit: Mapping, executions: Mapping) -> None:
+    """Verify the retained restart chain without inferring missing history."""
+    seen = {visit["visit_id"]}
+    while parent_id := studio_continuation_parent(visit.get("session_id")):
+        parent = executions.get(parent_id)
+        if parent is None:
+            return
+        conflict = f"Studio continuation {visit['visit_id']} conflicts with parent visit {parent_id}."
+        before, after = parent.get("participant_session_number"), visit.get("participant_session_number")
+        if (parent_id in seen or parent["state"] == "completed"
+                or parent["participant_number"] != visit["participant_number"]
+                or (before is not None and after is not None and before >= after)
+                or (parent.get("protocol_version_id") and visit.get("protocol_version_id")
+                    and parent["protocol_version_id"] != visit["protocol_version_id"])):
+            raise ValueError(conflict)
+        seen.add(parent_id)
+        prior, runs = parent["runs"], visit["runs"]
+        if prior and runs:
+            offset = len(prior) - len(runs)
+            if (offset < 0 or any(not isinstance(r, dict) for r in prior)
+                    or any(r.get(k) not in (None, "completed") for r in prior[:offset]
+                           for k in ("state", "completion_status"))):
+                raise ValueError(conflict)
+            for earlier, retry in zip(prior[offset:], runs, strict=True):
+                attempt = earlier.get("attempt_number")
+                if (earlier.get("completion_status") == "completed"
+                        or any(earlier[k] != retry[k] for k in ("run_id", "condition_id", "presentation_number")
+                               if k in earlier and k in retry)
+                        or (attempt is not None and "attempt_number" in retry
+                            and (type(attempt) is not int or retry["attempt_number"] != attempt + 1))):
+                    raise ValueError(conflict)
+        visit = parent
+
+
 def review_study(imported, folder: Path, existing=None, *, hardware: str | None = None) -> StudyReview:
     """Compare visits, reviewed matches and currently present files without writing."""
     from Main_App.processing.spectral_eligibility import short_window_notice
@@ -486,6 +522,7 @@ def review_study(imported, folder: Path, existing=None, *, hardware: str | None 
                 source["roster_sequence"] == previous["roster_sequence"] and source["roster_revision"] != previous["roster_revision"]):
             raise ValueError("This handoff predates or conflicts with the accepted roster. Export the latest study.")
     visits = source["visits"]
+    executions = {v["execution_id"]: v for v in visits if v.get("execution_id")}
     files, unreadable, signal_ids, rates = _recording_inventory(folder, visits)
     signal_counts = Counter(signal_ids.values())
     by_pid: dict[str, list[str]] = {}
@@ -525,6 +562,7 @@ def review_study(imported, folder: Path, existing=None, *, hardware: str | None 
             reason = "Unsupported participant identifier"
         else:
             try:
+                _check_continuation(visit, executions)
                 setup_id = visit["setup_id"]
                 method_key = setup_id, platform
                 if method_key not in methods:
