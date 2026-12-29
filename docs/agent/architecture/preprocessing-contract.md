@@ -285,8 +285,10 @@ final reference, saves exact prepared state, and returns evidence for review;
 the ordinary process runner continues from that state after approval. Both
 pools use the same single-thread native numerical policy and per-worker bounded
 FIR cache. The prepared checkpoint version is
-`prepared_kurtosis_float64_v2_native_threads`: native BLAS library/thread identity
-is part of its cache key. Changing that policy requires fresh preparation because
+`prepared_kurtosis_float64_v3_reference_grid`. Checkpoints record whether the
+requested FIR ran and must match the expected sample grid. The cache key
+includes the native BLAS library and thread count. Changing that policy
+requires fresh preparation because
 FIR coefficient reductions can differ in the last floating-point bits. Unknown
 native policy disables checkpoint reuse. Filtering, resampling, analysis-span,
 evidence, approval and export contracts remain unchanged; no GUI-global native
@@ -1026,18 +1028,15 @@ Invalid filter cutoff ordering is intentionally fail-fast: if both cutoffs are
 present and `high_pass >= low_pass`, `perform_preprocessing` raises
 `ValueError` before entering the broad pipeline error guard.
 
-Several stage failures currently warn and continue instead of aborting:
+Failed required references, geometry checks, filtering, resampling or
+electrode repairs stop that recording. Matching acquisition cutoffs alone
+cannot establish that a requested filter ran. Continuous preprocessing rejects
+`BAD_ACQ_SKIP` gaps even outside the analyzed interval.
 
-- Initial selected-pair reference failure.
-- Resampling failure.
-- FIR filter failure.
-- Final average-reference failure.
-
-That continuation behavior is historical pipeline behavior. Do not convert it to
-fail-fast behavior without an explicit behavior-change request and focused tests.
-Canonical geometry validation and bad-channel interpolation are deliberate
-exceptions: either failure aborts that recording so an unsuccessful repair
-cannot be reported or exported as processed data.
+Verify the sampling rate, sample count and first sample before scoring,
+including after a checkpoint hit. Onset-relative epochs keep the native
+recording grid until epoch sampling. The final average reference requires
+at least two usable EEG channels and an active projector covering all of them.
 
 ## Stage Details
 
@@ -1342,7 +1341,8 @@ the pre-state, and logs either `preproc_audit` or `preproc_audit_mismatch`.
 
 Audit payload behavior currently covered by tests:
 
-- The final sampling frequency reflects downsampling.
+- The audit distinguishes the initial and final references. A target above
+  the native rate leaves the original grid intact.
 - The stim channel is reported.
 - `sha256_head` is populated.
 - `fif_written` is reported as an integer flag.

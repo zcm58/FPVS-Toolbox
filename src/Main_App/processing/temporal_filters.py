@@ -43,6 +43,12 @@ def filter_edge_version(settings: Mapping[str, Any]) -> str:
     return FIR_EDGE_VERSION if method == FIR_METHOD else method
 
 
+def fir_requested(settings: Mapping[str, Any]) -> bool:
+    high = settings.get("high_pass")
+    enabled = (high is not None and float(high) > 0) or settings.get("low_pass") is not None
+    return enabled and selected_temporal_filter(settings) == FIR_METHOD
+
+
 def fir_filter_length(source_rate: float, target_rate: float | None) -> int:
     """Retain the historic kernel, including the 33 s minimum for a 0.1 Hz transition."""
     reference_rate = min(target_rate, 256.0) if target_rate and target_rate > 0 else 256.0

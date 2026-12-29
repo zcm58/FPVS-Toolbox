@@ -48,6 +48,13 @@ from Main_App.io.acquisition_metadata import (
 from Main_App.io.recording_contract import RecordingContract
 from Main_App.io.pipeline_events import canonical_recording_events
 from Main_App.processing.reference import apply_recorded_reference
+from Main_App.processing.spectral_eligibility import SpectralEligibilityError, validate_applied_filter_snapshot
+from Main_App.processing.signal_admission import (
+    require_active_average_reference,
+    require_continuous_recording,
+    usable_reference_channels,
+    validate_resample_grid,
+)
 from Main_App.processing.preprocessing_context import PreprocessingContext, execute_preprocessing_stage
 from Main_App.processing.pipeline_plan import resolve_pipeline_plan, pipeline_fingerprint_payload
 from Main_App.processing.onset_epochs import ONSET_METHOD, uses_onset_epochs
@@ -493,6 +500,8 @@ def begin_preproc_audit(
     # Ensure per-run audit keys do not leak across files when params is reused
     params.pop("_fpvs_initial_ref_ok", None)
     params.pop("_fpvs_initial_ref_pair", None)
+    params.pop("_fpvs_fir_applied", None)
+    params.pop("_fpvs_average_reference_applied", None)
     params.pop("_fpvs_kurtosis_bad_channels", None)
     params.pop("_fpvs_geometry", None)
     params.pop("_fpvs_retained_scalp_channels", None)
@@ -951,11 +960,10 @@ def _finish_preprocessing_at_kurtosis(
     raw = context.raw
     average_reference_applied = context.average_reference_applied
 
-    if (policy.strict_processing_errors or uses_onset_epochs(params)) and not average_reference_applied:
+    if not average_reference_applied:
         raise RuntimeError(f"{policy.acquisition_label} processing requires a successful final average reference.")
+    params["_fpvs_average_reference_applied"] = True
     if condition_repairs is not None:
-        if not average_reference_applied:
-            raise RuntimeError("Condition-local interpolation requires successful final average reference.")
         params["_fpvs_condition_interpolation_provenance"] = execute_condition_repairs(
             pipeline, apply_condition_repairs, raw, condition_repairs,
         )
@@ -1034,45 +1042,21 @@ def _stage_interpolation(context: PreprocessingContext, *, method: str | None = 
 
 
 def _stage_final_reference(context: PreprocessingContext) -> None:
-    raw, policy = context.raw, context.policy
-    log_func, filename_for_log = context.log_func, context.filename_for_log
-    if context.condition_branch:
+    raw = context.raw
+    if not context.condition_branch:
+        context.log_func(f"Applying average reference to {context.filename_for_log}...")
+    try:
+        channels = usable_reference_channels(raw)
         raw.set_eeg_reference(ref_channels="average", projection=True, verbose=False)
         raw.apply_proj(verbose=False)
-        context.average_reference_applied = True
-        return
-
-    # 8) Average reference (final)
-    average_reference_applied = False
-    try:
-        log_func(f"Applying average reference to {filename_for_log}...")
-        eeg_picks_for_ref = mne.pick_types(
-            raw.info, eeg=True, exclude=raw.info["bads"]
-        )
-        if len(eeg_picks_for_ref) > 0:
-            raw.set_eeg_reference(
-                ref_channels="average",
-                projection=True,
-                verbose=False,
-            )
-            raw.apply_proj(verbose=False)
-            average_reference_applied = True
-            log_func(
-                f"Average reference applied to {filename_for_log}."
-            )
-        else:
-            log_func(
-                f"Skip average ref for {filename_for_log}: "
-                f"No good EEG channels."
-            )
-    except Exception as e:
-        if policy.strict_processing_errors:
-            raise RuntimeError(f"{policy.acquisition_label} final average reference failed: {e}") from e
-        log_func(
-            f"Warn: Average reference failed for {filename_for_log}: {e}"
-        )
-
-    context.average_reference_applied = average_reference_applied
+        require_active_average_reference(raw, channels)
+    except Exception as exc:
+        raise RuntimeError(
+            f"{context.policy.acquisition_label} final average reference failed: {exc}"
+        ) from exc
+    context.average_reference_applied = True
+    if not context.condition_branch:
+        context.log_func(f"Average reference applied to {context.filename_for_log}.")
 
 
 def _stage_initial_reference(context: PreprocessingContext) -> None:
@@ -1124,16 +1108,12 @@ def _stage_initial_reference(context: PreprocessingContext) -> None:
             log_func(
                 f"AUDIT: custom_ref_applied=True pair=[{ref1},{ref2}]"
             )
-        except Exception as e:
-            checkpoint = None
-            log_func(
-                f"Warn: Initial reference failed for {filename_for_log}: {e}"
-            )
+        except Exception as exc:
+            raise RuntimeError(f"Initial reference failed for {filename_for_log}: {exc}") from exc
     else:
-        checkpoint = None
-        log_func(
-            f"Skip initial referencing for {filename_for_log} "
-            f"(Ref channels '{ref1}', '{ref2}' not found or not specified)."
+        raise RuntimeError(
+            f"Initial reference failed for {filename_for_log}. "
+            f"Required channels {ref1!r} and {ref2!r} must be present."
         )
     context.checkpoint = checkpoint
 
@@ -1352,6 +1332,23 @@ def _stage_temporal_filter(context: PreprocessingContext) -> None:
             )
             applied_highpass = raw.info.get("highpass", None)
             applied_lowpass = raw.info.get("lowpass", None)
+            try:
+                validate_applied_filter_snapshot(
+                    sampling_rate_hz=sf_current,
+                    requested_high_pass_hz=l_freq,
+                    requested_low_pass_hz=h_freq,
+                    applied_high_pass_hz=applied_highpass,
+                    applied_low_pass_hz=applied_lowpass,
+                )
+            except SpectralEligibilityError:
+                mismatch_warning = (
+                    f"FILTER_MISMATCH_WARNING file={filename_for_log} "
+                    f"expected_highpass={l_freq or 0.0!r} expected_lowpass={h_freq or sf_current / 2!r} "
+                    f"applied_highpass={applied_highpass!r} applied_lowpass={applied_lowpass!r}"
+                )
+                log_func(mismatch_warning)
+                logger.warning(mismatch_warning)
+                raise
             if l_freq is not None and applied_highpass is not None:
                 filter_info_to_preserve["highpass"] = float(applied_highpass)
             if h_freq is not None and applied_lowpass is not None:
@@ -1372,53 +1369,22 @@ def _stage_temporal_filter(context: PreprocessingContext) -> None:
                     extra={"file": filename_for_log, "applied_highpass": applied_highpass,
                            "applied_lowpass": applied_lowpass, "sfreq": sf_current},
                 )
-            expected_highpass = l_freq if l_freq is not None else 0.0
-            expected_lowpass = (
-                h_freq
-                if h_freq is not None
-                else float(raw.info.get("sfreq", 0.0)) / 2.0
-            )
-            tol = 1e-6
-            mismatch = False
-            if applied_highpass is None or applied_lowpass is None:
-                mismatch = True
-            elif (
-                abs(applied_highpass - expected_highpass) > tol
-                or abs(applied_lowpass - expected_lowpass) > tol
-            ):
-                mismatch = True
-            if mismatch:
-                checkpoint = None
-                mismatch_warning = (
-                    "FILTER_MISMATCH_WARNING "
-                    f"file={filename_for_log} "
-                    f"expected_highpass={expected_highpass!r} "
-                    f"expected_lowpass={expected_lowpass!r} "
-                    f"applied_highpass={applied_highpass!r} "
-                    f"applied_lowpass={applied_lowpass!r}"
-                )
-                log_func(mismatch_warning)
-                logger.warning(mismatch_warning)
-                if policy.strict_processing_errors:
-                    raise RuntimeError(f"Applied {policy.acquisition_label} filter cutoffs do not match the project settings.")
             log_func(
                 f"DEBUG [raw.info cutoffs {filename_for_log}]: "
                 f"highpass={raw.info.get('highpass')} "
                 f"lowpass={raw.info.get('lowpass')}"
             )
             log_func(f"Filter OK for {filename_for_log}.")
-        except Exception as e:
-            checkpoint = None
-            if policy.strict_processing_errors:
-                raise RuntimeError(f"{policy.acquisition_label} filtering failed: {e}") from e
-            log_func(
-                f"Warn: Filter failed for {filename_for_log}: {e}"
-            )
-            if debug_enabled:
-                logger.debug(
-                    "preprocess_filter_failed",
-                    extra={"file": filename_for_log, "l_freq": l_freq, "h_freq": h_freq},
-                )
+            params["_fpvs_fir_applied"] = True
+        except Exception as exc:
+            # Acquisition header edges can already equal the requested cutoffs.
+            # They cannot certify that this particular FIR ran successfully.
+            native = raw.info.get("sfreq")
+            raise RuntimeError(
+                f"{policy.acquisition_label} filtering failed for {filename_for_log} "
+                f"(native {native} Hz, target {downsample_rate or native} Hz, "
+                f"high-pass {high_pass} Hz, low-pass {low_pass} Hz): {exc}"
+            ) from exc
     else:
         log_func(f"Skip filter for {filename_for_log}.")
         if debug_enabled:
@@ -1573,20 +1539,10 @@ def _stage_resample(context: PreprocessingContext) -> None:
                         new_sf,
                     )
             except Exception as resample_err:
-                checkpoint = None
-                if policy.strict_processing_errors:
-                    raise RuntimeError(f"{policy.acquisition_label} resampling failed: {resample_err}") from resample_err
-                log_func(
-                    f"Warn: Resampling failed for {filename_for_log}: "
-                    f"{resample_err}"
-                )
-                if debug_enabled:
-                    logger.debug(
-                        "[DS] %s: RESAMPLE FAILED (sfreq=%.3f, target=%s)",
-                        filename_for_log,
-                        sf,
-                        downsample_rate,
-                    )
+                raise RuntimeError(
+                    f"{policy.acquisition_label} resampling failed for {filename_for_log} "
+                    f"({sf:g} Hz to {downsample_rate:g} Hz): {resample_err}"
+                ) from resample_err
         else:
             log_func(
                 f"No downsampling needed for {filename_for_log} "
@@ -1670,6 +1626,8 @@ def perform_preprocessing(
 
     # Ensure per-run audit keys do not leak across files when params is reused
     params.pop("_fpvs_preprocessing_error", None)
+    params.pop("_fpvs_fir_applied", None)
+    params.pop("_fpvs_average_reference_applied", None)
     params.pop("_fpvs_initial_ref_ok", None)
     params.pop("_fpvs_initial_ref_pair", None)
     params.pop("_fpvs_initial_reference_mode", None)
@@ -1688,7 +1646,7 @@ def perform_preprocessing(
     logger.debug(fingerprint_message)
 
     # Runtime parameters (defaults are managed by Settings UI; fall back only if absent)
-    downsample_rate = params.get("downsample_rate")
+    downsample_rate = params.get("downsample_rate", params.get("downsample"))
     low_pass = params.get("low_pass")
     high_pass = params.get("high_pass")
     line_noise_filter_enabled = bool(
@@ -1728,6 +1686,7 @@ def perform_preprocessing(
     num_kurtosis_bads_identified = 0
 
     try:
+        require_continuous_recording(raw)
         policy.validate(raw, params)
         # Module-level logger entry for high-level preprocessing start
         try:
@@ -1763,7 +1722,9 @@ def perform_preprocessing(
                                      settings=params)
         if callable(checkpoint_cancel) and checkpoint_cancel():
             raise RuntimeError("Kurtosis preparation cancelled.")
+        grid_target = None if uses_onset_epochs(params) else downsample_rate
         if cached is not None:
+            validate_resample_grid(cached.raw, grid_target, raw.info["sfreq"], raw._raw_lengths, raw.first_samp)
             params.update(cached.params)
             params["_fpvs_kurtosis_checkpoint_status"] = "hit"
             log_func(f"Reusing exact prepared kurtosis checkpoint for {filename_for_log}.")
@@ -1818,7 +1779,7 @@ def perform_preprocessing(
         execute_preprocessing_stage("reference_channel_drop", _stage_reference_channel_drop, context)
         execute_preprocessing_stage("channel_selection", _stage_channel_selection, context)
         raw, checkpoint = context.raw, context.checkpoint
-        if not pipeline.is_legacy_default and len(mne.pick_types(raw.info, eeg=True, exclude=[])) < 2:
+        if len(mne.pick_types(raw.info, eeg=True, exclude=[])) < 2:
             raise ValueError("Average-reference processing requires at least two retained EEG channels.")
 
         geometry_identity = freeze_retained_geometry(
@@ -1850,8 +1811,11 @@ def perform_preprocessing(
         line_noise_filter = (_stage_line_noise_filter if before_notch is None
                              else partial(_stage_line_noise_filter, before_notch=before_notch))
         execute_preprocessing_stage("line_noise_filter", line_noise_filter, context)
+        source_lengths = tuple(context.raw._raw_lengths)
+        source_first = context.raw.first_samp
         execute_preprocessing_stage("resample", _stage_resample, context)
         raw, checkpoint = context.raw, context.checkpoint
+        validate_resample_grid(raw, grid_target, orig_sfreq, source_lengths, source_first)
 
         _realize_analysis_spans_for_raw(raw, params, policy)
 

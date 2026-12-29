@@ -244,6 +244,8 @@ def test_prepared_checkpoint_exact_filtered_signal_events_evidence_and_metadata(
     assert second["_fpvs_kurtosis_checkpoint_status"] == "hit"
     assert reference_count == cold_count == warm_count
     for candidate, settings in [(cold, first), (warm, second)]:
+        assert settings["_fpvs_fir_applied"] is True
+        assert settings["_fpvs_average_reference_applied"] is True
         assert reference._data.tobytes() == candidate._data.tobytes()
         _assert_exact_state(raw_state(reference), raw_state(candidate))
         for key in ("_fpvs_kurtosis_qc_evidence", "_fpvs_kurtosis_decision_plan", "_fpvs_realized_analysis_span_plan"):

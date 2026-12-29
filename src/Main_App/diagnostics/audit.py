@@ -135,9 +135,10 @@ def end_preproc_audit(
     ref_candidates = _reference_candidates(params)
 
     # FPVS flag (our own marker) plus MNE's built-in custom_ref_applied for debugging.
-    fpvs_flag = info.get("fpvs_initial_custom_ref", False)
-    if params.get("hardware_platform") == "brain_products":
-        fpvs_flag = bool(ref_candidates) and bool(params.get("_fpvs_initial_ref_ok"))
+    applied = _string_list(params.get("_fpvs_initial_ref_pair"))
+    if applied and params.get("_fpvs_initial_ref_ok") is True:
+        ref_candidates = applied
+    fpvs_flag = bool(ref_candidates) and params.get("_fpvs_initial_ref_ok") is True
     mne_custom_ref = info.get("custom_ref_applied", None)
 
     raw_qc_bad_channels = _string_list(params.get("_fpvs_raw_qc_bad_channels"))
@@ -217,8 +218,8 @@ def end_preproc_audit(
         "sfreq": float(_to_float(info.get("sfreq")) or 0.0),
         "lowpass": _to_float(info.get("lowpass")),
         "highpass": _to_float(info.get("highpass")),
-        # FPVS-specific flag: same source as in start_preproc_audit
         "ref_applied": bool(fpvs_flag),
+        "average_reference_applied": params.get("_fpvs_average_reference_applied") is True,
         "ref_chans": ref_candidates or None,
         "reference_requested": bool(ref_candidates),
         "fpvs_initial_custom_ref": bool(fpvs_flag),
@@ -276,8 +277,11 @@ def compare_preproc(
     problems: List[str] = []
 
     # Downsample check
-    target_ds = _to_float(params.get("downsample") or params.get("downsample_rate"))
+    target_ds = _to_float(params.get("downsample_rate", params.get("downsample")))
     if target_ds and target_ds > 0:
+        native = _to_float(before.get("sfreq"))
+        if native and native > 0:
+            target_ds = min(native, target_ds)
         if abs(float(after.get("sfreq", 0.0)) - target_ds) > 0.05:
             problems.append(
                 f"downsample expected {target_ds:g} got {float(after.get('sfreq', 0.0)):.2f}"

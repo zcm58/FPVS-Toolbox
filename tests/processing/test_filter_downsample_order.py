@@ -203,3 +203,132 @@ def test_disabled_multinotch_bypasses_helper(
 
     assert processed is not None
     assert rejected == 0
+
+
+def _fail(*args, **kwargs):
+    raise OSError("injected signal stage failure")
+
+
+@pytest.mark.parametrize("op", ["initial", "average", "apply", "resample", "inactive", "wrong_rate", "wrong_length"])
+def test_required_signal_stage_failure_stops_processing(op, monkeypatch):
+    raw = _comparison_raw()
+    config = _params()
+    config.update(high_pass=None, low_pass=None, line_noise_filter_enabled=False)
+    if op == "initial":
+        monkeypatch.setattr(preprocess_module, "try_bounded_initial_reference", lambda *_: False)
+    if op in {"initial", "average"}:
+        original = raw.set_eeg_reference
+
+        def inject(**kwargs):
+            if (kwargs.get("ref_channels") == "average") == (op == "average"):
+                _fail()
+            return original(**kwargs)
+
+        monkeypatch.setattr(raw, "set_eeg_reference", inject)
+    elif op in {"apply", "inactive"}:
+        monkeypatch.setattr(raw, "apply_proj", _fail if op == "apply" else lambda **kw: raw)
+    elif op == "resample":
+        monkeypatch.setattr(preprocess_module, "resample_raw", _fail)
+    else:
+        def broken(raw, rate, **kwargs):
+            if op == "wrong_length":
+                with raw.info._unlock():
+                    raw.info["sfreq"] = rate
+            return raw
+
+        monkeypatch.setattr(preprocess_module, "resample_raw", broken)
+    result, _ = preprocess_module.perform_preprocessing(raw, config, lambda *_: None, "synthetic.bdf")
+    assert result is None
+    reason = config["_fpvs_preprocessing_error"].lower()
+    assert ("reference" if op in {"initial", "average", "apply", "inactive"} else "resampl") in reason
+
+
+def test_single_electrode_cannot_reference_itself():
+    params = dict(_params(), max_idx_keep=1, kurtosis_screening_enabled=False)
+    result, _ = preprocess_module.perform_preprocessing(_comparison_raw(), params, lambda *_: None)
+    assert result is None
+    assert "at least two" in params["_fpvs_preprocessing_error"]
+
+
+@pytest.mark.parametrize("label", ["BAD_ACQ_SKIP", "Bad_Acq_Skip boundary", "  BAD_ACQ_SKIP "])
+def test_acquisition_skip_cannot_be_processed_as_contiguous(label):
+    raw = _comparison_raw()
+    raw.set_annotations(mne.Annotations([5.0], [1.0], [label]))
+    params = _params()
+    result, _ = preprocess_module.perform_preprocessing(raw, params, lambda *_: None)
+    assert result is None
+    assert "BAD_ACQ_SKIP" in params["_fpvs_preprocessing_error"]
+
+
+@pytest.mark.parametrize("rate", [None, 512, 1024, 256, 250])
+def test_valid_downsample_or_noop_and_reference_evidence(rate):
+    raw = _comparison_raw()
+    config = dict(_params(), high_pass=None, low_pass=None, downsample_rate=rate)
+    processed, _ = preprocess_module.perform_preprocessing(raw, config, lambda *_: None)
+    assert processed is not None, config.get("_fpvs_preprocessing_error")
+    expected = min(rate or 512, 512)
+    assert processed.info["sfreq"] == expected and processed.n_times == expected * 40
+    np.testing.assert_allclose(processed.get_data(picks="eeg").mean(axis=0), 0.0, atol=1e-13)
+    from Main_App.diagnostics.audit import end_preproc_audit
+
+    audit = end_preproc_audit(processed, config, filename="synthetic.bdf")
+    assert audit["ref_applied"] and audit["ref_chans"] == ["EXG1", "EXG2"]
+    assert audit["average_reference_applied"] is True
+
+
+def test_downsample_alias_uses_same_grid_and_samples():
+    explicit = _params()
+    alias = _params()
+    del alias["downsample_rate"]
+    reference, _ = preprocess_module.perform_preprocessing(_comparison_raw(), explicit, lambda *_: None)
+    candidate, _ = preprocess_module.perform_preprocessing(_comparison_raw(), alias, lambda *_: None)
+    assert candidate.info["sfreq"] == reference.info["sfreq"] == 256
+    np.testing.assert_array_equal(candidate.get_data(), reference.get_data())
+
+
+def test_native_noop_does_not_report_an_upsample_as_missing():
+    from Main_App.diagnostics.audit import compare_preproc
+
+    before, after = {"sfreq": 250}, {"sfreq": 250}
+    assert not any("downsample" in problem for problem in compare_preproc(
+        before, after, {"downsample_rate": 256},
+    ))
+
+
+@pytest.mark.parametrize("matching_acquisition", [False, True])
+def test_requested_fir_exception_stops_even_with_matching_header(monkeypatch, matching_acquisition):
+    raw = _comparison_raw()
+    if matching_acquisition:
+        with raw.info._unlock():
+            raw.info.update(highpass=0.1, lowpass=50.0)
+    params = {**_params(), "_fpvs_fir_applied": True}
+    logs = []
+
+    def fail(*args, **kwargs):
+        raise OSError("synthetic FIR failure")
+
+    monkeypatch.setattr(preprocess_module, "filter_raw_with_prepared_fir", fail)
+    result, _ = preprocess_module.perform_preprocessing(raw, params, logs.append, "example.bdf")
+    assert result is None
+    assert params.get("_fpvs_fir_applied") is not True
+    error = params["_fpvs_preprocessing_error"]
+    for fragment in ("synthetic FIR failure", "example.bdf", "512", "256", "0.1", "50.0"):
+        assert fragment in error
+    assert not any("Downsample check" in line for line in logs)
+
+
+@pytest.mark.parametrize("edge", [float("nan"), 50 + 1e-7])
+def test_invalid_fir_edge_stops_before_resampling_even_without_notch(monkeypatch, edge):
+    def wrong_edge(raw, *args, **kwargs):
+        with raw.info._unlock():
+            raw.info.update(highpass=0.1, lowpass=edge)
+        return raw
+
+    monkeypatch.setattr(preprocess_module, "filter_raw_with_prepared_fir", wrong_edge)
+    params = dict(_params(), line_noise_filter_enabled=False)
+    logs = []
+    result, _ = perform_preprocessing(_comparison_raw(), params, logs.append)
+    assert result is None
+    assert "filtering failed" in params["_fpvs_preprocessing_error"]
+    assert not params.get("_fpvs_fir_applied")
+    assert not any("Downsample check" in line for line in logs)
