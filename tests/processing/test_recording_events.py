@@ -69,10 +69,23 @@ def test_retained_receiver_receipt_recovers_all_426_recorded_code_sample_pairs()
     assert consecutive_equal == [16663, 16679, 16764, 16780]
 
 
-@pytest.mark.parametrize("values", [[np.nan], [np.inf], [-1], [256], [1.5], [True], ["55"], [[1]]])
+@pytest.mark.parametrize("values", [
+    [np.nan], [np.inf], [-1], [256], [1.5], [True], ["55"], [[1]],
+    [55, True], [np.bool_(False), 55.0], np.ma.array([0, 55], mask=[False, True]),
+])
 def test_status_rejects_malformed_samples(values):
     with pytest.raises(RecordingEventError):
         decode_sample_status(values, sfreq=250)
+
+
+@pytest.mark.parametrize("change", [
+    {"sample": 1.5}, {"sample": 2**63}, {"code": True}, {"code": "55"}, {"code": np.ma.masked},
+])
+def test_event_rows_cannot_coerce_invalid_coordinates_or_codes(change):
+    source = decode_sample_status([55], sfreq=250)
+    event = replace(source.events[0], **change)
+    with pytest.raises(RecordingEventError):
+        replace(source, events=(event,)).as_mne_events()
 
 
 @pytest.mark.parametrize("rate", [0, -250, np.nan, np.inf, True, "250"])

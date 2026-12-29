@@ -10,6 +10,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, replace
 from decimal import Decimal, ROUND_HALF_UP
+from itertools import chain
 import math
 from numbers import Integral, Real
 import re
@@ -61,10 +62,9 @@ class CanonicalEvents:
     def as_mne_events(self) -> np.ndarray:
         """Return an independent integer (n, 3) view without edge detection."""
 
-        return np.asarray(
-            [(event.sample, 0, event.code) for event in self.events],
-            dtype=np.int64,
-        ).reshape((-1, 3))
+        if not self.events:
+            return np.empty((0, 3), dtype=np.int64)
+        return event_values_array([(e.sample, 0, e.code) for e in self.events], rows=True)
 
 
 def _finite_real(value: object, name: str) -> float:
@@ -104,6 +104,35 @@ def _grid(sfreq: float, first_samp: int, n_samples: int) -> tuple[float, int, in
     return rate, origin, count
 
 
+def event_values_array(values: Sequence | np.ndarray, *, rows: bool = False) -> np.ndarray:
+    """Reject missing and Boolean values before NumPy can promote them to codes."""
+    if type(values) is np.ndarray:
+        return values
+    if np.ma.is_masked(values):
+        raise RecordingEventError("Event samples and codes must be unmasked.")
+    try:
+        if isinstance(values, (list, tuple)):
+            cells = chain.from_iterable(values) if rows else values
+            kinds = set(map(type, cells))
+            # JSON marker triples and plain Status vectors need no dtype discovery.
+            if rows:
+                if (bool in kinds or not all(issubclass(k, (int, np.integer)) for k in kinds)
+                        or set(map(len, values)) != {3}):
+                    raise RecordingEventError("Canonical markers require triples of unmasked integers.")
+                return np.fromiter(
+                    chain.from_iterable(values), dtype=np.int64, count=3 * len(values),
+                ).reshape(-1, 3)
+            if kinds in ({int}, {float}):
+                return np.fromiter(values, dtype=np.int64 if int in kinds else np.float64, count=len(values))
+            if bool in kinds or not all(issubclass(k, (int, float, np.integer, np.floating)) for k in kinds):
+                raise RecordingEventError("Event samples and codes must be unmasked numeric scalars.")
+        return np.asarray(values)
+    except RecordingEventError:
+        raise
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise RecordingEventError("Malformed event samples or codes.") from exc
+
+
 def decode_sample_status(
     values: Sequence[float] | np.ndarray,
     *,
@@ -119,19 +148,17 @@ def decode_sample_status(
 
     if not isinstance(channel, str) or not channel.strip():
         raise RecordingEventError("Status source channel must be a nonempty name.")
-    try:
-        array = np.asarray(values)
-    except (TypeError, ValueError) as exc:
-        raise RecordingEventError("Status values must be a one-dimensional numeric array.") from exc
+    array = event_values_array(values)
     if array.ndim != 1 or array.dtype.kind not in "iuf":
         raise RecordingEventError("Status values must be a one-dimensional numeric array.")
     rate, origin, _ = _grid(sfreq, first_samp, len(array))
-    if not np.isfinite(array).all():
-        raise RecordingEventError("Status values must be finite.")
-    if np.any(array < 0) or np.any(array > 255):
-        raise RecordingEventError("Status values must be zero or codes in the range 1..255.")
-    if np.any(array != np.floor(array)):
-        raise RecordingEventError("Status values must be integer codes.")
+    if array.size and not (array.min() >= 0 and array.max() <= 255):
+        raise RecordingEventError("Status values must be finite and in the range 0..255.")
+    indices = np.flatnonzero(array != 0)
+    if array.dtype.kind == "f":
+        codes = array[indices]
+        if np.any(codes != np.floor(codes)):
+            raise RecordingEventError("Status values must be integer codes.")
     events = tuple(
         CanonicalEvent(
             source_id=f"status:{channel}:{int(index)}",
@@ -144,7 +171,7 @@ def decode_sample_status(
             duration_seconds=0.0,
             quantization_residual_seconds=0.0,
         )
-        for index in np.flatnonzero(array)
+        for index in indices
     )
     return CanonicalEvents(events, (), STATUS_DECODER_ID, EVENT_DECODER_VERSION, "status")
 
@@ -316,5 +343,5 @@ def reconcile_event_sources(
 __all__ = [
     "ANNOTATION_DECODER_ID", "CanonicalEvent", "CanonicalEvents", "EVENT_DECODER_VERSION",
     "EventAuthority", "RecordingAnnotation", "RecordingEventError", "STATUS_DECODER_ID",
-    "decode_annotation_events", "decode_sample_status", "reconcile_event_sources",
+    "decode_annotation_events", "decode_sample_status", "event_values_array", "reconcile_event_sources",
 ]

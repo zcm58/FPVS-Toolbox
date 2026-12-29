@@ -14,7 +14,24 @@ from Main_App.io.recording_events import (
     CanonicalEvents,
     RecordingEventError,
     decode_sample_status,
+    event_values_array,
 )
+
+
+def _validated_events(raw: Any, values: Any) -> np.ndarray:
+    events = event_values_array(values, rows=True)
+    if events.ndim != 2 or events.shape[1] != 3 or events.dtype.kind not in "iu":
+        raise RecordingEventError("Canonical markers must be an integer array with three columns.")
+    if events.size and (
+        np.any(events[:, 0] < raw.first_samp)
+        or np.any(events[:, 0] >= raw.first_samp + raw.n_times)
+        or np.any(events[1:, 0] <= events[:-1, 0])
+        or np.any(events[:, 1] != 0)
+        or np.any(events[:, 2] <= 0)
+        or np.any(events > np.iinfo(np.int64).max)
+    ):
+        raise RecordingEventError("Canonical markers have invalid native samples or codes.")
+    return events.astype(np.int64, copy=False)
 
 
 def canonical_recording_events(
@@ -33,19 +50,7 @@ def canonical_recording_events(
         if native_sfreq is None or float(native_sfreq) != float(raw.info["sfreq"]):
             raise RecordingEventError("Canonical markers require their original native sampling grid.")
         values = admitted.as_mne_events() if isinstance(admitted, CanonicalEvents) else admitted
-        events = np.asarray(values)
-        if events.ndim != 2 or events.shape[1] != 3 or events.dtype.kind not in "iu":
-            raise RecordingEventError("Canonical markers must be an integer array with three columns.")
-        if events.size and (
-            np.any(events[:, 0] < raw.first_samp)
-            or np.any(events[:, 0] >= raw.first_samp + raw.n_times)
-            or np.any(events[1:, 0] <= events[:-1, 0])
-            or np.any(events[:, 1] != 0)
-            or np.any(events[:, 2] <= 0)
-            or np.any(events > np.iinfo(np.int64).max)
-        ):
-            raise RecordingEventError("Canonical markers have invalid native samples or codes.")
-        return events.astype(np.int64, copy=True)
+        return _validated_events(raw, values).copy()
     if contract is None or contract.event_encoding == "edge":
         return None
     if contract.event_encoding != "sample":
@@ -99,12 +104,13 @@ def restore_canonical_event_metadata(
         or metadata.get("sha256") != _metadata_digest(payload, cache_key)
     ):
         raise RecordingEventError("Cached canonical marker metadata does not match the recording.")
-    events = np.asarray(payload.get("events"))
-    if events.size == 0 and payload.get("events") == []:
-        events = np.empty((0, 3), dtype=np.int64)
+    rows = payload.get("events")
+    if isinstance(rows, list) and not rows:
+        rows = np.empty((0, 3), dtype=np.int64)
+    # A failed restore must leave any existing marker authority intact.
+    events = _validated_events(raw, rows)
     raw._fpvs_canonical_events = events
     raw._fpvs_canonical_events_sfreq = payload["sfreq"]
-    canonical_recording_events(raw)
 
 
 __all__ = [

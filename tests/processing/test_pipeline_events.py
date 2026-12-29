@@ -74,6 +74,43 @@ def test_malformed_admitted_markers_fail_closed(events):
         canonical_recording_events(raw)
 
 
+@pytest.mark.parametrize("events", [
+    [[71, 0, True]], [[71, False, 3]], [[71, 0, 1], [75, 0, np.bool_(True)]],
+    np.ma.array([[71, 0, 3]], mask=[[False, False, True]]),
+])
+def test_canonical_events_reject_missing_or_boolean_values_before_conversion(events):
+    raw = _recording()
+    raw._fpvs_canonical_events = events
+    raw._fpvs_canonical_events_sfreq = 250.0
+    with pytest.raises(RecordingEventError):
+        canonical_recording_events(raw)
+
+
+@pytest.mark.parametrize("events", [[[71, 0, True]], [[71, 0, 3], [71, 0, 55]], [[71, 0, 3], [72]]])
+def test_invalid_cache_events_cannot_replace_existing_authority(events):
+    from Main_App.io.pipeline_events import _metadata_digest
+
+    raw = _recording()
+    expected = canonical_recording_events(raw)
+    raw._fpvs_canonical_events = expected
+    raw._fpvs_canonical_events_sfreq = 250.0
+    metadata = snapshot_canonical_event_metadata(raw, cache_key="original")
+    del metadata["sha256"]
+    metadata["events"] = events
+    metadata["sha256"] = _metadata_digest(metadata, "original")
+    with pytest.raises(RecordingEventError):
+        restore_canonical_event_metadata(raw, metadata, cache_key="original")
+    assert raw._fpvs_canonical_events is expected
+
+
+def test_canonical_triples_keep_large_numpy_integer_samples_exact():
+    origin = 2**53 + 1
+    raw = _recording(first_samp=origin)
+    raw._fpvs_canonical_events = [[np.uint64(origin), 0, np.int16(55)]]
+    raw._fpvs_canonical_events_sfreq = 250.0
+    assert canonical_recording_events(raw).tolist() == [[origin, 0, 55]]
+
+
 def test_canonical_markers_reject_changed_native_grid():
     raw = _recording()
     raw._fpvs_canonical_events = canonical_recording_events(raw)
