@@ -30,6 +30,69 @@ def _summary_map(summary_df: pd.DataFrame) -> dict[str, object]:
     return dict(zip(summary_df["Summary Item"], summary_df["Value"]))
 
 
+def test_studio_labels_remain_literal_in_stats_headers_and_values(tmp_path):
+    labels = ["=Contrast", "#NUM!", "01", "1e3"]
+    path = write_stats_ready_workbook(tmp_path / "text.xlsx", {
+        LONG_FORMAT_SHEET: pd.DataFrame({"Condition": labels, "Amplitude": [1.25] * len(labels)}),
+        WIDE_FORMAT_SHEET: pd.DataFrame([[1.25] * len(labels)], columns=labels),
+    })
+    book = load_workbook(path, read_only=True, data_only=True)
+    try:
+        rows = list(book[LONG_FORMAT_SHEET].iter_rows(min_row=2))
+        header = next(book[WIDE_FORMAT_SHEET].iter_rows())
+        assert [cell.value for cell in header] == [row[0].value for row in rows] == labels
+        assert all(cell.data_type == "s" for cell in header)
+        assert all(row[0].data_type == "s" and row[1].data_type == "n" for row in rows)
+    finally:
+        book.close()
+
+
+def test_selection_summary_keeps_semicolons_in_paths_and_identifies_missing_sources():
+    first = {"subject": "S1", "condition": "Faces", "path": "a" * 32600}
+    second = {"subject": "S2", "condition": "Faces", "path": "Study; " + "b" * 200}
+    missing = {"subject": "S3", "condition": "Faces", "path": "", "size_bytes": None}
+    rows = export_mod._canonical_method_provenance_rows({
+        "source_workbook_fingerprints": [first, second, missing],
+    })
+    key = "Selection source workbook identities"
+    chunks = [row["Value"] for row in rows if row["Summary Item"].startswith(key)]
+    assert chunks == [
+        export_mod._source_workbook_identities([first]),
+        export_mod._source_workbook_identities([second]) + "; S3::Faces (no source workbook)",
+    ]
+    with pytest.raises(ValueError, match="Excel cell length"):
+        export_mod._canonical_method_provenance_rows({
+            "source_workbook_fingerprints": [{**first, "path": "a" * 32768}],
+        })
+
+
+def test_long_selection_summary_preserves_every_source_and_weight_in_excel(tmp_path):
+    sources = [
+        {"subject": f"studio_{i:020d}", "condition": "Émotions 🧠",
+         "path": f"Visit 2/Results {i}.fpvs", "size_bytes": 123, "mtime_ns": 456}
+        for i in range(700)
+    ]
+    cells = [{"group_id": "cohort", "session_id": f"visit{i}", "condition": "Émotions",
+              "participant_count": 2, "effective_participant_weight": 0.5} for i in range(1500)]
+    rows = export_mod._canonical_method_provenance_rows({
+        "source_workbook_fingerprints": sources, "pooling_cells": cells,
+    })
+    path = write_stats_ready_workbook(
+        tmp_path / "selection.xlsx", {SELECTION_SUMMARY_SHEET: pd.DataFrame(rows)},
+    )
+    summary = pd.read_excel(path, sheet_name=SELECTION_SUMMARY_SHEET, keep_default_na=False)
+    assert summary["Summary Item"].is_unique
+    for label, text in (
+        ("Selection source workbook identities", export_mod._source_workbook_identities(sources)),
+        ("Pooling cell participant counts", export_mod._pooling_cell_counts(cells)),
+        ("Pooling cell weights", export_mod._pooling_cell_weights(cells)),
+    ):
+        chunks = summary.loc[summary["Summary Item"].str.startswith(label), "Value"]
+        assert len(chunks) > 1
+        assert all(len(chunk.encode("utf-16-le")) <= 2 * 32767 for chunk in chunks)
+        assert "; ".join(chunks) == text
+
+
 def _assert_slim_harmonic_selection_columns(selection_df: pd.DataFrame) -> None:
     assert list(selection_df.columns) == HARMONIC_SELECTION_COLUMNS
     assert "harmonic_policy" not in selection_df.columns

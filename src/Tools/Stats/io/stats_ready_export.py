@@ -476,6 +476,36 @@ def _summary_value(value: object) -> object:
     return value
 
 
+def _summary_list_rows(
+    key: str, entries: object, format_entries: Callable[[object], str],
+) -> list[dict[str, object]]:
+    """Keep long provenance lists intact across Excel's 32,767-unit cell limit."""
+    limit = 32_767
+    if not isinstance(entries, (list, tuple)):
+        return [_summary_row(key, "")]
+    chunks = []
+    parts = []
+    used = 0
+    for entry in entries:
+        if not isinstance(entry, Mapping):
+            continue
+        item = format_entries([entry])
+        units = len(item.encode("utf-16-le")) // 2
+        if units > limit:
+            raise ValueError(f"A single entry in {key} exceeds the Excel cell length limit.")
+        if used + units > limit:
+            chunks.append("; ".join(parts))
+            parts = []
+            used = 0
+        parts.append(item)
+        used += units + 2  # Reserve the separator before the next entry.
+    chunks.append("; ".join(parts))
+    return [
+        _summary_row(key if i == 1 else f"{key} (part {i})", chunk)
+        for i, chunk in enumerate(chunks, start=1)
+    ]
+
+
 def _canonical_method_provenance_rows(
     metadata: Mapping[str, object],
 ) -> list[dict[str, object]]:
@@ -514,19 +544,20 @@ def _canonical_method_provenance_rows(
             _format_sequence_cell(metadata.get("selection_electrode_mask", [])),
         ),
         _summary_row("Pooling method", metadata.get("pooling_method", "")),
-        _summary_row(
+        *_summary_list_rows(
             "Pooling cell participant counts",
-            _pooling_cell_counts(metadata.get("pooling_cells")),
+            metadata.get("pooling_cells"),
+            _pooling_cell_counts,
         ),
-        _summary_row(
+        *_summary_list_rows(
             "Pooling cell weights",
-            _pooling_cell_weights(metadata.get("pooling_cells")),
+            metadata.get("pooling_cells"),
+            _pooling_cell_weights,
         ),
-        _summary_row(
+        *_summary_list_rows(
             "Selection source workbook identities",
-            _source_workbook_identities(
-                metadata.get("source_workbook_fingerprints")
-            ),
+            metadata.get("source_workbook_fingerprints"),
+            _source_workbook_identities,
         ),
     ]
 
@@ -585,6 +616,8 @@ def _source_workbook_identities(value: object) -> str:
             f"{source.get('subject', '')}::{source.get('condition', '')} "
             f"path={source.get('path', '')}, size={source.get('size_bytes', '')}, "
             f"mtime_ns={source.get('mtime_ns', '')}"
+            if source.get("path")
+            else f"{source.get('subject', '')}::{source.get('condition', '')} (no source workbook)"
         )
         for source in sources
     )
@@ -986,7 +1019,14 @@ def _format_table_sheet(worksheet: object) -> None:
     if worksheet.max_row >= 1 and worksheet.max_column >= 1:
         worksheet.auto_filter.ref = worksheet.dimensions
     for column_index, column_cells in enumerate(worksheet.columns, start=1):
-        max_length = max(len(str(cell.value or "")) for cell in column_cells)
+        max_length = 0
+        for cell in column_cells:
+            # The data frames contain computed values and literal labels.
+            if cell.data_type in {"f", "e"}:
+                cell.data_type = "s"
+            length = len(str(cell.value or ""))
+            if length > max_length:
+                max_length = length
         worksheet.column_dimensions[get_column_letter(column_index)].width = min(
             max(max_length + 2, 14),
             72,
