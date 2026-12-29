@@ -1572,8 +1572,9 @@ def test_revised_studio_enrollment_requires_the_reviewed_visit_and_recording(tmp
         RawRegistrationPendingError, record_registered_raw_processing_completion,
         registration_tool_updates, require_registered_raw_processing_complete,
     )
+    from Main_App.processing.roi_coverage import require_current_final_release
 
-    manifest, plan, _, ledger = _registration_fixture(tmp_path, repeated=True, exclude=False)
+    manifest, plan, outcomes, ledger = _registration_fixture(tmp_path, repeated=True, exclude=False)
     visits = {}
     for n, recording in enumerate(plan.recordings, 1):
         raw = Path(recording.raw_file_identity["raw_file"])
@@ -1611,10 +1612,32 @@ def test_revised_studio_enrollment_requires_the_reviewed_visit_and_recording(tmp
     path.write_text(json.dumps(manifest), encoding="utf-8")
     assert record_registered_raw_processing_completion(tmp_path) == tuple(sorted(visits))
     require_registered_raw_processing_complete(tmp_path)
+    require_registered_raw_processing_complete(tmp_path, ledger=ledger, outcome_ledger=outcomes)
+    for field in ("studio_visit_sha256", "source_revision"):
+        saved = ledger["entries"][key].pop(field)
+        save_ledger(tmp_path, ledger)
+        with pytest.raises(RawRegistrationPendingError, match="Studio"):
+            require_registered_raw_processing_complete(tmp_path, ledger=ledger, outcome_ledger=outcomes)
+        with pytest.raises(RawRegistrationPendingError, match="Studio"):
+            require_current_final_release(tmp_path, expected_decision_fingerprint="prior")
+        ledger["entries"][key][field] = saved
+    save_ledger(tmp_path, ledger)
     completed = json.loads(path.read_bytes())
     completed["tools"]["studio_cohort"]["visits"][key]["evidence_sha256"] = "b" * 64
     with pytest.raises(RawRegistrationPendingError, match="Studio"):
         require_registered_raw_processing_complete(tmp_path, manifest=completed)
+    # A release before visit-order checks still has comparable recording metadata.
+    from Main_App.processing.raw_registration_state import require_studio_scope
+
+    del visits[key]["condition_start_codes"]
+    entry = ledger["entries"][key]
+    del entry["studio_visit_sha256"]
+    require_studio_scope(manifest, outcomes, ledger=ledger)
+    entry["source_revision"][0]["inode"] = -1
+    with pytest.raises(RawRegistrationPendingError, match="Studio"):
+        require_studio_scope(manifest, outcomes, ledger=ledger)
+    del entry["source_revision"]
+    require_studio_scope(manifest, outcomes, ledger=ledger)
 
 
 @pytest.mark.parametrize("excluded", [True, False])

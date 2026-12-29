@@ -2102,7 +2102,7 @@ def require_current_final_release(
         raise RoiCoverageGateError(
             "QC-20 final release requires a current recording-condition output ledger."
         )
-    require_studio_scope(manifest, outcomes)
+    require_studio_scope(manifest, outcomes, ledger=ledger)
     try:
         require_current_preprocessing_qc_settings(
             root, ledger=ledger,

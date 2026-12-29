@@ -669,6 +669,8 @@ task reconciles a new condition matrix before group analysis. Release
 requires the exact active roster, including when reading cached results.
 Resuming an already reconciled batch checks the visit and source approvals
 against the saved worker evidence without reopening the EEG files.
+ROI coverage and final release also check the current processing ledger after
+registration completes. Historical releases retain their available checks.
 
 Studio receipts and previous workbooks use regular files under
 `.fpvs_imports/studio`. Each parent must resolve within the project.

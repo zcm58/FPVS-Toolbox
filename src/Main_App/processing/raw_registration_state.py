@@ -205,33 +205,45 @@ def _canonical_identity_fingerprint(root: Path, identity: Mapping) -> str:
 
 
 def _studio_reviews(manifest: Mapping) -> dict[str, Mapping]:
-    from Main_App.projects.studio_cohort import selected_recording_ids
+    from Main_App.projects.studio_cohort import selected_recording_visits
 
-    selected = selected_recording_ids(manifest)
+    selected = selected_recording_visits(manifest)
     if not selected:
         return {}
-    return {
-        row["recording_id"]: row for row in manifest["tools"]["studio_cohort"]["visits"].values()
-        if row.get("recording_id") in selected
-    }
+    visits = manifest["tools"]["studio_cohort"]["visits"]
+    return {identity: visits[key] for identity, key in selected.items()}
 
 
-def _matches_studio_review(visit: Mapping, recording, entry: Mapping) -> bool:
+def _matches_studio_review(
+    visit: Mapping, entry: Mapping, *, excluded: bool, planned_raw: Mapping | None = None,
+) -> bool:
     """Compare the approved visit with frozen processing evidence, even offline."""
     from Main_App.processing.processing_ledger import excluded_before_source_admission
     from Main_App.projects.studio_recording_identity import (
         approved_bdf_revision, matches_bdf_revision, require_studio_source_hashes,
     )
 
-    raw = recording.raw_file_identity
-    if not isinstance(entry, Mapping) or visit.get("file_identity") != [raw["raw_size"], raw["raw_mtime_ns"]]:
+    if not isinstance(entry, Mapping):
         return False
+    raw = entry if planned_raw is None else planned_raw
+    # Only existing releases can predate the visit evidence. Compare any
+    # available recording evidence without requiring new fields retroactively.
+    legacy = planned_raw is None and "condition_start_codes" not in visit and "studio_visit_sha256" not in entry
+    if not legacy or ("file_identity" in visit and "raw_size" in raw and "raw_mtime_ns" in raw):
+        if visit.get("file_identity") != [raw.get("raw_size"), raw.get("raw_mtime_ns")]:
+            return False
     if excluded_before_source_admission(entry):
-        return all(cell.no_output_decision is not None for cell in recording.cells)
-    if not visit.get("evidence_sha256") or entry.get("studio_visit_sha256") != visit["evidence_sha256"]:
+        return excluded
+    if not legacy and (not visit.get("evidence_sha256") or entry.get("studio_visit_sha256") != visit["evidence_sha256"]):
         return False
+    if not isinstance(raw.get("raw_file"), str):
+        return legacy and "raw_file" not in raw
     if Path(raw["raw_file"]).suffix.lower() == ".bdf":
+        if legacy and ("bdf_change_identity" not in visit or "source_revision" not in entry):
+            return True
         return matches_bdf_revision(approved_bdf_revision(visit), entry.get("source_revision"))
+    if legacy and ("source_sha256_by_file" not in visit or "source_sha256_by_file" not in entry):
+        return True
     return entry.get("source_sha256_by_file") == require_studio_source_hashes(visit.get("source_sha256_by_file"))
 
 
@@ -274,18 +286,28 @@ def _pending_ids(root: Path, manifest: Mapping) -> tuple[str, ...]:
     return tuple(pending)
 
 
-def require_studio_scope(manifest: Mapping, outcomes, *, partial: bool = False) -> None:
+def require_studio_scope(manifest: Mapping, outcomes, *, partial: bool = False, ledger: Mapping | None = None) -> None:
     """A Single run can enroll part of the roster, never a deferred recording."""
     cohort = (manifest.get("tools") or {}).get("studio_cohort")
     if cohort is None:
         return
-    from Main_App.projects.studio_cohort import selected_recording_ids
-
-    selected = selected_recording_ids(manifest)
+    reviews = _studio_reviews(manifest)
+    selected = reviews.keys()
     processed = {cell.processing_id for cell in outcomes.cells}
     if (processed - selected or (not partial and processed != selected)
             or outcomes.expected_plan_run_id == cohort.get("previous_processing_run")):
         raise RawRegistrationPendingError("Run Batch Processing for the current reviewed Studio cohort.")
+    if ledger is None:
+        return
+    from Main_App.processing.recording_condition_outcomes import CELL_EXCLUDED
+
+    entries = ledger.get("entries")
+    admitted = {cell.processing_id for cell in outcomes.cells if cell.status != CELL_EXCLUDED}
+    for identity in processed:
+        review = reviews[identity]
+        entry = entries.get(identity, {}) if isinstance(entries, Mapping) else {}
+        if not _matches_studio_review(review, entry, excluded=identity not in admitted):
+            raise RawRegistrationPendingError(f"The reviewed Studio visit or EEG differs from processing for {identity}.")
 
 
 def require_registered_raw_processing_complete(
@@ -307,7 +329,7 @@ def require_registered_raw_processing_complete(
     if ids:
         _validate_accounting(root, current_manifest, ids, ledger=ledger, outcome_ledger=outcome_ledger)
     elif outcome_ledger is not None:
-        require_studio_scope(current_manifest, outcome_ledger)
+        require_studio_scope(current_manifest, outcome_ledger, ledger=ledger)
     return current_manifest
 
 
@@ -355,7 +377,8 @@ def _validate_accounting(
             review = reviews.get(recording.processing_id)
             if review is not None and (
                 not isinstance(entries, Mapping) or not _matches_studio_review(
-                    review, recording, entries.get(recording.processing_id, {}),
+                    review, entries.get(recording.processing_id, {}), planned_raw=recording.raw_file_identity,
+                    excluded=all(cell.no_output_decision is not None for cell in recording.cells),
                 )
             ):
                 raise RawRegistrationPendingError(
