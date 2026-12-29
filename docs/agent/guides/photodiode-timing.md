@@ -59,9 +59,15 @@ crossed the threshold before the recorded trigger.
 
 - Manual thresholds are in microvolts (µV). For a rising transition the detector
   must first see the low level, then reach the high level. Falling polarity
-  reverses the sequence. Pick limits between the observed bright and dark levels
+  reverses the sequence. A sample exactly on a threshold counts. Toolbox uses
+  the [BDF calibration](https://www.biosemi.com/faq/file_format.htm) to resolve
+  equalities in µV. Pick limits between the observed bright and dark levels
   that leave room for noise. The delay window includes both endpoints. A
   negative lower bound allows a light change before the marker.
+- Automatic detection estimates both levels from up to 16 windows of at most
+  2,048 samples each. Short recordings that fit this limit are read continuously.
+  Gaps between windows cannot establish a transition. The delay calculation
+  uses the entire recording.
 - BioSemi uses nonzero `Status` changes on the recording's sample grid, including
   an active code at sample zero. That first level can be part of an earlier
   pulse, so it stays in the report without a delay. A BrainVision stimulus

@@ -56,6 +56,32 @@ def test_bdf_sensor_gain_and_dc_offset(tmp_path, unit, physical, inverted):
     assert (match.marker_sample, match.status, match.edge_sample, match.latency_ms) == (1, "matched", 2, 1)
 
 
+@pytest.mark.parametrize(("unit", "extent"), [("V", .0004), ("mV", .4), ("uV", 400)])
+@pytest.mark.parametrize("inverted", [False, True])
+@pytest.mark.parametrize("counts_per_uv", [1, 3])
+def test_bdf_inclusive_thresholds_use_native_levels(tmp_path, unit, extent, inverted, counts_per_uv):
+    import math
+
+    # Sample 2 hits the threshold, then sample 3 exceeds it by one count.
+    digital = 400 * counts_per_uv
+    limits = (-extent, extent)
+    path = write_bdf(
+        tmp_path / "threshold.bdf", variant="BDF", eeg_names=("PD",), unit=unit,
+        record_onsets=("0",), samples_per_record=5, record_duration=".005",
+        digital_ranges={"PD": (-digital, digital)}, physical_ranges={"PD": limits[::-1] if inverted else limits},
+        signal_values={"PD": [[0, 19, 20, 21, 0]], "Status": [[0, 7, 0, 0, 0]]},
+    )
+    level = 20 / counts_per_uv
+    for threshold, edge in [(level, 2), (math.nextafter(level, math.inf), 3)]:
+        result = review_photodiode(
+            path, channel="PD", marker_code=7, low_uv=-threshold if inverted else 0.,
+            high_uv=0. if inverted else threshold, polarity="falling" if inverted else "rising",
+            min_delay_ms=0, max_delay_ms=3,
+        )
+        match, = result.matches
+        assert (match.marker_sample, match.edge_sample, match.latency_ms) == (1, edge, edge - 1)
+
+
 def test_active_bdf_code_at_recording_start_cannot_establish_light_delay(tmp_path):
     path = write_bdf(
         tmp_path / "clipped.bdf", variant="BDF", eeg_names=("PD",), record_onsets=("0",),

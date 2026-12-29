@@ -35,6 +35,30 @@ def test_disjoint_preview_windows_cannot_manufacture_transitions():
         estimate_thresholds(windows)
 
 
+@pytest.mark.parametrize("limit", [262_144, 1_000])
+def test_short_recording_uses_late_flashes_across_native_blocks(tmp_path, monkeypatch, limit):
+    from Main_App.io import photodiode_recording
+
+    # The first 2048 samples are dark. Each remaining 500-sample block
+    # contains at most one transition, but the full record has two cycles.
+    monkeypatch.setattr(photodiode_recording, "_MAX_CHANNEL_VALUES", limit)
+    marker = np.zeros(4000, dtype=int)
+    marker[[2494, 3494]] = 7
+    light = np.zeros_like(marker)
+    light[2500:3000] = light[3500:3750] = 200
+    path = write_bdf(
+        tmp_path / "late.bdf", variant="BDF", eeg_names=("Photo",), record_onsets=tuple(map(str, range(8))),
+        samples_per_record=500,
+        signal_values={"Photo": light.reshape(8, 500), "Status": marker.reshape(8, 500)},
+    )
+    result = review_photodiode(
+        path, channel="Photo", marker_code=7, polarity="rising", min_delay_ms=0, max_delay_ms=40,
+        low_uv=None, high_uv=None,
+    )
+    assert (result.low_uv, result.high_uv) == pytest.approx((50, 150))
+    assert [match.latency_ms for match in result.matches] == [12, 12]
+
+
 @pytest.mark.parametrize("polarity,sign", [("rising", 1), ("falling", -1)])
 def test_estimated_thresholds_reproduce_manual_review_on_native_source(tmp_path, polarity, sign):
     marker = np.zeros(256, dtype=int)
