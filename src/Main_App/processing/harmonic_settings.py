@@ -446,6 +446,25 @@ def _optional_positive_int(value: object) -> int | None:
     return int(number)
 
 
+def frozen_selection_matches(
+    scope: object,
+    requested: object,
+    metadata: Mapping[str, object],
+) -> bool:
+    """Require saved adaptive selections to name the exact frozen electrodes."""
+    if scope != GROUP_SIGNIFICANT_ELECTRODE_SCOPE_FROZEN:
+        return True
+    mask = metadata.get("selection_electrode_mask")
+    expected = _normalize_electrode_mask(requested)
+    return (
+        metadata.get("electrode_scope") == scope
+        and isinstance(mask, (list, tuple))
+        and bool(mask)
+        and len(mask) == len(expected)
+        and _normalize_electrode_mask(mask) == expected
+    )
+
+
 def _normalize_electrode_mask(value: object) -> tuple[str, ...]:
     if value in (None, ""):
         return ()

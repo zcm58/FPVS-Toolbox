@@ -115,6 +115,13 @@ def normalize_eligible_harmonic_orders(
         if order is None:
             raise RuntimeError("Eligible harmonic orders must be positive integers.")
         orders.add(order)
+    # Only an unspecified domain can use workbook-derived candidates.
+    if not orders:
+        raise RuntimeError(
+            "Canonical spectral eligibility contains no harmonics available for "
+            "standard local-Z selection. Regenerate the workbooks and inspect "
+            "their Spectral Eligibility sheets."
+        )
     return tuple(sorted(orders))
 
 

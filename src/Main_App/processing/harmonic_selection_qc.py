@@ -57,6 +57,7 @@ from Main_App.processing.harmonic_settings import (
     GROUP_SIGNIFICANT_POLICY_NAME,
     DVPolicySettings,
     HARMONIC_PROFILE_FIXED_ID,
+    frozen_selection_matches,
     harmonic_policy_from_preprocessing,
 )
 from Main_App.processing.canonical_harmonics import (
@@ -462,6 +463,17 @@ def _require_persisted_group_harmonic_selection(
     )
 
 
+def _check_frozen_mask(settings: DVPolicySettings, metadata: Mapping[str, object]) -> None:
+    if settings.name == GROUP_SIGNIFICANT_POLICY_NAME and not frozen_selection_matches(
+        settings.group_significant_electrode_scope,
+        settings.group_significant_selection_electrodes,
+        metadata,
+    ):
+        raise _invalid_processing_selection_error(
+            "The saved selection does not match the frozen electrode mask. Recalculate harmonics."
+        )
+
+
 def _canonical_selection_metadata(
     inputs: ProcessingHarmonicSelectionInputs,
     metadata: Mapping[str, object],
@@ -471,6 +483,7 @@ def _canonical_selection_metadata(
 ) -> dict[str, object]:
     """Return one portable metadata payload shared by every policy profile."""
 
+    _check_frozen_mask(inputs.settings, metadata)
     canonical = copy.deepcopy(dict(metadata))
     release = dict(
         final_release_metadata
@@ -908,6 +921,7 @@ def _load_processing_harmonic_selection_uncached(
             "The saved selection fingerprint does not match its metadata."
         )
 
+    _check_frozen_mask(inputs.settings, metadata)
     saved_at = str(saved.get("saved_at") or "") or None
     if inputs.settings.name != GROUP_SIGNIFICANT_POLICY_NAME:
         if profile_id != HARMONIC_PROFILE_FIXED_ID:

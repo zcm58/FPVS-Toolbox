@@ -163,7 +163,9 @@ class GroupSignificantSelectionCacheKey:
     recording_assignments: tuple[tuple[object, ...], ...] = ()
     declared_session_ids: tuple[str, ...] = ()
     eligible_harmonic_orders: tuple[int, ...] = ()
+    spectral_eligibility_method_version: str | None = None
     spectral_eligibility_fingerprint: str | None = None
+    requires_scalp_membership: bool = False
     electrode_exclusions_by_subject_condition: tuple[
         tuple[str, str, tuple[str, ...]], ...
     ] = ()
@@ -292,6 +294,7 @@ def _group_significant_selection_cache_key(
     declared_session_ids: Sequence[str] | None = None,
     oddball_frequency_hz: float | None = None,
     eligible_harmonic_orders: Sequence[int] | None = None,
+    spectral_eligibility_method_version: str = SPECTRAL_ELIGIBILITY_METHOD_VERSION,
     spectral_eligibility_fingerprint: str | None = None,
     electrode_exclusions_by_subject_condition: Mapping[
         tuple[str, str], frozenset[str]
@@ -385,6 +388,9 @@ def _group_significant_selection_cache_key(
             eligible_harmonic_orders,
             allow_unspecified=True,
         ),
+        spectral_eligibility_method_version=(
+            spectral_eligibility_method_version if eligible_harmonic_orders is not None else None
+        ),
         spectral_eligibility_fingerprint=(
             str(spectral_eligibility_fingerprint).strip()
             if spectral_eligibility_fingerprint
@@ -402,6 +408,7 @@ def _group_significant_selection_cache_key(
                 ).items()
             )
         ),
+        requires_scalp_membership=expected_scalp_channels_by_subject_condition is not None,
         expected_scalp_channels_by_subject_condition=tuple(
             sorted(
                 (
@@ -742,6 +749,16 @@ def build_group_significant_harmonic_selection(
     if cache_request is not None and _on_cache_request is not None:
         _on_cache_request(cache_request)
     _log_project_cache_warnings(cache_request, log_func)
+    # Mirror the loader's condition-first, subject-fallback precedence in
+    # the in-memory key, including a deliberately empty cell override.
+    if resolved_electrode_exclusions:
+        for subject in subjects:
+            identity = str(subject).upper()
+            if identity in resolved_electrode_exclusions:
+                for condition in conditions:
+                    resolved_condition_electrode_exclusions.setdefault(
+                        (identity, str(condition).casefold()), resolved_electrode_exclusions[identity],
+                    )
     cache_key = _group_significant_selection_cache_key(
         subjects=subjects,
         conditions=conditions,
@@ -756,12 +773,15 @@ def build_group_significant_harmonic_selection(
         declared_session_ids=declared_session_ids,
         oddball_frequency_hz=oddball_frequency_hz,
         eligible_harmonic_orders=eligible_harmonic_orders,
+        spectral_eligibility_method_version=spectral_eligibility_method_version,
         spectral_eligibility_fingerprint=spectral_eligibility_fingerprint,
         electrode_exclusions_by_subject_condition=(
             resolved_condition_electrode_exclusions
         ),
         expected_scalp_channels_by_subject_condition=(
             resolved_expected_scalp_channels
+            if expected_scalp_channels_by_subject_condition is not None
+            else None
         ),
         project_processing_signature_hash=(
             cache_request.project_processing_signature_hash
@@ -770,6 +790,29 @@ def build_group_significant_harmonic_selection(
         ),
         cache_request=cache_request if _on_cache_request is not None else None,
     )
+    # Publication binds the released coverage and spectral domain in the
+    # processing input fingerprint. Provisional and direct calls may instead
+    # override the manifest. Never take their result from the final disk slot
+    # (or let them write into it) solely because the same workbooks were used.
+    if cache_request is not None and _on_cache_request is None and (
+        electrode_exclusions_by_subject
+        or electrode_exclusions_by_subject_condition
+        or expected_scalp_channels_by_subject_condition is not None
+        or eligible_harmonic_orders is not None
+        or spectral_eligibility_fingerprint
+        or participant_group_ids
+        or declared_group_ids
+    ):
+        cache_request = cache_request.with_calculation_constraints(
+            exclusions=cache_key.electrode_exclusions_by_subject_condition,
+            scalp=cache_key.expected_scalp_channels_by_subject_condition,
+            requires_scalp_membership=cache_key.requires_scalp_membership,
+            orders=cache_key.eligible_harmonic_orders,
+            eligibility_method=cache_key.spectral_eligibility_method_version,
+            eligibility=cache_key.spectral_eligibility_fingerprint,
+            groups=cache_key.group_assignments,
+            declared_groups=cache_key.declared_group_ids,
+        )
     if force_recalculate:
         log_func(
             "Forced harmonic recalculation requested; existing in-memory and "
@@ -1455,20 +1498,9 @@ def build_group_significant_harmonic_selection(
             else ()
         ),
         recording_assignments=active_recording_assignments,
-        eligible_harmonic_orders=_normalize_eligible_harmonic_orders(
-            eligible_harmonic_orders,
-            allow_unspecified=True,
-        ),
-        spectral_eligibility_method_version=(
-            spectral_eligibility_method_version
-            if eligible_harmonic_orders is not None
-            else None
-        ),
-        spectral_eligibility_fingerprint=(
-            str(spectral_eligibility_fingerprint).strip()
-            if spectral_eligibility_fingerprint
-            else None
-        ),
+        eligible_harmonic_orders=cache_key.eligible_harmonic_orders,
+        spectral_eligibility_method_version=cache_key.spectral_eligibility_method_version,
+        spectral_eligibility_fingerprint=cache_key.spectral_eligibility_fingerprint,
     )
     selection = replace(
         selection,
@@ -2249,12 +2281,6 @@ def _plan_required_full_fft_columns(
     )
     canonical_domain = eligible_harmonic_orders is not None
     if canonical_domain:
-        if not canonical_orders:
-            raise RuntimeError(
-                "Canonical spectral eligibility contains no harmonics available for "
-                "standard local-Z selection. Regenerate the workbooks and inspect "
-                "their Spectral Eligibility sheets."
-            )
         harmonic_orders: Sequence[int] = canonical_orders
     else:
         max_limit = (

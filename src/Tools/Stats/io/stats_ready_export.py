@@ -531,15 +531,33 @@ def _canonical_method_provenance_rows(
     ]
 
 
+def _pooling_cell_label(cell: Mapping[str, object]) -> str:
+    group = cell.get("group_id", "")
+    condition = cell.get("condition", "")
+    session = cell.get("session_id")
+    if session not in (None, ""):
+        return f"{group}::{session}::{condition}"
+    return f"{group}::{condition}"
+
+
 def _pooling_cell_counts(value: object) -> str:
     if not isinstance(value, (list, tuple)):
         return ""
     cells = [cell for cell in value if isinstance(cell, Mapping)]
     return "; ".join(
-        f"{cell.get('group_id', '')}::{cell.get('condition', '')}="
-        f"{_format_number(cell.get('participant_count'))}"
+        f"{_pooling_cell_label(cell)}={_format_number(cell.get('participant_count'))}"
         for cell in cells
     )
+
+
+def _condition_weight_text(cell: Mapping[str, object]) -> str:
+    if cell.get("session_id") not in (None, ""):
+        return (
+            f"session={_format_number(cell.get('session_weight'))}, "
+            f"condition={_format_number(cell.get('task_condition_weight'))}, "
+            f"session-condition={_format_number(cell.get('condition_weight'))}"
+        )
+    return f"condition={_format_number(cell.get('condition_weight'))}"
 
 
 def _pooling_cell_weights(value: object) -> str:
@@ -548,10 +566,10 @@ def _pooling_cell_weights(value: object) -> str:
     cells = [cell for cell in value if isinstance(cell, Mapping)]
     return "; ".join(
         (
-            f"{cell.get('group_id', '')}::{cell.get('condition', '')} "
+            f"{_pooling_cell_label(cell)} "
             f"participant={_format_number(cell.get('participant_weight_within_cell'))}, "
             f"group={_format_number(cell.get('group_weight_within_condition'))}, "
-            f"condition={_format_number(cell.get('condition_weight'))}, "
+            f"{_condition_weight_text(cell)}, "
             f"effective={_format_number(cell.get('effective_participant_weight'))}"
         )
         for cell in cells

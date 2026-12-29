@@ -785,3 +785,226 @@ def test_harmonic_math_is_identical_for_companion_and_legacy_spectrum(
     assert companion.stopping_harmonics_hz == legacy.stopping_harmonics_hz
     assert companion.rows == legacy.rows
     assert companion.source_workbook_fingerprints[0]["spectral_companion"] == descriptor
+
+
+def _two_lead_project(root: Path) -> dict[str, object]:
+    """H1 passes on both leads. H2 passes only on O2 and the two-lead mean."""
+    from Main_App.projects.frequency_protocol import FrequencyProtocol
+
+    protocol = FrequencyProtocol.from_recurrence(
+        6, 5, expected_analyzed_oddball_cycles=24,
+        expected_analyzed_oddball_cycles_source="manual",
+    )
+    manifest = {
+        "schema_version": "2.1.0", "event_map": {"X": 1},
+        "frequency_protocol": protocol.to_manifest(), "preprocessing": {},
+    }
+    (root / "project.json").write_text(json.dumps(manifest), encoding="utf8")
+    path = root / "A_X_Results.xlsx"
+    amplitudes = np.full((2, 203), 50.0)
+    for target in range(24, 193, 24):
+        amplitudes[:, target - 10:target - 1] = 25.0
+        amplitudes[:, target + 2:target + 11] = 75.0
+    amplitudes[:, 24] = 110.0
+    amplitudes[1, 48] = 200.0
+    frame = pd.DataFrame(amplitudes, columns=[f"{i / 20:.4f}_Hz" for i in range(203)])
+    frame.insert(0, "Electrode", ["O1", "O2"])
+    frame.to_excel(path, sheet_name="FullFFT Amplitude (uV)", index=False)
+    return dict(
+        subjects=["A"], conditions=["X"], subject_data={"A": {"X": str(path)}},
+        base_frequency_hz=6.0, oddball_frequency_hz=1.2, rois={"R": ["O1", "O2"]},
+        expected_scalp_channels_by_subject_condition={("A", "X"): ["O1", "O2"]},
+        eligible_harmonic_orders=list(range(1, 9)), log_func=lambda _: None,
+    )
+
+
+@pytest.mark.parametrize("profile", [
+    HARMONIC_PROFILE_LEGACY_ID,
+    HARMONIC_PROFILE_SIGNIFICANT_ONLY_ID,
+    HARMONIC_PROFILE_TWO_CONSECUTIVE_FAILURES_ID,
+])
+def test_saved_mask_changes_require_fresh_selection(tmp_path: Path, profile: str) -> None:
+    kwargs = _two_lead_project(tmp_path)
+    manifest = tmp_path / "project.json"
+
+    def read(electrode: str):
+        settings = normalize_dv_policy({
+            "harmonic_selection_profile": profile,
+            "group_significant_electrode_scope": GROUP_SIGNIFICANT_ELECTRODE_SCOPE_FROZEN,
+            "group_significant_selection_electrodes": [electrode],
+        })
+        group_policy.clear_group_significant_selection_cache()
+        return build_group_significant_harmonic_selection(
+            **kwargs, project_root=tmp_path, settings=settings,
+        )
+
+    initial = read("O2")
+    assert initial.selected_harmonics_hz == [1.2, 2.4]
+    assert read("o2").selection_cache_source == "saved_project_metadata"
+    current = read("O1")
+    assert current.selected_harmonics_hz == [1.2]
+    assert current.selection_electrode_mask == ("O1",)
+    assert current.selection_cache_key != initial.selection_cache_key
+    assert read("O1").selection_cache_source == "saved_project_metadata"
+
+    # Even a matching key cannot authorize contradictory saved evidence.
+    saved = json.loads(manifest.read_text(encoding="utf8"))
+    entries = saved["tools"]["stats"]["group_significant_harmonics_cache"]["entries"]
+    entries[current.selection_cache_key]["selection_metadata"]["selection_electrode_mask"] = ["O2"]
+    manifest.write_text(json.dumps(saved), encoding="utf8")
+    assert read("O1").selection_electrode_mask == ("O1",)
+
+
+@pytest.mark.parametrize("persisted", [False, True])
+@pytest.mark.parametrize("profile", [
+    HARMONIC_PROFILE_LEGACY_ID,
+    HARMONIC_PROFILE_SIGNIFICANT_ONLY_ID,
+    HARMONIC_PROFILE_TWO_CONSECUTIVE_FAILURES_ID,
+])
+def test_subject_exclusion_changes_selection_identity(
+    tmp_path: Path, persisted: bool, profile: str,
+) -> None:
+    kwargs = _two_lead_project(tmp_path)
+    kwargs.update(
+        project_root=tmp_path if persisted else None,
+        settings=normalize_dv_policy({"harmonic_selection_profile": profile}),
+    )
+    assert build_group_significant_harmonic_selection(**kwargs).selected_harmonics_hz == [1.2, 2.4]
+    kwargs["electrode_exclusions_by_subject"] = {"A": frozenset({"O2"})}
+    if persisted:
+        group_policy.clear_group_significant_selection_cache()
+    assert build_group_significant_harmonic_selection(**kwargs).selected_harmonics_hz == [1.2]
+    assert build_group_significant_harmonic_selection(
+        **kwargs, force_recalculate=True,
+    ).selected_harmonics_hz == [1.2]
+
+
+def test_repeated_visits_are_distinct_in_pooling_summary(tmp_path: Path) -> None:
+    from dataclasses import replace
+
+    from Tools.Stats.io import stats_ready_export as report
+
+    settings = normalize_dv_policy({
+        "harmonic_selection_profile": HARMONIC_PROFILE_TWO_CONSECUTIVE_FAILURES_ID,
+    })
+    selection = build_group_significant_harmonic_selection(
+        **_two_lead_project(tmp_path), settings=settings,
+    )
+    cell, = selection.pooling_cells
+    visits = (
+        replace(cell, group_id="G", session_id="V1", session_weight=0.5),
+        replace(cell, group_id="G", session_id="V2", session_weight=0.5),
+    )
+    repeated = replace(selection, pooling_cells=visits, declared_session_ids=("V1", "V2"))
+    metadata = repeated.to_metadata()
+    assert metadata["pooling_cell_sample_sizes"] == {"G::V1::X": 1, "G::V2::X": 1}
+    assert report._pooling_cell_counts(metadata["pooling_cells"]) == "G::V1::X=1; G::V2::X=1"
+    weights = report._pooling_cell_weights(metadata["pooling_cells"])
+    assert "G::V1::X " in weights and "G::V2::X " in weights
+
+
+@pytest.mark.parametrize("change", ["condition", "technical", "scalp", "empty scalp"])
+def test_disk_cache_cannot_bypass_caller_supplied_constraints(tmp_path: Path, change: str) -> None:
+    kwargs = _two_lead_project(tmp_path)
+    kwargs.update(
+        project_root=tmp_path, settings=normalize_dv_policy(None),
+    )
+    assert build_group_significant_harmonic_selection(**kwargs).selected_harmonics_hz == [1.2, 2.4]
+    group_policy.clear_group_significant_selection_cache()
+    if change == "condition":
+        kwargs["electrode_exclusions_by_subject_condition"] = {("A", "X"): frozenset({"O2"})}
+    elif change == "technical":
+        kwargs["eligible_harmonic_orders"] = [1, 3, 4, 5, 6, 7, 8]
+    else:
+        kwargs["expected_scalp_channels_by_subject_condition"] = (
+            {("A", "X"): ["O1", "O2", "Oz"]} if change == "scalp" else {}
+        )
+        with pytest.raises(RuntimeError, match="missing|lacks"):
+            build_group_significant_harmonic_selection(**kwargs)
+        return
+    assert build_group_significant_harmonic_selection(**kwargs).selected_harmonics_hz == [1.2]
+
+
+def test_canonical_frozen_mask_validation_rejects_saved_different_electrodes() -> None:
+    from Main_App.processing.harmonic_selection_qc import _check_frozen_mask
+
+    scope = GROUP_SIGNIFICANT_ELECTRODE_SCOPE_FROZEN
+    settings = normalize_dv_policy({
+        "group_significant_electrode_scope": scope,
+        "group_significant_selection_electrodes": ["O1", "O2"],
+    })
+    evidence = {"electrode_scope": scope, "selection_electrode_mask": ["O2", "o1"]}
+    _check_frozen_mask(settings, evidence)
+    with pytest.raises(RuntimeError, match="frozen electrode mask"):
+        _check_frozen_mask(settings, {**evidence, "selection_electrode_mask": ["O2"]})
+
+
+@pytest.mark.parametrize("change", [
+    "harmonics", "columns", "bins", "mask", "missing fingerprint", "saved inputs", "summary",
+])
+def test_saved_selection_cannot_contradict_its_evidence(tmp_path: Path, change: str) -> None:
+    kwargs = _two_lead_project(tmp_path)
+    kwargs.update(project_root=tmp_path, settings=normalize_dv_policy(None))
+    original = build_group_significant_harmonic_selection(**kwargs)
+    group_policy.clear_group_significant_selection_cache()
+    path = tmp_path / "project.json"
+    saved = json.loads(path.read_text(encoding="utf8"))
+    entries = saved["tools"]["stats"]["group_significant_harmonics_cache"]["entries"]
+    entry = entries[original.selection_cache_key]
+    metadata = entry["selection_metadata"]
+    if change == "saved inputs":
+        entry["fingerprint"]["stats_settings"]["base_frequency_hz"] = 5
+    elif change == "summary":
+        entry["selected_harmonics_hz"] = [3.6]
+    elif change == "missing fingerprint":
+        del metadata["selection_fingerprint"]
+    else:
+        metadata.update({
+            "harmonics": {"selected_harmonics_hz": [3.6]},
+            "columns": {"selected_columns": ["3.6000_Hz"]},
+            "bins": {"selected_bin_indices": [72]},
+            "mask": {"selection_electrode_mask": ["O2"]},
+        }[change])
+    path.write_text(json.dumps(saved), encoding="utf8")
+    repaired = build_group_significant_harmonic_selection(**kwargs)
+    assert repaired.selection_cache_source == "computed_this_run_saved_project_metadata"
+    assert repaired.selected_harmonics_hz == [1.2, 2.4]
+    assert repaired.selection_fingerprint == original.selection_fingerprint
+    group_policy.clear_group_significant_selection_cache()
+    assert build_group_significant_harmonic_selection(**kwargs).selection_cache_source == (
+        "saved_project_metadata"
+    )
+
+
+@pytest.mark.parametrize("managed", [False, True])
+def test_eligibility_method_change_invalidates_cached_selection(tmp_path: Path, managed: bool) -> None:
+    from Main_App.processing.baker_noise_domain import BAKER_ELIGIBILITY_VERSION
+
+    kwargs = _two_lead_project(tmp_path)
+    kwargs.update(project_root=tmp_path if managed else None, settings=normalize_dv_policy(None))
+    original = build_group_significant_harmonic_selection(**kwargs)
+    if managed:
+        group_policy.clear_group_significant_selection_cache()
+    kwargs["spectral_eligibility_method_version"] = BAKER_ELIGIBILITY_VERSION
+    changed = build_group_significant_harmonic_selection(**kwargs)
+    assert changed.spectral_eligibility_method_version == BAKER_ELIGIBILITY_VERSION
+    assert changed.selection_fingerprint != original.selection_fingerprint
+    fresh = build_group_significant_harmonic_selection(**kwargs, force_recalculate=True)
+    assert changed.selection_fingerprint == fresh.selection_fingerprint
+
+
+@pytest.mark.parametrize("managed", [False, True])
+def test_empty_technical_domain_cannot_reuse_unbounded_results(
+    tmp_path: Path, managed: bool,
+) -> None:
+    kwargs = _two_lead_project(tmp_path)
+    kwargs.update(
+        project_root=tmp_path if managed else None,
+        settings=normalize_dv_policy(None),
+        eligible_harmonic_orders=None,
+    )
+    assert build_group_significant_harmonic_selection(**kwargs).selected_harmonics_hz == [1.2, 2.4]
+    kwargs["eligible_harmonic_orders"] = []
+    for forced in (False, True):
+        with pytest.raises(RuntimeError, match="contains no harmonics"):
+            build_group_significant_harmonic_selection(**kwargs, force_recalculate=forced)

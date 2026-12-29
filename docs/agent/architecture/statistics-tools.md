@@ -386,6 +386,11 @@ Rules:
   processing. Recalculation reads existing FullFFT/BCA workbooks and resumes
   selection-dependent exports; it never requires EEG preprocessing or FFT
   regeneration.
+- A saved frozen mask must name the requested electrodes. Direct calls with
+  different exclusions, scalp membership, groups or eligible orders use
+  separate cache entries. An explicitly empty domain stops before lookup.
+  Repeated-session summaries distinguish each visit within its group and
+  condition.
 - Within one processing-time adaptive selection, the memory-cache key and
   canonical metadata can use the workbook identities verified after frequency
   exclusions. Before publishing, Toolbox independently verifies the companions,

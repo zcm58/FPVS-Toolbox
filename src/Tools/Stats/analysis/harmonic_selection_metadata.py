@@ -148,7 +148,11 @@ class GroupSignificantHarmonicSelection:
             "pooling_method": self.pooling_method,
             "pooling_cells": [cell.to_metadata() for cell in self.pooling_cells],
             "pooling_cell_sample_sizes": {
-                f"{cell.group_id}::{cell.condition}": cell.participant_count
+                (
+                    f"{cell.group_id}::{cell.session_id}::{cell.condition}"
+                    if cell.session_id is not None
+                    else f"{cell.group_id}::{cell.condition}"
+                ): cell.participant_count
                 for cell in self.pooling_cells
             },
             "declared_group_ids": list(self.declared_group_ids),
