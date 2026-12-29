@@ -778,6 +778,41 @@ def validate_target_analysis_span_markers(
             )
 
 
+def marker_epoch_metadata(
+    span: Mapping[str, Any], retained: Sequence[int], raw_count: int, *,
+    n_step: int, source_plan: Mapping[str, Any], target_plan: Mapping[str, Any],
+) -> dict[str, Any]:
+    """Describe one retained epoch using the worker's exact source and target coordinates."""
+    source, target = span["source_coordinates"], span["target_coordinates"]
+    return {
+        "crop_mode": "project_marker_plan_target_grid_v2",
+        "oddball_id": span["oddball_marker_code"],
+        "occurrence_key": span["occurrence_key"],
+        "repetition_index": span["repetition_index"],
+        "n55": len(retained),
+        "first55_samp": retained[0],
+        "last55_samp": retained[-1],
+        "N_step": n_step,
+        "N_mod_step": (target["stop_sample"] - target["start_sample"]) % n_step,
+        "fallback_reason": "",
+        "marker_raw_count": raw_count,
+        "marker_retained_count": len(retained),
+        "marker_duplicate_count": raw_count - len(retained),
+        "marker_plan_fingerprint": span["marker_plan_fingerprint"],
+        "approved_span_fingerprint": span["approved_span_fingerprint"],
+        "marker_disposition": span["marker_disposition"],
+        "analysis_span_plan_version": ANALYSIS_SPAN_PLAN_VERSION,
+        "source_analysis_span_plan_fingerprint": source_plan["fingerprint"],
+        "target_analysis_span_plan_fingerprint": target_plan["fingerprint"],
+        "source_start_sample": source["start_sample"],
+        "source_stop_sample": source["stop_sample"],
+        "source_first_samp": source["first_samp"],
+        "target_start_sample": target["start_sample"],
+        "target_stop_sample": target["stop_sample"],
+        "target_first_samp": target["first_samp"],
+    }
+
+
 def validate_realized_target_analysis_span_plan(
     target_plan: Mapping[str, Any],
     *,

@@ -586,7 +586,14 @@ For every valid data object:
 - Convert averaged data to microvolts before FFT and SNR metrics.
 - Match BioSemi64 labels by unique, case-insensitive name before reordering. Other recorded geometries retain their channel names.
 - Block a partial average if an input is unusable or the retained channel lists disagree.
-- Check every approved epoch's crop, grid, marker counts, disposition and fingerprints before combining repetitions. An approved span cannot be relabeled as a legacy crop.
+- Check every approved epoch's crop, grid, marker counts, disposition and
+  fingerprints before combining repetitions. Match the worker's rows to
+  the recording's reviewed plan in condition and repetition order. Compare
+  source markers to the approved source range and the epoch event to its
+  resampled start. An approved span cannot be relabeled as a legacy crop.
+- Each legacy `55_onbin` row must cover the complete analyzed intervals
+  between oddball markers and use the recording's exact FFT step. A missing
+  value, fractional sample or fallback in one row blocks the average.
 
 Workbook sheets and column behavior must remain:
 

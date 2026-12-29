@@ -484,6 +484,26 @@ def test_inconsistent_metadata_cannot_be_hidden_by_another_valid_repetition(fiel
         _validate_target_epoch_metadata(*args)
 
 
+@pytest.mark.parametrize("key,value", [
+    ("crop_mode", None), ("crop_mode", ""), ("n55", 36), ("n55", 37.5),
+    ("first55_samp", None), ("first55_samp", .5), ("last55_samp", 2399),
+    ("N_step", 1), ("N_step", 200.25), ("N_step", True), ("N_step", None),
+    ("N_used", 2401), ("N_mod_step", 1), ("fallback_reason", "truncated"),
+])
+def test_legacy_crops_require_whole_cycles_in_every_repetition(key, value):
+    from Main_App.exports.post_process import _validate_target_epoch_metadata
+    from Main_App.processing.spectral_eligibility import SpectralEligibilityError
+
+    row = dict(crop_mode="55_onbin", n55=37, first55_samp=0, last55_samp=2400,
+               N_step=200, N_mod_step=0, N_used=2400, fallback_reason="")
+    args = (2, 2400, 20, _protocol().oddball_rate_hz)
+    assert _validate_target_epoch_metadata(pd.DataFrame([row, row]), *args) == (
+        "55_onbin", 37, 0, 2400, 200,
+    )
+    with pytest.raises(SpectralEligibilityError):
+        _validate_target_epoch_metadata(pd.DataFrame([row, {**row, key: value}]), *args)
+
+
 def test_incomplete_input_list_cannot_publish_a_partial_average(tmp_path):
     from Main_App.processing.spectral_eligibility import SpectralEligibilityError
 

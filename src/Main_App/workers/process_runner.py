@@ -75,6 +75,7 @@ from Main_App.processing.condition_interpolation_state import (
 from Main_App.processing.analysis_spans import (
     ANALYSIS_SPAN_PLAN_VERSION,
     AnalysisSpanPlanError,
+    marker_epoch_metadata,
     relative_spans_from_plan,
     restrict_source_analysis_span_plan_by_condition,
     validate_realized_target_analysis_span_plan,
@@ -1339,7 +1340,6 @@ def _run_full_pipeline_for_file(
                 start_samp = int(target_coordinates["start_relative_sample"])
                 stop_samp = int(target_coordinates["stop_relative_sample"])
                 start_samp_absolute = int(target_coordinates["start_sample"])
-                stop_samp_absolute = int(target_coordinates["stop_sample"])
                 n_used = stop_samp - start_samp
                 if n_used != expected_n:
                     raise RuntimeError(
@@ -1403,54 +1403,10 @@ def _run_full_pipeline_for_file(
 
                 rep_spans.append((start_samp, stop_samp))
                 rep_events.append([start_samp_absolute, 0, code_int])
-                rep_metadata.append(
-                    {
-                        "crop_mode": "project_marker_plan_target_grid_v2",
-                        "oddball_id": marker_code,
-                        "occurrence_key": occurrence_key,
-                        "repetition_index": repetition_index,
-                        "n55": len(retained_samples),
-                        "first55_samp": first_marker,
-                        "last55_samp": last_marker,
-                        "N_step": int(n_step),
-                        "N_mod_step": n_mod_step,
-                        "fallback_reason": "",
-                        "marker_raw_count": len(raw_samples),
-                        "marker_retained_count": len(retained_samples),
-                        "marker_duplicate_count": len(raw_samples)
-                        - len(retained_samples),
-                        "marker_plan_fingerprint": target_span.get(
-                            "marker_plan_fingerprint"
-                        ),
-                        "approved_span_fingerprint": target_span.get(
-                            "approved_span_fingerprint"
-                        ),
-                        "marker_disposition": target_span.get(
-                            "marker_disposition"
-                        ),
-                        "analysis_span_plan_version": ANALYSIS_SPAN_PLAN_VERSION,
-                        "source_analysis_span_plan_fingerprint": (
-                            source_analysis_span_plan["fingerprint"]
-                        ),
-                        "target_analysis_span_plan_fingerprint": (
-                            target_analysis_span_plan["fingerprint"]
-                        ),
-                        "source_start_sample": int(
-                            source_coordinates["start_sample"]
-                        ),
-                        "source_stop_sample": int(
-                            source_coordinates["stop_sample"]
-                        ),
-                        "source_first_samp": int(
-                            source_coordinates["first_samp"]
-                        ),
-                        "target_start_sample": start_samp_absolute,
-                        "target_stop_sample": stop_samp_absolute,
-                        "target_first_samp": int(
-                            target_coordinates["first_samp"]
-                        ),
-                    }
-                )
+                rep_metadata.append(marker_epoch_metadata(
+                    target_span, retained_samples, len(raw_samples), n_step=int(n_step),
+                    source_plan=source_analysis_span_plan, target_plan=target_analysis_span_plan,
+                ))
 
             n_ep = len(rep_spans)
             logger.debug(

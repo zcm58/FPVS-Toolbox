@@ -1474,6 +1474,7 @@ def test_run_full_pipeline_publishes_available_source_conditions(
 
     def _capture_post_export(ctx, _labels):
         captured["epochs_dict"] = ctx.preprocessed_data
+        captured["export_settings"] = ctx.settings
         ctx.export_timing_records.append(
             {"source": "post_process", "stage": "workbook_write", "elapsed_ms": 7}
         )
@@ -1606,6 +1607,28 @@ def test_run_full_pipeline_publishes_available_source_conditions(
     assert epochs.metadata["fallback_reason"].tolist() == ["", ""]
     assert epochs.metadata["occurrence_key"].tolist() == ["21:0", "21:1"]
     assert epochs.metadata["repetition_index"].tolist() == [0, 1]
+    from Main_App.exports.post_process import _reviewed_epoch_rows, _validate_target_epoch_metadata
+    from Main_App.processing.spectral_eligibility import SpectralEligibilityError
+    from Main_App.projects.frequency_protocol import normalize_frequency_protocol
+
+    settings = captured["export_settings"]
+    protocol = normalize_frequency_protocol(settings["frequency_protocol"])
+    expected = _reviewed_epoch_rows(settings, protocol, 8.)
+    assert expected == {"A": epochs.metadata.to_dict("records")}
+    args = (2, 4, 8., protocol.oddball_rate_hz)
+    identity = dict(events=epochs.events, protocol=protocol, condition_code=21, expected=expected["A"])
+    _validate_target_epoch_metadata(epochs.metadata, *args, **identity)
+    for field, value in (
+        ("oddball_id", 56), ("approved_span_fingerprint", "0" * 64),
+        ("occurrence_key", "21:0"), ("marker_disposition", "retain_full_occurrence"),
+        ("target_first_samp", 1), ("source_stop_sample", 49),
+    ):
+        changed = epochs.metadata.copy()
+        changed.loc[1, field] = value
+        with pytest.raises(SpectralEligibilityError, match="reviewed recording"):
+            _validate_target_epoch_metadata(changed, *args, **identity)
+    with pytest.raises(SpectralEligibilityError, match="epoch|Epoch"):
+        _validate_target_epoch_metadata(epochs.metadata.iloc[:1], 1, *args[1:], **identity)
     assert result["preproc_cache_status"] == "disabled"
     assert "events" in result["timings_ms"]
     assert "epochs" in result["timings_ms"]

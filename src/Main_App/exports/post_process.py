@@ -267,41 +267,151 @@ def _biosemi64_indices(names: list[str]) -> list[int]:
         raise SpectralEligibilityError(f"Missing BioSemi64 electrode {exc.args[0]}.") from exc
 
 
+def _reviewed_epoch_rows(
+    settings: dict, protocol: FrequencyProtocol, sfreq: float,
+) -> dict[str, list[dict[str, Any]]]:
+    """Index the approved repetitions once per recording, including condition exclusions."""
+    from Main_App.processing.analysis_spans import (
+        marker_epoch_metadata, restrict_source_analysis_span_plan_by_condition,
+        validate_realized_target_analysis_span_plan, validate_source_analysis_span_context,
+    )
+    from Main_App.processing.recording_job_settings import preflight_event_plan_for_file
+
+    try:
+        recording_id = settings.get("_fpvs_recording_id") or settings["_fpvs_participant_id"]
+        evidence = preflight_event_plan_for_file(Path(settings["_fpvs_source_file_path"]), settings)
+        if evidence.get("studio_visit_sha256") != settings.get("_fpvs_studio_visit_sha256"):
+            raise ValueError("Marker evidence belongs to a different Studio visit.")
+        original = validate_source_analysis_span_context(
+            event_plan_payload=evidence, event_map=evidence["condition_event_map"],
+            protocol=protocol, recording_id=recording_id,
+        )
+        source = restrict_source_analysis_span_plan_by_condition(
+            original, excluded_condition_labels=settings["_fpvs_excluded_condition_labels"],
+            exclusion_scope={"participant_id": settings["_fpvs_participant_id"], "recording_id": recording_id},
+        )
+        if source != settings["_fpvs_source_analysis_span_plan"]:
+            raise ValueError("The selected source intervals differ from preflight.")
+        target = settings["_fpvs_realized_analysis_span_plan"]
+        grid = target["target_grid"]
+        validate_realized_target_analysis_span_plan(
+            target, source_plan=source, target_sfreq_hz=sfreq,
+            target_n_times=grid["n_times"], target_first_samp=grid["first_samp"],
+        )
+        _, step, error = compute_onbin_step(sfreq, protocol.oddball_rate_hz)
+        if error or not step:
+            raise ValueError("The target rate has no locked FFT grid.")
+        occurrences = {
+            f"{item['condition_code']}:{item['repetition_index']}": item
+            for item in evidence["marker_integrity_plan"]["occurrences"]
+        }
+        rows: dict[str, list[dict[str, Any]]] = {}
+        for span in target["spans"]:
+            markers = occurrences[span["occurrence_key"]]
+            rows.setdefault(span["condition_label"], []).append(marker_epoch_metadata(
+                span, markers["retained_marker_samples"], len(markers["raw_marker_samples"]),
+                n_step=step, source_plan=source, target_plan=target,
+            ))
+        return rows
+    except (KeyError, IndexError, TypeError, ValueError, RuntimeError) as exc:
+        raise SpectralEligibilityError(f"Cannot verify reviewed epoch metadata: {exc}") from exc
+
+
 def _validate_target_epoch_metadata(
-    rows: pd.DataFrame, n_epochs: int, n_samples: int, sfreq: float, rate: Fraction,
-) -> None:
-    """Validate every retained row before reducing the metadata across repetitions."""
+    rows: pd.DataFrame, n_epochs: int, n_samples: int, sfreq: float, rate: Fraction, *,
+    events: np.ndarray | None = None, protocol: FrequencyProtocol | None = None,
+    recording_id: str | None = None, condition_code: int | None = None,
+    expected: list[dict[str, Any]] | None = None,
+) -> tuple[str, int, int, int, int]:
+    """Validate each periodic crop before reducing metadata across repetitions."""
     _, step, error = compute_onbin_step(sfreq, rate)
-    if error or not step or len(rows) != n_epochs or not rows.columns.is_unique:
+    if (error or not step or n_samples % step or len(rows) != n_epochs or not n_epochs
+            or not rows.columns.is_unique):
         raise SpectralEligibilityError("Invalid target epoch grid or metadata dimensions.")
+    if expected is not None and len(expected) != n_epochs:
+        raise SpectralEligibilityError("Epoch count disagrees with the reviewed repetitions.")
+    approved = any(key in rows for key in (
+        "approved_span_fingerprint", "marker_plan_fingerprint", "marker_disposition",
+        "target_start_sample", "source_start_sample", "occurrence_key",
+    ))
+    mode = "project_marker_plan_target_grid_v2" if approved else "55_onbin"
+    identified = "oddball_id" in rows or "occurrence_key" in rows or "repetition_index" in rows
+    if identified:
+        if (events is None or events.shape != (n_epochs, 3)
+                or not np.issubdtype(events.dtype, np.integer) or protocol is None):
+            raise SpectralEligibilityError("Missing event identity for marker-derived epochs.")
+        code = int(events[0, 2])
+        if ((condition_code is not None and code != condition_code) or np.any(events[:, 2] != code)):
+            raise SpectralEligibilityError("Epoch events disagree with the condition code.")
+        try:
+            marker = protocol.oddball_marker_code_for_condition(code, recording_id=recording_id)
+        except FrequencyProtocolError as exc:
+            raise SpectralEligibilityError(str(exc)) from exc
+    cycles = n_samples * rate / Fraction(str(sfreq))
+    source_length = None
     seen = set()
-    for row in rows.to_dict("records"):
+    occurrences = set()
+    counts, firsts, lasts = [], [], []
+    for index, row in enumerate(rows.to_dict("records")):
+        if expected is not None and any(
+            type(row.get(key)) is not type(value) or row[key] != value
+            for key, value in expected[index].items()
+        ):
+            raise SpectralEligibilityError(f"Epoch {index + 1} differs from its reviewed recording.")
+
         def integer(key: str) -> int:
             value = row.get(key)
             if (isinstance(value, bool) or not isinstance(value, (int, float))
                     or not np.isfinite(value) or int(value) != value):
-                raise SpectralEligibilityError(f"Invalid or missing {key} in approved epoch.")
+                raise SpectralEligibilityError(f"Invalid or missing {key} in marker-derived epoch.")
             return int(value)
 
-        if (row.get("crop_mode") != "project_marker_plan_target_grid_v2"
-                or integer("N_step") != step or integer("n55") < 2
+        count, first, last = integer("n55"), integer("first55_samp"), integer("last55_samp")
+        if (row.get("crop_mode") != mode or integer("N_step") != step or count < 2
+                or first >= last or row.get("fallback_reason") not in (None, "")
                 or ("N_mod_step" in row and integer("N_mod_step") != 0)
-                or row.get("fallback_reason") not in (None, "")
-                or integer("first55_samp") >= integer("last55_samp")
-                or integer("target_stop_sample") - integer("target_start_sample") != n_samples
-                or integer("source_stop_sample") <= integer("source_start_sample")
-                or row.get("marker_disposition") not in {
+                or ("N_used" in row and integer("N_used") != n_samples)):
+            raise SpectralEligibilityError("Contradictory marker-derived crop or FFT grid.")
+        if identified:
+            start = integer("target_start_sample") if approved else first
+            if integer("oddball_id") != marker or events[index, 0] != start:
+                raise SpectralEligibilityError("Epoch start or oddball code disagrees with its recording.")
+            if approved:
+                repetition = integer("repetition_index")
+                if (repetition < 0 or repetition in occurrences
+                        or row.get("occurrence_key") != f"{code}:{repetition}"):
+                    raise SpectralEligibilityError("Invalid or repeated epoch occurrence.")
+                occurrences.add(repetition)
+        counts.append(count)
+        firsts.append(first)
+        lasts.append(last)
+        if not approved:
+            if last - first < n_samples or count <= cycles:
+                raise SpectralEligibilityError("Legacy oddball markers do not cover the FFT window.")
+            continue
+        disposition = row.get("marker_disposition")
+        left, right = integer("source_start_sample"), integer("source_stop_sample")
+        if source_length is None:
+            source_length = right - left
+        if (integer("target_stop_sample") - integer("target_start_sample") != n_samples
+                or right <= left or right - left != source_length or disposition not in {
                     "complete", "automatic_clean", "retain_full_occurrence", "use_verified_contiguous_span",
                 }):
             raise SpectralEligibilityError("Contradictory approved epoch crop or disposition.")
+        if disposition != "complete" and (
+            left < first or right > last
+            or (disposition != "use_verified_contiguous_span" and left != first)
+            or (disposition != "retain_full_occurrence" and count <= cycles)
+        ):
+            raise SpectralEligibilityError("Source markers do not cover the approved epoch.")
         for grid in ("source", "target"):
             if f"{grid}_first_samp" in row and integer(f"{grid}_start_sample") < integer(f"{grid}_first_samp"):
                 raise SpectralEligibilityError(f"Epoch starts before the {grid} recording.")
-        if "marker_retained_count" in row and integer("marker_retained_count") != integer("n55"):
+        if "marker_retained_count" in row and integer("marker_retained_count") != count:
             raise SpectralEligibilityError("Contradictory approved epoch marker count.")
         if "marker_raw_count" in row or "marker_duplicate_count" in row:
             duplicates = integer("marker_duplicate_count")
-            if duplicates < 0 or integer("marker_raw_count") != integer("n55") + duplicates:
+            if duplicates < 0 or integer("marker_raw_count") != count + duplicates:
                 raise SpectralEligibilityError("Inconsistent raw and duplicate marker counts.")
         for key in ("approved_span_fingerprint", "marker_plan_fingerprint"):
             if not isinstance(row.get(key), str) or not re.fullmatch(r"[0-9a-f]{64}", row[key]):
@@ -310,6 +420,7 @@ def _validate_target_epoch_metadata(
         if identity in seen:
             raise SpectralEligibilityError("Duplicate approved epoch in one recording.")
         seen.add(identity)
+    return mode, min(counts), min(firsts), max(lasts), step
 
 
 def _amplitude_spectrum(
@@ -828,6 +939,12 @@ def post_process(app: Any, condition_labels_present: List[str]) -> None:
 
     any_results_saved = False
     current_epochs_data_source = app.preprocessed_data
+    onset_epoching = pipeline_plan.to_config()["methods"]["epoching"] == "onset_relative_linear_v1"
+    has_span_plan = any(key in app.settings for key in (
+        "_fpvs_source_analysis_span_plan", "_fpvs_realized_analysis_span_plan",
+    ))
+    reviewed_rows = None
+    recording_id = app.settings.get("_fpvs_recording_id") or app.settings.get("_fpvs_participant_id")
     evoked_plan: MarkerIntegrityPlan | None = None
     event_id_map: dict[str, int] = {}
     approved_starts: dict[str, int] = {}
@@ -982,9 +1099,9 @@ def post_process(app: Any, condition_labels_present: List[str]) -> None:
             app.log(
                 f"  Processing data object {data_idx + 1}/{len(data_list)} for '{cond_label_from_keys}'..."
             )
-            # Evoked already owns its average. Keep the per-object cleanup below
-            # and reserve the pre-load collection for the full epoch array.
-            if not is_evoked:
+            # Only lazy epochs need to load a recording here. Every object
+            # still gets its own collection on exit.
+            if not is_evoked and not data_object.preload:
                 gc.collect()
             object_started = perf_counter()
             data_eeg = None
@@ -1035,6 +1152,11 @@ def post_process(app: Any, condition_labels_present: List[str]) -> None:
                     app.log("    No good EEG channels. Skip.")
                     continue
 
+                sfreq = (
+                    data_object.info["sfreq"]
+                    if data_eeg is None
+                    else data_eeg.info["sfreq"]
+                )
                 if is_evoked:
                     if any(method.stage_id == "repetition_average" and method.implementation is not None for method in pipeline_plan.methods):
                         raise PipelineExecutionError(
@@ -1046,7 +1168,7 @@ def post_process(app: Any, condition_labels_present: List[str]) -> None:
                         else data_eeg.data
                     )
                 else:  # Epochs
-                    average_started = perf_counter()
+                    read_started = perf_counter()
                     ep_data = (
                         data_object.get_data(
                             picks=eeg_pick_indices,
@@ -1055,12 +1177,46 @@ def post_process(app: Any, condition_labels_present: List[str]) -> None:
                         if data_eeg is None
                         else data_eeg.get_data()
                     )
+                    metadata_started = perf_counter()
+                    read_seconds = metadata_started - read_started
+                    md = getattr(data_object, "metadata", None)
+                    if md is None or md.empty:
+                        raise SpectralEligibilityError("Locked FFT crop metadata is required for every epoch.")
+                    if onset_epoching:
+                        crop_mode = "onset_relative_linear_v1"
+                        if (frequency_protocol.status != "onset_only" or len(md) != len(ep_data)
+                                or list(md["crop_mode"]) != [crop_mode] * len(md)
+                                or not (md["N_used"] == ep_data.shape[-1]).all()
+                                or ep_data.shape[-1] != app.settings["onset_epoch"]["sample_count"]):
+                            raise SpectralEligibilityError("Onset-relative crop metadata does not match the configured FFT grid.")
+                        n55 = first55_samp = last55_samp = n_step = None
+                    else:
+                        if frequency_protocol.oddball_rate_hz is None:
+                            raise SpectralEligibilityError("Periodic epoch metadata requires an oddball rate.")
+                        if has_span_plan or "analysis_span_plan_version" in md:
+                            if len(data_list) != 1:
+                                raise SpectralEligibilityError("Expected one reviewed Epochs object per condition.")
+                            if reviewed_rows is None:
+                                reviewed_rows = _reviewed_epoch_rows(app.settings, frequency_protocol, sfreq)
+                        crop_mode, n55, first55_samp, last55_samp, n_step = _validate_target_epoch_metadata(
+                            md, len(ep_data), ep_data.shape[-1], sfreq, frequency_protocol.oddball_rate_hz,
+                            protocol=frequency_protocol, events=data_object.events, recording_id=recording_id,
+                            condition_code=getattr(data_object, "event_id", {}).get(cond_label_from_keys),
+                            expected=reviewed_rows.get(cond_label_from_keys, []) if reviewed_rows is not None else None,
+                        )
+                    fallback_reason = ""
+                    _log_export_timing(
+                        "epochs_metadata_crop", metadata_started, pid=pid, condition=cond_label_from_keys,
+                        object_index=data_idx + 1, extra=f"crop_mode={crop_mode}",
+                    )
+                    average_started = perf_counter() - read_seconds
                     avg_data = pipeline_plan.execute(
                         "repetition_average", _mean_epochs_float64, ep_data,
                     )
                     avg_data = _pipeline_array(
                         avg_data, shape=ep_data.shape[1:], stage="repetition_average",
                     )
+                    del ep_data
                     _log_export_timing(
                         "epochs_get_data_average",
                         average_started,
@@ -1099,22 +1255,8 @@ def post_process(app: Any, condition_labels_present: List[str]) -> None:
                         "Inconsistent EEG channels across objects. A partial average is not permitted."
                     )
 
-                sfreq = (
-                    data_object.info["sfreq"]
-                    if data_eeg is None
-                    else data_eeg.info["sfreq"]
-                )
-
-                crop_mode = "missing_locked_fft_crop"
-                n55 = None
-                first55_samp = None
-                last55_samp = None
-                n_step = None
-                fallback_reason = "legacy_epoch_path"
-
                 if is_evoked:
                     crop_started = perf_counter()
-                    recording_id = app.settings.get("_fpvs_recording_id") or app.settings.get("_fpvs_participant_id")
                     try:
                         if evoked_plan is None:
                             evoked_plan, event_id_map, approved_starts = _evoked_source_plan(
@@ -1145,86 +1287,6 @@ def post_process(app: Any, condition_labels_present: List[str]) -> None:
                         condition=cond_label_from_keys,
                         object_index=data_idx + 1,
                         extra=f"crop_mode={crop_mode}",
-                    )
-
-                if not is_evoked and getattr(data_object, "metadata", None) is not None and not data_object.metadata.empty:
-                    metadata_started = perf_counter()
-                    md = data_object.metadata
-                    crop_modes = [m for m in md.get("crop_mode", pd.Series(dtype=object)).dropna().astype(str).tolist() if m]
-                    if ("project_marker_plan_target_grid_v2" in crop_modes
-                            or "approved_span_fingerprint" in md or "marker_plan_fingerprint" in md):
-                        _validate_target_epoch_metadata(
-                            md, len(ep_data), num_times, sfreq, frequency_protocol.oddball_rate_hz,
-                        )
-                    supported_crop_modes = {
-                        "55_onbin",
-                        "project_marker_plan_target_grid_v2",
-                    }
-                    if pipeline_plan.to_config()["methods"]["epoching"] == "onset_relative_linear_v1":
-                        if (frequency_protocol.status != "onset_only" or list(md["crop_mode"]) != ["onset_relative_linear_v1"] * len(md)
-                                or not (md["N_used"] == num_times).all()
-                                or num_times != app.settings["onset_epoch"]["sample_count"]):
-                            raise ValueError("Onset-relative crop metadata does not match the configured FFT grid.")
-                        supported_crop_modes.add("onset_relative_linear_v1")
-                    unique_crop_modes = set(crop_modes)
-                    if (
-                        len(unique_crop_modes) == 1
-                        and unique_crop_modes.issubset(supported_crop_modes)
-                    ):
-                        crop_mode = next(iter(unique_crop_modes))
-                        fallback_reason = ""
-                    elif crop_modes:
-                        crop_mode = "non_55_onbin_metadata"
-                        fallback_reasons = [
-                            r
-                            for r in md.get("fallback_reason", pd.Series(dtype=object)).fillna("").astype(str).tolist()
-                            if r
-                        ]
-                        fallback_reason = "; ".join(sorted(set(fallback_reasons))) if fallback_reasons else "mixed_or_fallback_reps"
-
-                    n55_vals = md.get("n55", pd.Series(dtype=float)).dropna().tolist()
-                    if n55_vals:
-                        n55 = int(min(n55_vals))
-
-                    first_vals = md.get("first55_samp", pd.Series(dtype=float)).dropna().tolist()
-                    if first_vals:
-                        first55_samp = int(min(first_vals))
-
-                    last_vals = md.get("last55_samp", pd.Series(dtype=float)).dropna().tolist()
-                    if last_vals:
-                        last55_samp = int(max(last_vals))
-
-                    step_vals = md.get("N_step", pd.Series(dtype=float)).dropna().tolist()
-                    if step_vals:
-                        unique_steps = sorted({int(v) for v in step_vals})
-                        if len(unique_steps) > 1:
-                            raise ValueError(f"Inconsistent N_step values for {cond_label_from_keys}: {unique_steps}")
-                        n_step = unique_steps[0]
-                    _log_export_timing(
-                        "epochs_metadata_crop",
-                        metadata_started,
-                        pid=pid,
-                        condition=cond_label_from_keys,
-                        object_index=data_idx + 1,
-                        extra=f"crop_mode={crop_mode}",
-                    )
-
-                if crop_mode in {
-                    "55_onbin",
-                    "project_marker_plan_target_grid_v2",
-                }:
-                    if not n_step:
-                        raise ValueError(f"Missing N_step for 55_onbin path in condition {cond_label_from_keys}")
-                    if num_times % n_step != 0:
-                        raise ValueError(
-                            f"55_onbin data is not divisible by N_step in post_process: N={num_times}, N_step={n_step}"
-                        )
-                elif crop_mode != "onset_relative_linear_v1":
-                    raise ValueError(
-                        "Locked FFT crop required before post-processing export: "
-                        f"condition={cond_label_from_keys}, crop_mode={crop_mode}, "
-                        f"fallback_reason={fallback_reason or 'unknown'}. "
-                        "Fixed-epoch FFT fallback is disabled."
                     )
 
                 source_integrity_receipts.append(

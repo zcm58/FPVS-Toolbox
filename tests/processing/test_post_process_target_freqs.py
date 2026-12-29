@@ -253,9 +253,9 @@ def test_post_process_exports_filter_domain_and_structured_notch_hole(tmp_path) 
     metadata = pd.DataFrame(
         {
             "crop_mode": ["55_onbin"],
-            "n55": [120],
+            "n55": [121],
             "first55_samp": [0],
-            "last55_samp": [sample_count - 64],
+            "last55_samp": [sample_count],
             "N_step": [64],
             "fallback_reason": [""],
         }

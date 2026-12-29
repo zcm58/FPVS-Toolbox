@@ -158,8 +158,8 @@ def test_guided_choices_reach_normal_condition_workbook(tmp_path):
     info = mne.create_info(["Oz"], 128., ["eeg"])
     with info._unlock():
         info["highpass"], info["lowpass"] = .1, 60.
-    metadata = pd.DataFrame([dict(crop_mode="55_onbin", n55=120, first55_samp=0,
-                                  last55_samp=n-64, N_step=64, fallback_reason="")])
+    metadata = pd.DataFrame([dict(crop_mode="55_onbin", n55=121, first55_samp=0,
+                                  last55_samp=n, N_step=64, fallback_reason="")])
     epochs = mne.EpochsArray(uv[None, None, :] * 1e-6, info, metadata=metadata, verbose=False)
     app = SimpleNamespace(save_folder_path=SimpleNamespace(get=lambda: str(tmp_path)),
                           settings={"frequency_protocol": protocol, "processing_pipeline": saved["processing_pipeline"],
