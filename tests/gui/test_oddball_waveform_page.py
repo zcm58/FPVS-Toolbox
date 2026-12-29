@@ -245,3 +245,19 @@ def test_compare_rois_and_edit_condition_color(qtbot, monkeypatch):
     v.mode.setCurrentIndex(0)
     assert not v.other_roi.isVisible() and not v.conditions.checks["A"].isChecked()
     assert v.plots[0].traces["A"][0].get_color() == "#8844cc"
+
+
+def test_waveform_jobs_keep_failures_and_committed_receipts_distinct(qtbot, tmp_path):
+    def fail(cancel, progress):
+        raise MemoryError()
+
+    def committed(cancel, progress):
+        cancel.set()
+        return tmp_path / "waveforms.zip"
+
+    for fn, expected in ((fail, (None, "MemoryError")), (committed, (tmp_path / "waveforms.zip", ""))):
+        job = page.Job(fn)
+        seen = []
+        job.signals.done.connect(lambda value, error: seen.append((value, error)))
+        job.run()
+        assert seen == [expected]

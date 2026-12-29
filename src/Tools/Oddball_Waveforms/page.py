@@ -48,11 +48,11 @@ class Job(QRunnable):
 
     def run(self):
         try:
-            value = self.fn(self.cancel, self.signals.progress.emit)
             if self.cancel.is_set():
                 raise InterruptedError("Cancelled.")
+            value = self.fn(self.cancel, self.signals.progress.emit)
         except Exception as exc:
-            self.signals.done.emit(None, str(exc))
+            self.signals.done.emit(None, str(exc).strip() or type(exc).__name__)
         else:
             self.signals.done.emit(value, "")
 
@@ -260,6 +260,10 @@ class WaveformPage(QWidget):
 
     @Slot(object, str)
     def finished(self, value, error):
+        # Closing QProgressDialog itself emits canceled. Inspect the user's
+        # request first. Only the writer can cancel a publication before commit.
+        if not error and self.task != "Export waveform bundle" and self.job.cancel.is_set():
+            error = "Cancelled."
         self.progress.close()
         self.progress.deleteLater()
         self.job = None
