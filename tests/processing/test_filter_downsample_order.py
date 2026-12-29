@@ -349,6 +349,43 @@ def test_audit_distinguishes_scalp_telemetry_and_admitted_annotation_events(anno
     assert ("source=annotations act=9" if annotations else "req_stim='Status' act=9") in line
 
 
+@pytest.mark.parametrize("edge", [False, True])
+def test_fir_length_warning_uses_continuous_segments_before_downsampling(edge):
+    from Main_App.diagnostics.audit import format_audit_summary
+
+    raw, settings = _comparison_raw(), _params()
+    if edge:
+        raw.set_annotations(mne.Annotations([36], [0], ["EDGE boundary"]))
+    before = preprocess_module.begin_preproc_audit(raw, settings, "test.bdf")
+    processed, rejected = perform_preprocessing(raw, settings, lambda *_: None)
+    assert processed is not None, settings.get("_fpvs_preprocessing_error")
+    audit, problems = preprocess_module.finalize_preproc_audit(
+        before, processed, settings, "test.bdf", events_info={"n_events": 6}, n_rejected=rejected,
+    )
+    assert not problems
+    assert audit["fir_length_samples"] == 16897
+    assert audit["shortest_fir_segment_samples"] == (2048 if edge else 20480)
+    line, warning = format_audit_summary(audit)
+    assert warning == edge
+    if edge:
+        assert "test.bdf" in line and "16897" in line and "2048" in line
+
+
+@pytest.mark.parametrize("length,warn", [(8448, True), (8449, False), (8450, False)])
+def test_historical_cache_uses_original_grid_not_duration_of_analyzed_crop(length, warn):
+    from Main_App.diagnostics.audit import format_audit_summary
+
+    raw = _comparison_raw()
+    settings = dict(_params(), _fpvs_fir_applied=True, _fpvs_source_analysis_span_plan={
+        "source_grid": {"sfreq_hz": 256, "n_times": length},
+    })
+    audit, _ = preprocess_module.finalize_preproc_audit({"sfreq": 256}, raw, settings, "cached.bdf")
+    assert format_audit_summary(audit)[1] == warn
+    settings["_fpvs_fir_applied"] = False
+    audit, _ = preprocess_module.finalize_preproc_audit({"sfreq": 256}, raw, settings, "cached.bdf")
+    assert "fir_length_samples" not in audit
+
+
 def test_native_noop_does_not_report_an_upsample_as_missing():
     from Main_App.diagnostics.audit import compare_preproc
 

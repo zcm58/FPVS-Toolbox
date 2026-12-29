@@ -425,6 +425,8 @@ def format_audit_summary(
         return "[AUDIT WARNING] audit data missing", True
 
     problems = list(problems or [])
+    if audit.get("fir_length_warning"):
+        problems.append(audit["fir_length_warning"])
     if problems:
         return "[AUDIT WARNING] " + "; ".join(problems), True
 

@@ -1070,6 +1070,13 @@ electrode repairs stop that recording. Matching acquisition cutoffs alone
 cannot establish that a requested filter ran. Continuous preprocessing rejects
 `BAD_ACQ_SKIP` gaps even outside the analyzed interval.
 
+FIR filtering uses the continuous signal before downsampling and epoching.
+Compare the kernel length with the shortest segment between EDGE annotations
+on that grid. A longer kernel triggers an audit warning about edge distortion
+on both new and cached runs. Older caches without segment evidence can only
+support the whole-recording check. The warning does not change the kernel,
+epoch length or inclusion decision.
+
 Verify the sampling rate, sample count and first sample before scoring,
 including after a checkpoint hit. Onset-relative epochs keep the native
 recording grid until epoch sampling. The final average reference requires

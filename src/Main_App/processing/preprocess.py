@@ -62,6 +62,7 @@ from Main_App.processing.fft_multinotch import (
     FFT_MULTINOTCH_COMPONENT_COUNT,
     FFT_MULTINOTCH_HALF_WIDTH_HZ,
     FFT_MULTINOTCH_METHOD_VERSION,
+    _edge_contiguous_segments,
     apply_fft_multinotch,
 )
 from Main_App.processing.guarded_stim_resample import resample_raw
@@ -82,7 +83,7 @@ from Main_App.processing.prepared_kurtosis_cache import (
 )
 from Main_App.processing.prepared_fir import filter_raw_with_prepared_fir
 from Main_App.processing.temporal_filters import (
-    FIR_METHOD, FIR_TRANSITION_HZ, fir_filter_length, selected_temporal_filter, validate_recording_filter,
+    FIR_METHOD, FIR_TRANSITION_HZ, fir_filter_length, fir_requested, selected_temporal_filter, validate_recording_filter,
 )
 from Main_App.processing.condition_electrode_interpolation import (
     apply_condition_repairs,
@@ -530,6 +531,14 @@ def begin_preproc_audit(
         logger.debug("begin_preproc_audit_start_logging_failed", extra={"file": filename})
     capture = start_preproc_audit(raw, params)
     capture["file"] = filename
+    if fir_requested(params):
+        shortest = int(raw.n_times)
+        if any(label.lower().startswith("edge") for label in raw.annotations.description):
+            segments = _edge_contiguous_segments(raw)
+            if not segments:
+                raise ValueError(f"{filename} has no continuous samples available for FIR filtering.")
+            shortest = min(stop - start for start, stop in segments)
+        capture["shortest_fir_segment_samples"] = shortest
     return capture
 
 
@@ -587,6 +596,23 @@ def finalize_preproc_audit(
         fif_written=fif_written,
         n_rejected=n_rejected,
     )
+    if params.get("_fpvs_fir_applied") is True:
+        # Cache entries predating the segment measurement still have the original grid.
+        grid = (params.get("_fpvs_source_analysis_span_plan") or {}).get("source_grid", {})
+        segment = before.get("shortest_fir_segment_samples")
+        samples = segment if segment is not None else grid.get("n_times")
+        rate = before.get("sfreq") or grid.get("sfreq_hz")
+        if samples is not None and rate:
+            target = params.get("downsample_rate", params.get("downsample"))
+            length = fir_filter_length(float(rate), float(target) if target else None)
+            after.update(fir_length_samples=length, shortest_fir_segment_samples=segment)
+            if length > samples:
+                span = "a continuous segment" if segment is not None else "the recording"
+                after["fir_length_warning"] = (
+                    f"{filename} FIR filter ({length} samples) exceeds {span} "
+                    f"({samples} samples). Review possible edge distortion."
+                )
+                logger.warning(after["fir_length_warning"])
     problems = compare_preproc(before, after, params, events_info=events_info)
     if problems:
         logger.warning(
