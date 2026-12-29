@@ -571,22 +571,41 @@ def _deduplicate_exact_samples(
     return tuple(ordered), groups
 
 
+def _marker_rate_off_fft_grid(
+    samples: Sequence[int], expected_samples: int, cycles: int, every_n: int,
+) -> bool:
+    """Check the base bin over complete marker intervals in the proposed FFT window."""
+    # Even a one-cycle window needs the next marker to establish an interval.
+    end = max(1, bisect_right(samples, samples[0] + expected_samples) - 1)
+    span = samples[end] - samples[0]
+    # Estimated base bin = (end * every_n) * FFT length / measured span.
+    # Allow a sample of endpoint quantization. Flag only when the entire
+    # estimate lies more than half a bin away, using exact integer comparisons.
+    twice_target = 2 * cycles * every_n
+    twice_numerator = 2 * end * every_n * expected_samples
+    return (
+        twice_numerator < (twice_target - 1) * (span - 1)
+        or twice_numerator > (twice_target + 1) * (span + 1)
+    )
+
+
 def _contiguous_candidate_spans(
     samples: Sequence[int],
     flagged_interval_indices: Sequence[int],
     *,
     expected_samples: int,
+    expected_cycles: int,
 ) -> tuple[tuple[int, int], ...]:
-    if len(samples) < 2 or samples[-1] - samples[0] < expected_samples:
+    if len(samples) <= expected_cycles or samples[-1] - samples[0] < expected_samples:
         return ()
-    sample_to_index = {sample: index for index, sample in enumerate(samples)}
     candidates: list[tuple[int, int]] = []
-    for start_index, start in enumerate(samples):
+    for start_index in range(len(samples) - expected_cycles):
+        start = samples[start_index]
         stop = start + expected_samples
         if stop > samples[-1]:
             break
-        stop_index = sample_to_index.get(stop)
-        if stop_index is None or stop_index <= start_index:
+        stop_index = start_index + expected_cycles
+        if samples[stop_index] != stop:
             continue
         if flagged_interval_indices:
             # The interval at stop_index starts outside the candidate span.
@@ -680,6 +699,7 @@ def build_marker_integrity_plan(
         if code in marker_samples_by_code:
             marker_samples_by_code[code].append(int(row[0]))
     expected_interval_samples = sample_rate / protocol.oddball_rate_hz
+    expected_cycles = int(protocol.expected_analyzed_oddball_cycles)
     protocol_fingerprint = protocol.fingerprint
     repetition_counts: dict[int, int] = defaultdict(int)
     occurrences: list[MarkerOccurrencePlan] = []
@@ -742,6 +762,10 @@ def build_marker_integrity_plan(
             reasons.append("missing_marker_gap")
         if len(retained_samples) >= 2 and available_span < expected_samples:
             reasons.append("shorter_than_expected_analyzed_cycles")
+        if not reasons and _marker_rate_off_fft_grid(
+            retained_samples, expected_samples, expected_cycles, int(protocol.oddball_every_n),
+        ):
+            reasons.append("marker_rate_off_fft_grid")
 
         proposed_start = retained_samples[0] if retained_samples else None
         proposed_stop = (
@@ -753,6 +777,7 @@ def build_marker_integrity_plan(
             retained_samples,
             flagged_interval_indices,
             expected_samples=expected_samples,
+            expected_cycles=expected_cycles,
         )
         status = MARKER_STATUS_REVIEW_REQUIRED if reasons else MARKER_STATUS_READY
         base_payload = {
@@ -795,9 +820,7 @@ def build_marker_integrity_plan(
                 duplicate_groups=duplicate_groups,
                 intervals=intervals,
                 expected_interval_samples=expected_interval_samples,
-                expected_analyzed_cycles=int(
-                    protocol.expected_analyzed_oddball_cycles
-                ),
+                expected_analyzed_cycles=expected_cycles,
                 expected_analyzed_samples=expected_samples,
                 available_span_samples=available_span,
                 proposed_start_sample=proposed_start,

@@ -127,6 +127,27 @@ exact project rate and represented on the source sample grid.
 - A missing-gap warning is counted when a retained marker occurs more than 1.5 times the expected interval after the previous retained marker.
 - The crop helper emits `dedup_dropped:{count}`, `early_extra_markers:{count}` and `missing_55_gaps:{count}` for nonzero counts.
 
+### Marker rate and FFT alignment
+
+For an otherwise clean occurrence, preflight checks whether the recorded
+oddball intervals support the requested base bin. Let `m` be the number of
+whole intervals starting at the first oddball and ending at or before the
+proposed stop. A window shorter than the first interval uses that interval.
+For `N` analysis samples, `L` source samples across those intervals and
+one oddball every `n` images, the estimated base bin is `m × n × N / L`.
+Allow one sample of uncertainty in `L` for rounding both endpoints.
+If the entire estimate is more than half a bin from the requested base
+bin, flag `marker_rate_off_fft_grid` for review. This is a bin-alignment
+check. Markers alone cannot establish the physical display rate.
+
+A verified contiguous alternative must have the declared sample **and**
+interval counts with no flagged spacing within the span. Retaining the
+original window despite a finding requires independent evidence through
+the existing review. No target, bin, or duration is automatically changed.
+The [FPVS segmentation example](https://pmc.ncbi.nlm.nih.gov/articles/PMC6485415/)
+illustrates why nominal and delivered rates matter. The half-bin review
+rule is specific to Toolbox.
+
 ## Crop Result Behavior
 
 For each repetition, `CropResult` records:

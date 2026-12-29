@@ -237,6 +237,9 @@ def test_summary_uses_session_identity_without_exposing_empty_fields(
      "Long marker gaps: 2; about 3 markers may be missing."),
     ("early_or_extra_marker", 0, 0, 4,
      "4 marker intervals were unusually short."),
+    ("marker_rate_off_fft_grid", 0, 0, 0,
+     "Marker spacing puts the estimated base rate more than half an FFT bin from the project target. "
+     "Check the presentation log and the project frequencies before retaining this window."),
     ("future_marker_finding", 0, 0, 0,
      "The marker timing needs review before this repetition can be analyzed."),
 ])

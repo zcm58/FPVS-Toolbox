@@ -46,6 +46,14 @@ with the saved preset.
 
 ## Interpreting the choices
 
+**Marker timing.** A run can have every marker and still stimulate at a
+different rate from the analysis target. If the estimated base frequency
+falls more than half an FFT bin away after allowing for sample rounding,
+check the Studio frame schedule and independent timing evidence. Verify the
+project frequencies before retaining the window. An alternative window
+must match both the duration and number of oddball cycles.
+[Timing checks](../architecture/fft-crop-method.md#marker-rate-and-fft-alignment)
+
 **Filter slope.** A forward-backward Butterworth filter has zero phase. The
 two passes leave approximately half of a sinusoid's amplitude at a nominal
 cutoff (−6 dB). For an isolated edge, the asymptotic roll-offs for orders

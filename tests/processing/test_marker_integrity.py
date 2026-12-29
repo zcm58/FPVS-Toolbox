@@ -241,6 +241,53 @@ def test_excess_continuous_markers_do_not_trigger_review_by_count_alone() -> Non
     assert (approved.start_sample, approved.stop_sample) == (256, 30976)
 
 
+@pytest.mark.parametrize("refresh, step, review", [(60, 10, False), (60.02, 10, False),
+                                                    (59.94, 10, False), (100, 17, True), (100, 16, True)])
+def test_marker_clock_must_support_the_requested_fft_bin(refresh, step, review):
+    # Simulated 2048 Hz BioSemi samples, every seventh image, 27 analyzed cycles.
+    protocol = FrequencyProtocol.from_recurrence(
+        6, 7, expected_analyzed_oddball_cycles=27,
+        expected_analyzed_oddball_cycles_source=EXPECTED_CYCLES_SOURCE_MANUAL,
+    )
+    samples = [round(2048 * step * (7 * k - 1) / refresh) for k in range(1, 31)]
+    plan = build_marker_integrity_plan(
+        events=_events(samples), event_map={"Faces": 1}, sampling_rate_hz=2048,
+        n_times=samples[-1] + 2048, protocol=protocol,
+    )
+    occurrence, = plan.occurrences
+    assert occurrence.requires_review is review
+    if review:
+        assert occurrence.review_reasons == ("marker_rate_off_fft_grid",)
+        with pytest.raises(MarkerIntegrityError):
+            approve_clean_occurrence(occurrence)
+    else:
+        assert occurrence.review_reasons == ()
+
+
+@pytest.mark.parametrize("span, review", [(2302, True), (2303, False), (2304, False), (2399, False)])
+def test_rate_check_respects_one_sample_uncertainty_and_ignores_unused_tail(span, review):
+    # The target is bin 12. Four oddball intervals in 2304 samples imply bin 12.5.
+    samples = [100 + round(i * span / 4) for i in range(5)]
+    samples.append(samples[-1] + 820)
+    plan = build_marker_integrity_plan(
+        events=_events(samples), event_map={"Faces": 1}, sampling_rate_hz=1200,
+        n_times=4000, protocol=_protocol(),
+    )
+    assert plan.occurrences[0].requires_review is review
+
+
+@pytest.mark.parametrize("samples", [[6, 14, 22, 30], [6, 10, 14, 18, 22, 26, 30]])
+def test_equal_duration_does_not_verify_the_wrong_number_of_oddball_cycles(samples):
+    plan = _plan(samples)
+    occurrence, = plan.occurrences
+    assert not occurrence.contiguous_candidate_spans
+    assert occurrence.review_reasons == ("marker_rate_off_fft_grid",)
+    with pytest.raises(MarkerIntegrityError, match="unambiguous"):
+        _apply_review(plan, occurrence, _review_decision(
+            plan, occurrence, MARKER_DECISION_USE_CONTIGUOUS, verified_start_sample=6, verified_stop_sample=30,
+        ))
+
+
 def test_undeclared_condition_onset_combines_blocks_and_flags_the_interblock_gap() -> None:
     onsets = [(0, 24), (40000, 13), (80000, 21)]
     event_map = {"High Arousal High Valence": 24, "Condition 21": 21}

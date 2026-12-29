@@ -673,6 +673,11 @@ def marker_occurrence_review_summary(
         findings.append(f"Fewer than two distinct markers with the project's code {item.oddball_marker_code} were found.")
     if "shorter_than_expected_analyzed_cycles" in reasons:
         findings.append(f"The markers cover less than the required {duration} seconds of data.")
+    if "marker_rate_off_fft_grid" in reasons:
+        findings.append(
+            "Marker spacing puts the estimated base rate more than half an FFT bin from the project target. "
+            "Check the presentation log and the project frequencies before retaining this window."
+        )
     if item.missing_gap_count:
         gaps = "gap" if item.missing_gap_count == 1 else "gaps"
         missing = "marker" if item.estimated_missing_markers == 1 else "markers"
