@@ -26,7 +26,7 @@ from Tools.Stats.analysis.noise_utils import (
 )
 from Main_App.processing.fft_crop_utils import compute_onbin_step
 from Main_App.processing.marker_integrity import (
-    MarkerIntegrityPlan, build_marker_integrity_plan, validate_approved_marker_evidence,
+    MarkerIntegrityPlan, build_marker_integrity_plan, first_off_grid_harmonic, validate_approved_marker_evidence,
 )
 from Main_App.processing.baker_noise_domain import BAKER_TARGET_METRICS_METHOD
 from Main_App.processing.pipeline_plan import (
@@ -269,8 +269,8 @@ def _biosemi64_indices(names: list[str]) -> list[int]:
 
 def _reviewed_epoch_rows(
     settings: dict, protocol: FrequencyProtocol, sfreq: float,
-) -> dict[str, list[dict[str, Any]]]:
-    """Index the approved repetitions once per recording, including condition exclusions."""
+) -> tuple[dict[str, list[dict[str, Any]]], dict[str, tuple[int, int]]]:
+    """Index retained repetitions and the earliest affected order on the source grid."""
     from Main_App.processing.analysis_spans import (
         marker_epoch_metadata, restrict_source_analysis_span_plan_by_condition,
         validate_realized_target_analysis_span_plan, validate_source_analysis_span_context,
@@ -306,13 +306,22 @@ def _reviewed_epoch_rows(
             for item in evidence["marker_integrity_plan"]["occurrences"]
         }
         rows: dict[str, list[dict[str, Any]]] = {}
+        drift: dict[str, tuple[int, int]] = {}
         for span in target["spans"]:
             markers = occurrences[span["occurrence_key"]]
-            rows.setdefault(span["condition_label"], []).append(marker_epoch_metadata(
+            label = span["condition_label"]
+            rows.setdefault(label, []).append(marker_epoch_metadata(
                 span, markers["retained_marker_samples"], len(markers["raw_marker_samples"]),
                 n_step=step, source_plan=source, target_plan=target,
             ))
-        return rows
+            if not markers["review_reasons"]:
+                first = first_off_grid_harmonic(
+                    markers["retained_marker_samples"], markers["expected_analyzed_samples"],
+                    markers["expected_analyzed_cycles"],
+                )
+                if first is not None and (label not in drift or first < drift[label][0]):
+                    drift[label] = first, span["repetition_index"]
+        return rows, drift
     except (KeyError, IndexError, TypeError, ValueError, RuntimeError) as exc:
         raise SpectralEligibilityError(f"Cannot verify reviewed epoch metadata: {exc}") from exc
 
@@ -838,9 +847,16 @@ def _attempt_legacy_55_onbin_crop(
         matches = [matches[data_idx]]
     elif not matches or object_count != 1 or nave != len(matches):
         raise ValueError("Evoked objects do not match the recorded repetitions. Use the original Epochs.")
+    drift = None
     for item in matches:
         if item.oddball_marker_code != oddball_marker_code or item.occurrence_key not in approved_starts:
             raise ValueError(f"Evoked markers excluded or unapproved for {item.occurrence_key}: {item.review_reasons}.")
+        if not item.requires_review:
+            first = first_off_grid_harmonic(
+                item.retained_marker_samples, item.expected_analyzed_samples, item.expected_analyzed_cycles,
+            )
+            if first is not None and (drift is None or first < drift[0]):
+                drift = first, item.repetition_index
     offsets = {approved_starts[item.occurrence_key] - item.onset_sample - epoch_first for item in matches}
     if len(offsets) != 1:
         raise ValueError("Evoked repetitions have different first oddball offsets. Align the original Epochs.")
@@ -854,7 +870,7 @@ def _attempt_legacy_55_onbin_crop(
     return (
         avg_data[:, start:stop], "55_onbin", min(item.retained_marker_count for item in matches),
         min(item.retained_marker_samples[0] for item in matches),
-        max(item.retained_marker_samples[-1] for item in matches), step, "",
+        max(item.retained_marker_samples[-1] for item in matches), step, "", drift,
     )
 
 def post_process(app: Any, condition_labels_present: List[str]) -> None:
@@ -962,6 +978,7 @@ def post_process(app: Any, condition_labels_present: List[str]) -> None:
         "_fpvs_source_analysis_span_plan", "_fpvs_realized_analysis_span_plan",
     ))
     reviewed_rows = None
+    drift_by_condition = {}
     recording_id = app.settings.get("_fpvs_recording_id") or app.settings.get("_fpvs_participant_id")
     evoked_plan: MarkerIntegrityPlan | None = None
     event_id_map: dict[str, int] = {}
@@ -1109,6 +1126,7 @@ def post_process(app: Any, condition_labels_present: List[str]) -> None:
 
         for data_idx, data_object in enumerate(data_list):  # Should be one Evoked for advanced
             is_evoked = isinstance(data_object, mne.Evoked)
+            drift = None
             if not (hasattr(data_object, "info") and (is_evoked or hasattr(data_object, "get_data"))):
                 app.log(
                     f"    Item {data_idx + 1} is not a valid MNE data object. Skipping."
@@ -1215,7 +1233,10 @@ def post_process(app: Any, condition_labels_present: List[str]) -> None:
                             if len(data_list) != 1:
                                 raise SpectralEligibilityError("Expected one reviewed Epochs object per condition.")
                             if reviewed_rows is None:
-                                reviewed_rows = _reviewed_epoch_rows(app.settings, frequency_protocol, sfreq)
+                                reviewed_rows, drift_by_condition = _reviewed_epoch_rows(
+                                    app.settings, frequency_protocol, sfreq,
+                                )
+                            drift = drift_by_condition.get(cond_label_from_keys)
                         crop_mode, n55, first55_samp, last55_samp, n_step = _validate_target_epoch_metadata(
                             md, len(ep_data), ep_data.shape[-1], sfreq, frequency_protocol.oddball_rate_hz,
                             protocol=frequency_protocol, events=data_object.events, recording_id=recording_id,
@@ -1283,7 +1304,8 @@ def post_process(app: Any, condition_labels_present: List[str]) -> None:
                         condition_id = _resolve_condition_id(event_id_map, cond_label_from_keys)
                         if condition_id is None:
                             raise ValueError("No unique recording marker identifies this condition.")
-                        avg_data, crop_mode, n55, first55_samp, last55_samp, n_step, fallback_reason = _attempt_legacy_55_onbin_crop(
+                        (avg_data, crop_mode, n55, first55_samp, last55_samp, n_step,
+                         fallback_reason, drift) = _attempt_legacy_55_onbin_crop(
                             avg_data=avg_data, sfreq=float(sfreq), data_idx=data_idx,
                             condition_id=condition_id, plan=evoked_plan, approved_starts=approved_starts,
                             epoch_first=data_object.first,
@@ -1403,6 +1425,18 @@ def post_process(app: Any, condition_labels_present: List[str]) -> None:
 
                 source_file_name = os.path.basename(app.data_paths[0]) if app.data_paths else pid
                 neighbors_started = perf_counter()
+                marker_warning = ""
+                if drift is not None:
+                    first, repetition = drift
+                    for item in object_eligibility.eligible_non_presentation_targets:
+                        order = item.target.oddball_harmonic_order
+                        if order >= first:
+                            marker_warning = (
+                                f"Repetition {repetition + 1} marker spacing predicts more than half a bin "
+                                f"of drift at oddball H{order} and higher orders. Check stimulus timing."
+                            )
+                            app.log(f"Warning: {cond_label_from_keys} | {marker_warning}")
+                            break
                 fft_neighbors_rows.extend(
                     build_fft_neighbors_rows(
                         file_name=source_file_name,
@@ -1421,6 +1455,7 @@ def post_process(app: Any, condition_labels_present: List[str]) -> None:
                         last55_samp=last55_samp,
                         n_step=n_step,
                         fallback_reason=fallback_reason,
+                        marker_warning=marker_warning,
                     )
                 )
                 _log_export_timing(

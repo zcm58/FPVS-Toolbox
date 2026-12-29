@@ -140,6 +140,14 @@ If the entire estimate is more than half a bin from the requested base
 bin, flag `marker_rate_off_fft_grid` for review. This is a bin-alignment
 check. Markers alone cannot establish the physical display rate.
 
+Drift scales with harmonic order. Even when the base passes, export checks
+the original marker intervals of automatically approved repetitions. The
+log and `FFT and neighbors` identify the earliest eligible non-presentation
+harmonic over the same limit and the contributing repetition. This warning
+does not change harmonic selection, bins or the noise estimate. Published
+[FPVS work](https://pmc.ncbi.nlm.nih.gov/articles/PMC8463833/) illustrates
+why residual leakage matters.
+
 A verified contiguous alternative must have the declared sample **and**
 interval counts with no flagged spacing within the span. Retaining the
 original window despite a finding requires independent evidence through

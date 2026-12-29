@@ -574,22 +574,21 @@ def _deduplicate_exact_samples(
     return tuple(ordered), groups
 
 
-def _marker_rate_off_fft_grid(
-    samples: Sequence[int], expected_samples: int, cycles: int, every_n: int,
-) -> bool:
-    """Check the base bin over complete marker intervals in the proposed FFT window."""
+def first_off_grid_harmonic(
+    samples: Sequence[int], expected_samples: int, cycles: int,
+) -> int | None:
+    """First oddball order certainly over half a bin away, allowing endpoint rounding."""
     # Even a one-cycle window needs the next marker to establish an interval.
-    end = max(1, bisect_right(samples, samples[0] + expected_samples) - 1)
+    end = bisect_right(samples, samples[0] + expected_samples, lo=2) - 1
     span = samples[end] - samples[0]
-    # Estimated base bin = (end * every_n) * FFT length / measured span.
-    # Allow a sample of endpoint quantization. Flag only when the entire
-    # estimate lies more than half a bin away, using exact integer comparisons.
-    twice_target = 2 * cycles * every_n
-    twice_numerator = 2 * end * every_n * expected_samples
-    return (
-        twice_numerator < (twice_target - 1) * (span - 1)
-        or twice_numerator > (twice_target + 1) * (span + 1)
-    )
+    # At H1, the estimated bin is end * expected_samples / (span ± 1).
+    # Use the endpoint closest to the nominal bin, then scale by harmonic order.
+    residual = end * expected_samples - cycles * span
+    excess = abs(residual) - cycles
+    if excess <= 0:
+        return None
+    nearest_span = span + 1 if residual > 0 else span - 1
+    return nearest_span // (2 * excess) + 1
 
 
 def _contiguous_candidate_spans(
@@ -783,10 +782,10 @@ def build_marker_integrity_plan(
             reasons.append("missing_marker_gap")
         if len(retained_samples) >= 2 and available_span < expected_samples:
             reasons.append("shorter_than_expected_analyzed_cycles")
-        if not reasons and _marker_rate_off_fft_grid(
-            retained_samples, expected_samples, expected_cycles, int(protocol.oddball_every_n),
-        ):
-            reasons.append("marker_rate_off_fft_grid")
+        if not reasons:
+            first = first_off_grid_harmonic(retained_samples, expected_samples, expected_cycles)
+            if first is not None and first <= int(protocol.oddball_every_n):
+                reasons.append("marker_rate_off_fft_grid")
 
         proposed_start = retained_samples[0] if retained_samples else None
         proposed_stop = (

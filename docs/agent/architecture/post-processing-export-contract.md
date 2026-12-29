@@ -769,7 +769,8 @@ The `FFT and neighbors` sheet uses these columns in this exact order:
 The target label uses the project oddball rate, for example `1.2Hz` or
 `0.3Hz`. Neighbor amplitudes are exported for +/-11 FFT bins around the target
 bin, excluding the center bin. Out-of-range neighbor bins are `NaN` and set a
-warning string.
+warning string. The same field preserves any [marker alignment warning](fft-crop-method.md#marker-rate-and-fft-alignment)
+for the contributing repetitions of this FFT input.
 
 `build_fft_neighbors_rows(...)` returns one row per electrode/channel. It resolves `k0` by the exact target-bin formula, records `fs`, `N`, `T_sec`, `df_hz`, and crop metadata, and raises if the target frequency is not exactly on an FFT bin. It must not fall back to the nearest frequency bin. `crop_mode` must be `55_onbin` and `N_step` must be present; fixed-epoch FFT fallback is not valid for normal post-export.
 

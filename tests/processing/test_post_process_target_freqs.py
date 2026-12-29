@@ -315,6 +315,7 @@ def test_post_process_exports_filter_domain_and_structured_notch_hole(tmp_path) 
     ("condition", "studio_boundary", "unresolved occurrences"),
     ("condition", "wrong_visit", "different Studio visit"),
     ("condition", "reviewed", None),
+    ("condition", "drift", None),
     ("condition", "misaligned", "different first oddball offsets"),
     ("condition", "late", "do not cover"),
 ])
@@ -354,7 +355,11 @@ def test_evoked_export_uses_the_recorded_oddball_grid(
         *[[sample, 0, marker_code] for sample in range(64, sample_count + 65, 64)],
     ], dtype=np.int64)
     count = sample_count + 65
-    if case == "one_short":
+    if case == "drift":
+        # Five samples of drift across 119 intervals. H5 still supports the base bin.
+        events[2:, 0] += np.rint(np.arange(121) * 5 / 119).astype(int)
+        count = int(events[-1, 0]) + 1
+    elif case == "one_short":
         events = events[:-1]
     elif case == "missing":
         events = np.delete(events, 42, axis=0)
@@ -379,6 +384,7 @@ def test_evoked_export_uses_the_recorded_oddball_grid(
         return result
 
     monkeypatch.setattr(module, "_attempt_legacy_55_onbin_crop", capture_crop)
+    messages = []
     app = SimpleNamespace(
         save_folder_path=SimpleNamespace(get=lambda: str(tmp_path)),
         settings={
@@ -389,7 +395,7 @@ def test_evoked_export_uses_the_recorded_oddball_grid(
         preprocessed_data={"Condition A": [evoked]},
         data_paths=[str(tmp_path / "P01.bdf")],
         validated_params={"event_id_map": {"Condition A": 1}},
-        log=lambda _message: None,
+        log=messages.append,
     )
 
     if case == "missing_repeat":
@@ -418,7 +424,11 @@ def test_evoked_export_uses_the_recorded_oddball_grid(
 
     post_process(app, ["Condition A"])
     assert crop_calls == [(marker_code, 64, (1, sample_count))]
-    assert len(list(tmp_path.rglob("*.fpvs"))) == 1
+    result, = tmp_path.rglob("*.fpvs")
+    warning = "marker spacing predicts more than half a bin of drift at oddball H8"
+    assert any(warning in message for message in messages) == (case == "drift")
+    neighbors = read_condition_sheet(result, sheet_name="FFT and neighbors")
+    assert (warning in str(neighbors.at[0, "warning"])) == (case == "drift")
 
 
 @pytest.mark.parametrize("identity", [None, "UNREGISTERED"])

@@ -264,6 +264,13 @@ def test_marker_clock_must_support_the_requested_fft_bin(refresh, step, review):
         assert occurrence.review_reasons == ()
 
 
+@pytest.mark.parametrize("refresh, first", [(60, None), (59.94, 8), (60.06, 8)])
+def test_rounded_source_markers_can_support_the_base_but_miss_higher_orders(refresh, first):
+    # A 60 s window, 600 Hz recording, ten frames per image, every fifth image.
+    samples = [round((5 * i + 4) * 6000 / refresh) for i in range(76)]
+    assert marker_module.first_off_grid_harmonic(samples, 36000, 72) == first
+
+
 @pytest.mark.parametrize("span, review", [(2302, True), (2303, False), (2304, False), (2399, False)])
 def test_rate_check_respects_one_sample_uncertainty_and_ignores_unused_tail(span, review):
     # The target is bin 12. Four oddball intervals in 2304 samples imply bin 12.5.

@@ -1613,7 +1613,8 @@ def test_run_full_pipeline_publishes_available_source_conditions(
 
     settings = captured["export_settings"]
     protocol = normalize_frequency_protocol(settings["frequency_protocol"])
-    expected = _reviewed_epoch_rows(settings, protocol, 8.)
+    expected, drift = _reviewed_epoch_rows(settings, protocol, 8.)
+    assert not drift
     assert expected == {"A": epochs.metadata.to_dict("records")}
     args = (2, 4, 8., protocol.oddball_rate_hz)
     identity = dict(events=epochs.events, protocol=protocol, condition_code=21, expected=expected["A"])

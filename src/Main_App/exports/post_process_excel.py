@@ -271,6 +271,7 @@ def build_fft_neighbors_rows(
     last55_samp: Optional[int] = None,
     n_step: Optional[int] = None,
     fallback_reason: str = "",
+    marker_warning: str = "",
 ) -> List[Dict[str, Any]]:
     """Build per-channel FFT neighbor rows (±11 bins, excluding center bin)."""
     rows: List[Dict[str, Any]] = []
@@ -330,7 +331,7 @@ def build_fft_neighbors_rows(
             "N_step": int(n_step) if n_step is not None else np.nan,
             "N_mod_step": n_mod_step,
             "fallback_reason": "",
-            "warning": "",
+            "warning": marker_warning,
         }
         out_of_bounds = []
         for offset in NEIGHBOR_OFFSETS:
@@ -343,7 +344,8 @@ def build_fft_neighbors_rows(
                 out_of_bounds.append(offset)
         if out_of_bounds:
             row["warning"] = (
-                "neighbor bins out of range: "
+                (marker_warning + " " if marker_warning else "")
+                + "neighbor bins out of range: "
                 + ",".join(str(offset) for offset in out_of_bounds)
             )
         rows.append(row)
