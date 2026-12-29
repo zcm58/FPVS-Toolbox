@@ -759,11 +759,20 @@ def require_pre_review_readiness(
                     reason = str(
                         receipt.get("reason") or "No retained condition data reached export"
                     )
-            details.append(f"{cell.processing_id}/{cell.condition_label}: {reason}")
+            label = f"{cell.processing_id}/{cell.condition_label}"
+            if cell.participant_id != cell.processing_id:
+                label = f"Participant {cell.participant_id} ({label})"
+            details.append(f"{label}: {reason}")
+        scope = (
+            'choose "This recording" for the affected visit. Use "Participant (all visits)" '
+            "only if the exclusion applies to every visit"
+            if any(cell.participant_id != cell.processing_id for cell in blocked)
+            else "record a participant-condition exclusion"
+        )
         recovery = (
-            " If a condition was intentionally absent or removed, record a "
-            "participant-condition exclusion and rerun processing. Otherwise, "
-            "check its condition-start triggers and the earlier processing log."
+            f" If a condition was intentionally absent or removed, {scope}. "
+            "Rerun processing after saving the exclusion. For unexpected gaps, "
+            "check the condition-start triggers and the earlier processing log."
             if has_missing_input
             else ""
         )

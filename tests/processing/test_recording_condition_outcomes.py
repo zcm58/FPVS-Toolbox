@@ -298,8 +298,14 @@ def test_missing_condition_input_explains_absence_without_releasing_it(
         require_pre_review_readiness(outcomes)
     message = str(caught.value)
     assert "P01__visit_1/Faces" in message
-    assert "participant-condition exclusion" in message
+    assert "Participant P01" in message
+    assert "This recording" in message
+    assert "Participant (all visits)" in message
     assert "condition-start triggers" in message
+    single = replace(outcomes, cells=(replace(outcomes.cells[0], participant_id="P01__visit_1"),))
+    with pytest.raises(RecordingConditionOutcomeError, match="participant-condition exclusion") as legacy:
+        require_pre_review_readiness(single)
+    assert "all visits" not in str(legacy.value)
     if occurrence_count == 0:
         assert "no condition occurrence was planned" in message
     else:
