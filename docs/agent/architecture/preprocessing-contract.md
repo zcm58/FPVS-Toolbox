@@ -469,6 +469,10 @@ result includes `timings_ms` and `preproc_cache_status` so users can compare
 first-run and cache-hit runtimes.
 
 The preprocessed Raw cache version is `preprocessed-raw-v14-float64-fif`.
+The key includes the revision of each original recording file. The worker
+checks those revisions again after loading or preprocessing. The cache
+records the revision of every generated FIF part and checks the full list
+on read. Successful cache reads and writes validate electrode geometry once.
 It writes double-precision FIF samples for ordinary and condition-repaired
 recordings. Older disposable entries miss and rebuild when the recording next
 runs. Existing published outputs retain their normal incremental ledger

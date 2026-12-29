@@ -29,6 +29,7 @@ from typing import Any, Callable, Dict, List, Mapping, Optional, Tuple
 import Main_App.processing.preprocess as backend_preprocess
 from Main_App.diagnostics import log_router
 from Main_App.diagnostics.crash_reporting import report_failure
+from Main_App.io.recording_sources import recording_revision
 from Main_App.projects.studio_recording_identity import (
     STUDIO_SOURCE_APPROVALS_KEY,
     read_project_studio_source_approvals,
@@ -721,7 +722,9 @@ def _run_full_pipeline_for_file(
             settings[STUDIO_SOURCE_APPROVALS_KEY] = read_project_studio_source_approvals(project_root)
         logger.debug("[PIPELINE STAGE] file=%s stage=cache_lookup_start", file_path.name)
         section_started = time.perf_counter()
+        source_revision = recording_revision(file_path)
         raw_proc, audit_before, n_rejected, cache_status = _load_preprocessed_cache(
+            source_revision=source_revision,
             file_path=file_path,
             settings=settings,
             project_root=project_root,
@@ -1099,7 +1102,10 @@ def _run_full_pipeline_for_file(
             )
 
             section_started = time.perf_counter()
+            if recording_revision(file_path) != source_revision:
+                raise RuntimeError(f"{file_path.name} changed during preprocessing. Refresh Processing.")
             cache_status = _store_preprocessed_cache(
+                source_revision=source_revision,
                 raw=raw_proc,
                 file_path=file_path,
                 settings=settings,
@@ -1122,10 +1128,16 @@ def _run_full_pipeline_for_file(
             gc.collect()
         elif audit_before is None:
             raise RuntimeError("preprocessed cache hit missing audit metadata")
+        elif recording_revision(file_path) != source_revision:
+            raise RuntimeError(f"{file_path.name} changed during cache lookup. Refresh Processing.")
 
         if _WORKER_ADMISSION is not None:
             _WORKER_ADMISSION.before_tail(raw_proc)
-        geometry_identity = _attach_processed_geometry(raw_proc, settings)
+        # A successful read or write just validated this Raw and recorded its geometry.
+        geometry_identity = (
+            settings["_fpvs_geometry"] if cache_status in {"hit", "stored"}
+            else _attach_processed_geometry(raw_proc, settings)
+        )
         settings["_fpvs_geometry"] = geometry_identity
         settings["_fpvs_retained_scalp_channels"] = list(
             geometry_identity["retained_scalp_channels"]

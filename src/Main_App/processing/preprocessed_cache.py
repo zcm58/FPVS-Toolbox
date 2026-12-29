@@ -24,6 +24,7 @@ from Main_App.io.pipeline_events import (
     restore_canonical_event_metadata,
     snapshot_canonical_event_metadata,
 )
+from Main_App.io.recording_sources import companion_identity, file_revision, recording_revision
 from Main_App.io.safe_file import regular_file_info
 from Main_App.processing.analysis_spans import (
     AnalysisSpanPlanError,
@@ -172,6 +173,7 @@ def preprocessed_cache_payload(
     mne_version: str,
     frequency_protocol: FrequencyProtocol | None = None,
     event_map: Mapping[str, int] | None = None,
+    source_revision: list[dict[str, object]] | None = None,
 ) -> Dict[str, object]:
     pipeline_identity = pipeline_fingerprint_payload(settings)
     if repairs := pipeline_identity.get(MANUAL_INTERPOLATION_KEY):
@@ -282,7 +284,6 @@ def preprocessed_cache_payload(
             "version": CONDITION_INTERPOLATION_VERSION,
             "requests": condition_requests,
         }
-    from Main_App.io.recording_sources import companion_identity
     acquisition_identity = cache_acquisition_identity(settings)
     if acquisition_identity is not None:
         relevant_settings["acquisition"] = acquisition_identity
@@ -295,6 +296,7 @@ def preprocessed_cache_payload(
         "source_path": str(file_path.resolve()),
         "source_size": int(stat.st_size),
         "source_mtime_ns": int(stat.st_mtime_ns),
+        "source_revision": recording_revision(file_path) if source_revision is None else source_revision,
         "loader_profile": {
             "bdf_first_n_channels": channel_limit,
             "ref_channels": [
@@ -384,6 +386,22 @@ def prune_stale_preprocessed_cache(
     return pruned
 
 
+def _fif_revisions(raw_path: Path, parts) -> list[dict[str, object]]:
+    """Bind all MNE parts to the sidecar without rereading the EEG payload."""
+    revisions = []
+    for index, part in enumerate(parts):
+        expected = raw_path if index == 0 else raw_path.with_name(f"{raw_path.stem}-{index}.fif")
+        if Path(part).absolute() != expected.absolute():
+            raise ValueError("Unexpected split FIF cache file.")
+        stat = regular_file_info(expected)
+        if stat is None:
+            raise FileNotFoundError(expected)
+        revisions.append(file_revision(expected, stat))
+    if not revisions:
+        raise ValueError("Missing preprocessed FIF cache file.")
+    return revisions
+
+
 def load_preprocessed_cache(
     *,
     file_path: Path,
@@ -392,6 +410,7 @@ def load_preprocessed_cache(
     mne_module: Any,
     frequency_protocol: FrequencyProtocol | None = None,
     event_map: Mapping[str, int] | None = None,
+    source_revision: list[dict[str, object]] | None = None,
 ) -> Tuple[Optional[Any], Optional[Dict[str, Any]], int, str]:
     if not preprocessed_cache_enabled(settings):
         return None, None, 0, "disabled"
@@ -402,6 +421,7 @@ def load_preprocessed_cache(
         mne_version=str(getattr(mne_module, "__version__", "unknown")),
         frequency_protocol=frequency_protocol,
         event_map=event_map,
+        source_revision=source_revision,
     )
     cache_key = preprocessed_cache_key(payload)
     raw_path, meta_path = preprocessed_cache_paths(project_root, file_path, cache_key)
@@ -425,12 +445,20 @@ def load_preprocessed_cache(
         exact_filter_info = metadata.get("exact_filter_info")
         if not isinstance(exact_filter_info, Mapping):
             return None, None, 0, "miss_missing_filter_metadata"
+        revisions = metadata.get("fif_revisions")
+        if not isinstance(revisions, list) or not revisions:
+            return None, None, 0, "miss_missing_fif_identity"
+        if _fif_revisions(raw_path, [raw_path])[0] != revisions[0]:
+            return None, None, 0, "miss_fif_changed"
         memmap_path = str(file_memmap_path(raw_path))
         raw = mne_module.io.read_raw_fif(
             str(raw_path),
             preload=memmap_path,
             verbose=False,
         )
+        if _fif_revisions(raw_path, raw.filenames) != revisions:
+            raw.close()
+            return None, None, 0, "miss_fif_changed"
         try:
             restore_preprocessed_filter_info(
                 raw, exact_filter_info, settings, cache_key=cache_key,
@@ -557,6 +585,7 @@ def store_preprocessed_cache(
     n_rejected: int,
     frequency_protocol: FrequencyProtocol | None = None,
     event_map: Mapping[str, int] | None = None,
+    source_revision: list[dict[str, object]] | None = None,
 ) -> str:
     if not preprocessed_cache_enabled(settings):
         return "disabled"
@@ -567,6 +596,7 @@ def store_preprocessed_cache(
         mne_version=str(getattr(mne_module, "__version__", "unknown")),
         frequency_protocol=frequency_protocol,
         event_map=event_map,
+        source_revision=source_revision,
     )
     cache_key = preprocessed_cache_key(payload)
     raw_path, meta_path = preprocessed_cache_paths(project_root, file_path, cache_key)
@@ -622,7 +652,7 @@ def store_preprocessed_cache(
             label.lower().startswith("bad_acq_skip") for label in raw.annotations.description
         )
         buffer_size_sec = None if condition_proof is not None or has_acquisition_skip else 4.0
-        save_raw_fif(
+        parts = save_raw_fif(
             raw, str(raw_path), fmt="double", buffer_size_sec=buffer_size_sec,
             overwrite=True, verbose=False,
         )
@@ -630,6 +660,7 @@ def store_preprocessed_cache(
             "cache_key": cache_key,
             "payload": payload,
             "exact_filter_info": exact_filter_info,
+            "fif_revisions": _fif_revisions(raw_path, parts),
             "geometry": geometry_identity,
             "retained_scalp_channels": list(
                 geometry_identity["retained_scalp_channels"]

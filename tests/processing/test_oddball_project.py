@@ -8,7 +8,9 @@ import pytest
 from Main_App.processing.condition_interpolation_snapshot import persist_condition_interpolation_run_snapshot
 from Main_App.processing.condition_interpolation_state import SNAPSHOT_VERSION
 from Main_App.processing.ledger_store import save_ledger
+from Main_App.processing.oddball_recording import RecordingSelection
 from Main_App.processing.oddball_waveforms import EpochOptions
+from Main_App.workers import process_runner
 from Main_App.processing.preflight_qc_plan import plan_preflight_qc_events
 from Main_App.processing.processing_ledger import raw_file_metadata
 from Main_App.projects import FrequencyProtocol, EXPECTED_CYCLES_SOURCE_MANUAL
@@ -92,3 +94,55 @@ def test_real_bdf_project_cold_and_warm(tmp_path):
         f.write(b"x")
     with pytest.raises(ValueError, match="changed"):
         prepare(*args)
+
+
+def _replay(tmp_path):
+    path = reviewed_project(tmp_path)
+    state = inventory(tmp_path)
+    snap = state.snapshot
+    selection = RecordingSelection("P001", "P001", "control", "", ("Faces",),
+                                   {"Posterior": ("Pz",)}, EpochOptions(-50, 200))
+
+    def prepare(**overrides):
+        return process_runner.prepare_waveform_recording(
+            tmp_path, path, {**snap["settings"], **overrides}, snap["event_map"], selection,
+        )["traces"][0]
+
+    return prepare
+
+
+@pytest.mark.parametrize("warm", [False, True])
+def test_replay_stops_when_recording_changes_during_processing(tmp_path, monkeypatch, warm):
+    prepare = _replay(tmp_path)
+    if warm:
+        assert prepare().evidence["preprocessed_cache_status"] == "stored"
+    path = tmp_path / "Raw" / "Control" / "P001.bdf"
+    owner = process_runner if warm else process_runner.backend_preprocess
+    method = "_load_preprocessed_cache" if warm else "perform_preprocessing"
+    operation = getattr(owner, method)
+
+    def changed(*args, **kwargs):
+        result = operation(*args, **kwargs)
+        with path.open("ab") as stream:
+            stream.write(b"x")
+        return result
+
+    monkeypatch.setattr(owner, method, changed)
+    with pytest.raises(ValueError, match="changed during"):
+        prepare()
+    if not warm:
+        assert not list((tmp_path / ".fpvs_cache" / "preprocessed").glob("*.json"))
+
+
+def test_waveform_reuses_geometry_already_verified_by_the_cache(tmp_path, monkeypatch):
+    prepare = _replay(tmp_path)
+
+    def unexpected(*args, **kwargs):
+        pytest.fail("Cache already verified geometry for this Raw")
+
+    monkeypatch.setattr(process_runner, "_attach_processed_geometry", unexpected)
+    cold = prepare()
+    warm = prepare()
+    assert cold.evidence["preprocessed_cache_status"] == "stored"
+    assert warm.evidence["preprocessed_cache_status"] == "hit"
+    np.testing.assert_array_equal(warm.total, cold.total)

@@ -319,3 +319,56 @@ def test_real_fif_cache_preserves_canonical_marker_authority(tmp_path, corrupt_m
             np.testing.assert_array_equal(canonical_recording_events(loaded), events)
         finally:
             loaded.close()
+
+
+def test_same_layout_wrong_fif_never_hits(tmp_path):
+    raw, kwargs, _, fif, _ = _cache_case(tmp_path)
+    before = fif.stat()
+    raw._data[0] *= 5
+    raw.save(fif, fmt="double", buffer_size_sec=4.0, overwrite=True, verbose=False)
+    assert fif.stat().st_size == before.st_size
+    os.utime(fif, ns=(before.st_atime_ns, before.st_mtime_ns))
+    assert process_runner._load_preprocessed_cache(**kwargs)[0] is None
+
+
+def test_second_fif_part_is_bound_to_the_cache_sidecar(tmp_path):
+    # Exercise the actual split writer on a small cache without a multi-GiB input.
+    from unittest.mock import patch
+
+    source, kwargs, *_ = _cache_case(tmp_path)
+    raw = mne.io.RawArray(np.tile(source.get_data(), (1, 480)), source.info.copy(), verbose=False)
+    save = preprocessed_cache.save_raw_fif
+
+    with patch.object(preprocessed_cache, "save_raw_fif",
+                      lambda *args, **kw: save(*args, split_size="2MB", **kw)):
+        assert process_runner._store_preprocessed_cache(
+            raw=raw, audit_before={}, n_rejected=0, **kwargs,
+        ) == "stored"
+    loaded, _, _, status = process_runner._load_preprocessed_cache(**kwargs)
+    assert status == "hit"
+    with loaded:
+        assert len(loaded.filenames) > 1
+        part = loaded.filenames[1]
+    del loaded  # Release the Windows memory map before trying the same path again.
+    reloaded, _, _, status = process_runner._load_preprocessed_cache(**kwargs)
+    assert status == "hit"
+    reloaded.close()
+    del reloaded
+    with part.open("r+b") as handle:
+        handle.seek(100_000)
+        value = handle.read(1)
+        handle.seek(100_000)
+        handle.write(bytes([value[0] ^ 1]))
+    loaded, _, _, status = process_runner._load_preprocessed_cache(**kwargs)
+    assert loaded is None and status == "miss_fif_changed"
+
+
+def test_same_size_source_rewrite_with_restored_timestamp_changes_cache_key(tmp_path):
+    _raw, kwargs, *_ = _cache_case(tmp_path)
+    source = kwargs["file_path"]
+    before = source.stat()
+    data = bytearray(source.read_bytes())
+    data[-1] ^= 1
+    source.write_bytes(data)
+    os.utime(source, ns=(before.st_atime_ns, before.st_mtime_ns))
+    assert process_runner._load_preprocessed_cache(**kwargs)[0] is None

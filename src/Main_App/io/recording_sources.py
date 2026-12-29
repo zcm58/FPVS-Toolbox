@@ -66,6 +66,22 @@ def recording_source_files(path: str | Path) -> tuple[Path, ...]:
     return (source,)
 
 
+def file_revision(path: Path, info: os.stat_result) -> dict[str, object]:
+    """Catch replacement and edits that preserve the file size and modification time."""
+    revision: dict[str, object] = {
+        **recording_file_change_identity(path, info), "size": info.st_size, "mtime_ns": info.st_mtime_ns,
+    }
+    if os.name == "nt" and "windows_change_ms" not in revision:
+        # Some volumes expose creation time alone. Check the content on those volumes.
+        with path.open("rb") as stream:
+            revision["sha256"] = hashlib.file_digest(stream, "sha256").hexdigest()
+    return revision
+
+
+def recording_revision(source: Path) -> list[dict[str, object]]:
+    return [file_revision(path, path.stat()) for path in recording_source_files(source)]
+
+
 def recording_content_identity(source: Path) -> tuple[dict, ...]:
     """Read each admitted source once and snapshot its content and file metadata."""
     rows = []
