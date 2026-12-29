@@ -10,7 +10,7 @@ Open a processed project and choose **Tools → Oddball-Locked Waveforms**. Sele
 
 **Paired conditions** includes people contributing to every selected condition for that group and ROI. **±1 SEM** shows between-participant uncertainty for participant-weighted curves with at least two people. **Counts** shows the contributing people, epochs and runs per curve and run-level exclusions. Check the ledger for original and mapped marker samples, rounding errors, excluded windows, electrode membership and reviewed repairs.
 
-**One cycle** sets the window from zero to the project's oddball period. Custom windows can include samples before zero. Window and baseline end times are exclusive. Baseline subtraction uses each epoch's selected pre-marker interval. Exact base removal subtracts DC and the specified base multiples over each full run, including harmonics shared with the oddball. Both transformations are off by default.
+**One cycle** uses the exact project period, even when the displayed milliseconds round up. Editing either endpoint selects a custom window. Window and baseline end times are exclusive. Baseline subtraction uses each epoch's selected pre-marker interval. Exact base removal subtracts DC and all base multiples through the selected cutoff, including harmonics shared with the oddball. Both transformations are off by default.
 
 **S11 settings** selects the 6/1.2 Hz study recipe with 120 s runs, 256 Hz EEG, a 0.1–50 Hz passband, base multiples through 48 Hz, a −125 to +700 ms window and a −125 to 0 ms baseline. The last included sample is +699.21875 ms. Matching the paper also requires the same reviewed ocular correction. Select the study's ROIs and conditions for its panel layout.
 

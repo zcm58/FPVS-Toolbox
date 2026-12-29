@@ -115,6 +115,19 @@ def _replay(tmp_path):
     return prepare
 
 
+def test_waveform_reference_follows_the_applied_policy_on_both_paths(tmp_path):
+    from Main_App.processing.onset_epochs import ACQUIRED_REFERENCE
+    from Main_App.processing.pipeline_plan import default_pipeline_config
+
+    prepare = _replay(tmp_path)
+    pipeline = default_pipeline_config()
+    pipeline["methods"]["initial_reference"] = ACQUIRED_REFERENCE
+    for status in ("stored", "hit"):
+        trace = prepare(processing_pipeline=pipeline)
+        assert trace.evidence["preprocessed_cache_status"] == status
+        assert trace.evidence["reference"] == []
+
+
 @pytest.mark.parametrize("warm", [False, True])
 def test_replay_stops_when_recording_changes_during_processing(tmp_path, monkeypatch, warm):
     prepare = _replay(tmp_path)

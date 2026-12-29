@@ -2,6 +2,7 @@
 
 from collections import Counter
 from dataclasses import replace
+from fractions import Fraction
 from functools import partial
 from pathlib import Path
 from threading import Event
@@ -188,8 +189,9 @@ class WaveformPage(QWidget):
             w.setEnabled(False)
             self.baseline.toggled.connect(w.setEnabled)
             w.valueChanged.connect(self.invalidate)
-        for box in (self.start, self.stop, self.cutoff):
-            box.valueChanged.connect(self.invalidate)
+        for box in (self.start, self.stop):
+            box.valueChanged.connect(self.custom_window)
+        self.cutoff.valueChanged.connect(self.invalidate)
         self.weight.currentIndexChanged.connect(self.invalidate)
         actions = QHBoxLayout()
         outer.addLayout(actions)
@@ -376,19 +378,29 @@ class WaveformPage(QWidget):
     def reload(self):
         if self.job:
             return
-        self.invalidate()
+        self.custom_window()
         self.state = self.cache = self.key = None
         self.revision = fingerprint(self.root)
         root = self.root
         self.launch("Load waveform inputs", lambda cancel, progress: inventory(root))
 
+    def custom_window(self):
+        self.one_cycle = False
+        self.invalidate()
+
     def cycle(self):
         if self.state:
+            hz = self.state.snapshot["settings"]["frequency_protocol"]["oddball_rate_hz"]
+            duration = float(1000 / Fraction(str(hz)))
+            if not self.stop.minimum() <= duration <= self.stop.maximum():
+                self.status.setText("One oddball cycle is outside the supported epoch window.")
+                return
             self.s11_selected = False
-            hz = float(self.state.snapshot["settings"]["frequency_protocol"]["oddball_rate_hz"])
             self.start.setValue(0)
-            self.stop.setValue(1000 / hz)
+            self.stop.setValue(duration)
             self.baseline.setChecked(False)
+            self.one_cycle = True
+            self.invalidate()
 
     def s11(self):
         self.start.setValue(-125)
@@ -419,7 +431,8 @@ class WaveformPage(QWidget):
         if not cells or not regions:
             self.status.setText("Select a cohort, condition and electrode or ROI.")
             return
-        opts = EpochOptions(self.start.value(), self.stop.value(), self.baseline.isChecked(), self.cutoff.value())
+        opts = EpochOptions(self.start.value(), self.stop.value(), self.baseline.isChecked(), self.cutoff.value(),
+                            one_cycle=self.one_cycle)
         limits = self.baseline_start.value(), self.baseline_stop.value()
         if opts.baseline and limits != (opts.start_ms, 0):
             opts = replace(opts, baseline_limits_ms=limits)

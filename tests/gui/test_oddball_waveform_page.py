@@ -52,7 +52,7 @@ def test_project_page_preview_and_export(qtbot, tmp_path, monkeypatch):
     source.write_bytes(b"fixture")
     record = {"info": {"path": str(source)}, "raw_file_identity": {"raw_size": 7}}
     cells = {("Group", "Person", "Visit", "Record", c): record for c in ("A", "B")}
-    state = Inventory(cells, {"settings": {"frequency_protocol": {"oddball_rate_hz": 1.2}}}, ("Pz",))
+    state = Inventory(cells, {"settings": {"frequency_protocol": {"oddball_rate_hz": "6/7"}}}, ("Pz",))
     monkeypatch.setattr(page, "inventory", lambda root: state)
     host = QWidget()
     qtbot.addWidget(host)
@@ -90,6 +90,11 @@ def test_project_page_preview_and_export(qtbot, tmp_path, monkeypatch):
     def btn(name):
         return next(b for b in w.findChildren(QPushButton) if b.text() == name)
 
+    btn("One cycle").click()
+    assert w.one_cycle and w.start.value() == 0 and w.stop.value() == 1166.6667
+    w.start.setValue(-125)
+    w.stop.setValue(700)
+    assert not w.one_cycle
     btn("Prepare / preview").click()
     qtbot.waitUntil(lambda: w.job is None, timeout=20000)
     assert w.result and not w.image.pixmap().isNull(), w.status.text()

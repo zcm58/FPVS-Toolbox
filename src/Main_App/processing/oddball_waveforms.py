@@ -8,6 +8,9 @@ from math import ceil
 
 import numpy as np
 
+from Main_App.processing.marker_integrity import marker_integer
+from Main_App.projects.frequency_protocol import enumerate_exact_harmonics
+
 
 WEIGHTS = ("Participant mean", "All epochs pooled", "Equal runs (S11)")
 
@@ -20,6 +23,7 @@ class EpochOptions:
     cutoff: float = 0
     s11: bool = False
     baseline_limits_ms: tuple[float, float] | None = None
+    one_cycle: bool = False
 
 
 @dataclass
@@ -58,14 +62,20 @@ def epoch_sum(
     if (
         y.ndim != 1
         or not len(y)
-        or not np.isfinite([rate, source_rate, base, oddball, options.start_ms, options.stop_ms, options.cutoff]).all()
+        or not np.isfinite([rate, source_rate, float(base), float(oddball),
+                            options.start_ms, options.stop_ms, options.cutoff]).all()
     ):
         raise ValueError("Invalid signal, timing or filter settings.")
     if min(rate, source_rate, base, oddball) <= 0 or options.cutoff < 0:
         raise ValueError("Sampling and stimulation rates must be positive.")
     if not options.start_ms <= 0 < options.stop_ms:
         raise ValueError("The epoch window must include 0 ms.")
-    lo, hi = (ceil(Fraction(str(ms)) * Fraction(str(rate)) / 1000) for ms in (options.start_ms, options.stop_ms))
+    fs, base, oddball = (Fraction(str(hz)) for hz in (rate, base, oddball))
+    lo, hi = (ceil(Fraction(str(ms)) * fs / 1000) for ms in (options.start_ms, options.stop_ms))
+    if options.one_cycle:
+        if options.start_ms != 0:
+            raise ValueError("A single oddball cycle starts at the marker.")
+        hi = ceil(fs / oddball)
     if hi - lo > len(y):
         raise ValueError("The epoch window exceeds the run duration.")
     offsets = np.arange(lo, hi)
@@ -76,46 +86,42 @@ def epoch_sum(
         left, right = options.baseline_limits_ms
         if not options.baseline or not options.start_ms <= left < right <= 0:
             raise ValueError("The baseline must lie inside the epoch and end by 0 ms.")
-        first, last = (ceil(Fraction(str(ms)) * Fraction(str(rate)) / 1000) - lo for ms in (left, right))
+        first, last = (ceil(Fraction(str(ms)) * fs / 1000) - lo for ms in (left, right))
         if first == last:
             raise ValueError("No pre-marker sample falls in the baseline interval.")
         baseline_slice = slice(first, last)
     if options.s11 and not (
-        np.allclose([rate, base, oddball, highpass, lowpass], [256, 6, 1.2, 0.1, 50], atol=1e-7, rtol=0)
+        (fs, base, oddball) == (256, 6, Fraction(6, 5))
+        and np.allclose([highpass, lowpass], [0.1, 50], atol=1e-7, rtol=0)
         and len(y) == 30720
         and (lo, hi, options.cutoff, options.baseline, baseline_slice) == (-32, 180, 48, True, slice(0, 32))
     ):
         raise ValueError("S11 requires its 120 s run, rates, filters, baseline and window.")
-    removed = []
+    removed = ()
     unusable_run = ""
     if options.cutoff:
-        if not base <= options.cutoff <= lowpass or options.cutoff >= rate / 2:
+        if not (np.isfinite([lowpass, highpass]).all() and Fraction(str(options.cutoff)) >= base
+                and options.cutoff <= lowpass and options.cutoff < rate / 2):
             raise ValueError("Choose a base cutoff inside the passband and below Nyquist.")
         if gaps:
             unusable_run = "gap in base-removal run"
         elif not np.isfinite(y).all():
             unusable_run = "nonfinite base-removal run"
-        bins = [0]
-        for k in range(1, int(options.cutoff / base) + 1):
-            freq = k * base
-            index = freq * len(y) / rate
-            if freq < highpass or abs(index - round(index)) > 1e-9:
-                raise ValueError("Base components must occupy exact in-band Fourier bins.")
-            bins.append(round(index))
-            removed.append(freq)
+        step = base * len(y) / fs
+        if float(base) < highpass or step.denominator != 1:
+            raise ValueError("Base components must occupy exact in-band Fourier bins.")
         if not unusable_run:
+            removed = enumerate_exact_harmonics(base, options.cutoff)
             spec = np.fft.rfft(y)
-            spec[bins] = 0
+            spec[: (len(removed) + 1) * step.numerator : step.numerator] = 0
             y = np.fft.irfft(spec, n=len(y))
-        else:
-            removed.clear()
     total = np.zeros(len(offsets))
-    ratio = Fraction(str(rate)) / Fraction(str(source_rate))
+    ratio = fs / Fraction(str(source_rate))
     seen = set()
     counts = Counter()
     events = []
-    for sample in sorted(set(markers)):
-        pos = (int(sample) - source_origin) * ratio
+    for sample in sorted({marker_integer(m, "Oddball sample") for m in markers}):
+        pos = (sample - source_origin) * ratio
         target = target_origin + round(pos)
         if target in seen:
             raise ValueError("Distinct recorded markers collide on the processed sample grid.")
@@ -134,7 +140,7 @@ def epoch_sum(
             if reason == "accepted":
                 total += epoch - epoch[baseline_slice].mean() if options.baseline else epoch
         counts[reason] += 1
-        events.append((int(sample), target, float(round(pos) - pos) * 1000 / rate, reason))
+        events.append((sample, target, float(round(pos) - pos) * 1000 / rate, reason))
     return (
         offsets * (1000 / rate),
         total,
@@ -144,8 +150,8 @@ def epoch_sum(
             "observed": len(markers),
             "duplicates": len(markers) - len(seen),
             "counts": dict(counts),
-            "removed_hz": removed,
-            "shared_hz": [f for f in removed if np.isclose(f / oddball, round(f / oddball))],
+            "removed_hz": [float(f) for f in removed],
+            "shared_hz": [float(f) for f in removed if (f / oddball).denominator == 1],
         },
     )
 

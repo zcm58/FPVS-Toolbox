@@ -1,4 +1,5 @@
 from dataclasses import replace
+from fractions import Fraction
 from threading import Event
 from zipfile import ZipFile
 import csv
@@ -56,6 +57,32 @@ def test_baseline_removal_and_exact_bins():
         epochs(y[:-1], [491], opts)
     with pytest.raises(ValueError, match="S11"):
         epochs(y, [491], replace(opts, s11=True))
+
+
+def test_decimal_cutoff_removes_the_last_base_multiple():
+    y = np.sin(2 * np.pi * 9.6 * np.arange(1000) / 100)
+    opts = EpochOptions(-10, 200, cutoff=9.6)
+    _, total, _, ev = epochs(y, [491], opts, base=3.2, oddball=0.64)
+    assert ev["removed_hz"] == ev["shared_hz"] == [3.2, 6.4, 9.6]
+    np.testing.assert_allclose(total, 0, atol=1e-13)
+    with pytest.raises(ValueError, match="exact"):
+        epochs(y, [491], opts, base=3.20000000001)
+
+
+def test_one_cycle_uses_the_studio_recurrence_before_display_rounding():
+    rate = Fraction(6, 7)
+    opts = EpochOptions(0, 1166.6667, one_cycle=True)
+    settings = dict(rate=1200, source_rate=1200, base=6, oddball=rate)
+    t, _, n, _ = epochs(np.zeros(1400), [91], opts, **settings)
+    assert len(t) == 1400 and n == 1
+    with pytest.raises(ValueError, match="duration"):
+        epochs(np.zeros(1400), [91], replace(opts, one_cycle=False), **settings)
+
+
+@pytest.mark.parametrize("marker", [131.5, True, "131"])
+def test_epoch_samples_cannot_be_truncated_or_coerced(marker):
+    with pytest.raises(ValueError, match="integer"):
+        epochs(np.zeros(300), [marker])
 
 
 def test_selected_baseline_excludes_marker_and_reports_empty_interval():
