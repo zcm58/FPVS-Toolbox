@@ -171,6 +171,38 @@ def _validate_selected_profile(backend: str, value: Any) -> None:
             raise ValueError("Studio channel mapping conflicts with the recorder's factory montage.")
 
 
+def _validate_brain_products_capture(
+    selected: str, declared: Mapping[str, Any], captured: Mapping[str, Any],
+) -> None:
+    """Compare launch settings only. A saved EEG file can have a different sample rate."""
+    if selected not in ("brainproducts_triggerbox", "brainproducts_parallel"):
+        return
+    parallel = selected == "brainproducts_parallel"
+    amplifier = declared.get("brainproducts_amplifier")
+    actual = captured.get("brainproducts_amplifier")
+    supported = ("actichamp",) if parallel else ("actichamp", "brainamp", "liveamp")
+    if (any(a is not None and a not in supported for a in (amplifier, actual))
+            or (amplifier is not None and actual is not None and amplifier != actual)):
+        raise ValueError("Studio Brain Products amplifier conflicts with the recording snapshot.")
+    # The 10 ms Studio default applies to a recording declaration, never to
+    # the protocol-only setup shared across different visits in a study.
+    checks = [
+        ("sampling rate", declared.get("brainproducts_sampling_rate_hz"),
+         captured.get("brainproducts_sampling_rate_hz"), None),
+        ("pulse width", declared.get("brainproducts_pulse_width_ms", 10 if declared else None),
+         captured.get("trigger_pulse_width_ms"), 1000),
+    ]
+    if parallel:
+        checks.append(("parallel address", declared.get("brainproducts_parallel_address"),
+                       captured.get("parallel_port_address"), 65535))
+    for field, saved, observed, maximum in checks:
+        for value in (saved, observed):
+            if value is not None and (type(value) is not int or value < 1 or (maximum and value > maximum)):
+                raise ValueError(f"Invalid Brain Products {field} in Studio recording evidence.")
+        if saved is not None and observed is not None and saved != observed:
+            raise ValueError(f"Studio Brain Products {field} conflicts with the recording snapshot.")
+
+
 def studio_recording_selection(
     setup: Mapping[str, Any], *, as_run: Mapping[str, Any] | None = None,
 ) -> StudioRecordingSelection | None:
@@ -195,6 +227,7 @@ def studio_recording_selection(
             as_run.get("effective_backend") != _EFFECTIVE_BACKENDS[selected]
         ):
             raise ValueError("Studio selected and effective recording backends conflict in this visit.")
+        _validate_brain_products_capture(selected, recording, as_run)
         captured = _explicit_recording(as_run, "selected_backend")
         if ((declared and declared != captured) or (recording and recording["recording_backend"] != selected)):
             raise ValueError("Studio recorder or electrode montage conflicts between the captured setup and recording.")
@@ -821,6 +854,7 @@ def _validate_acquisition_identity(
         declared = _object(declared, "recording")
         if declared.get("recording_backend") != selected:
             raise ValueError("Studio acquisition recording backend conflicts with its project declaration.")
+    _validate_brain_products_capture(selected, declared or {}, recording)
     profiles = []
     for owner, field in (
         (declared, "recording"), (data.get("toolbox"), "toolbox"),

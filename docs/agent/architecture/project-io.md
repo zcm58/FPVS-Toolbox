@@ -461,6 +461,11 @@ the analysis frequencies and recording decision intact. These rates describe
 the compiled frame schedule
 in display time. They do not measure panel light, BDF timing, or an EEG sample clock.
 
+Toolbox checks the Brain Products amplifier, recorder rate, pulse width and
+active parallel address against the captured launch settings. A recorder
+declaration uses Studio's 10 ms pulse default. Protocol-only study setups and
+missing snapshot fields supply no pulse evidence.
+
 For Brain Products visits that include a recorder sampling rate, review compares
 it with the selected BrainVision header. **Check rate** keeps a new mismatch
 out of bulk confirmation. Verify the file and any resampling before selecting

@@ -463,6 +463,32 @@ def test_saved_egi_transport_choices_do_not_override_active_recorder(handoff):
     assert (selection.platform, selection.montage) == ("biosemi", "biosemi64")
 
 
+@pytest.mark.parametrize("selected,field,changed", [
+    ("brainproducts_triggerbox", "brainproducts_sampling_rate_hz", 1000),
+    ("brainproducts_triggerbox", "brainproducts_sampling_rate_hz", 500.0),
+    ("brainproducts_triggerbox", "brainproducts_amplifier", "liveamp"),
+    ("brainproducts_triggerbox", "trigger_pulse_width_ms", 7),
+    ("brainproducts_parallel", "trigger_pulse_width_ms", True),
+    ("brainproducts_parallel", "parallel_port_address", 0xD010),
+    ("brainproducts_parallel", "brainproducts_amplifier", "brainamp"),
+])
+def test_brain_products_capture_must_match_launch_settings(handoff, selected, field, changed):
+    from Main_App.projects.studio_handoff import studio_recording_selection
+
+    handoff["recording"] = {
+        "recording_backend": selected, "brainproducts_sampling_rate_hz": 500,
+        "brainproducts_amplifier": "actichamp", "brainproducts_parallel_address": 0x378,
+    }
+    captured = _completion(handoff)["acquisition_evidence"]["recording"]
+    captured.update(selected_backend=selected, effective_backend=selected)
+    normalize_studio_handoff(handoff)  # Historical captures can omit hardware details.
+    captured[field] = changed
+    with pytest.raises(ValueError, match="Brain Products"):
+        normalize_studio_handoff(handoff)
+    with pytest.raises(ValueError, match="Brain Products"):
+        studio_recording_selection(handoff, as_run=captured)
+
+
 @pytest.mark.parametrize("run_montage", [None, "brainproducts_acticap_gacs_64"])
 def test_named_cap_requires_matching_recorded_session_evidence(handoff, run_montage):
     completed = _completion(handoff)
