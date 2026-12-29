@@ -17,8 +17,9 @@ from Main_App.processing.oddball_waveforms import EpochOptions
 from Main_App.workers import process_runner
 from Main_App.processing.preflight_qc_plan import plan_preflight_qc_events
 from Main_App.processing.processing_ledger import raw_file_metadata
+from Main_App.processing.roi_settings import RoiDefinition
 from Main_App.projects import FrequencyProtocol, EXPECTED_CYCLES_SOURCE_MANUAL
-from Tools.Oddball_Waveforms.project import inventory, prepare, source_matches
+from Tools.Oddball_Waveforms.project import inventory, prepare, source_matches, waveform_regions
 from tests.processing.test_kurtosis_review_process_parity import _small_bdf
 from tests.project_io.test_project_dataset_index import _workbook, _write_project
 
@@ -79,6 +80,21 @@ def reviewed_project(root):
         },
     )
     return path
+
+
+def test_waveform_roi_cannot_hide_an_electrode_or_take_its_label():
+    rois = (
+        RoiDefinition("Fz", ("Fz", "Cz", "Pz")),
+        RoiDefinition("oz", ("O1", "O2")),
+        RoiDefinition("Pz", ("Pz",)),
+        RoiDefinition("Posterior", ("Pz", "O1")),
+    )
+    assert waveform_regions(rois, ("Fz", "Pz")) == {
+        "Fz (ROI)": ("Fz", "Cz", "Pz"), "oz (ROI)": ("O1", "O2"), "Pz": ("Pz",),
+        "Posterior": ("Pz", "O1"), "Fz": ("Fz",),
+    }
+    with pytest.raises(ValueError, match="Rename ROI"):
+        waveform_regions((*rois, RoiDefinition("Fz (roi)", ("Cz",))), ("Fz",))
 
 
 def test_real_bdf_project_cold_and_warm(tmp_path):

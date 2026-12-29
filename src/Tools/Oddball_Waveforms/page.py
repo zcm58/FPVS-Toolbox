@@ -31,7 +31,7 @@ from Main_App.gui.components import SubsectionHeaderLabel
 from Main_App.processing.oddball_waveforms import EpochOptions, WEIGHTS
 from Main_App.processing.roi_settings import snapshot_rois_from_settings
 from .output import publish, stamp, summary
-from .project import inventory, prepare, source_matches
+from .project import inventory, prepare, source_matches, waveform_regions
 
 
 class Signals(QObject):
@@ -274,9 +274,7 @@ class WaveformPage(QWidget):
             self.state = value
             try:
                 rois = snapshot_rois_from_settings(self.host.settings).rois
-                self.regions = {r.name: r.electrodes for r in rois}
-                for ch in value.channels:
-                    self.regions.setdefault(ch, (ch,))
+                self.regions = waveform_regions(rois, value.channels)
                 for i, values in enumerate(
                     (
                         sorted({c[0] for c in value.cells}),

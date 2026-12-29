@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from multiprocessing import get_context
 from pathlib import Path
 
+from Main_App.io import BIOSEMI64_CHANNELS
 from Main_App.io.recording_sources import recording_revision
 from Main_App.processing.condition_interpolation_snapshot import (
     ConditionInterpolationProcessingRequired,
@@ -25,6 +26,22 @@ class Inventory:
     cells: dict
     snapshot: dict
     channels: tuple
+
+
+def waveform_regions(rois, channels):
+    """Keep electrode labels unambiguous in the selector, plots and tables."""
+    electrodes = {ch.casefold() for ch in (*BIOSEMI64_CHANNELS, *channels)}
+    reserved = electrodes | {roi.name.casefold() for roi in rois}
+    regions = {}
+    for roi in rois:
+        name = roi.name
+        if name.casefold() in electrodes and roi.electrodes != (name,):
+            name += " (ROI)"
+            if name.casefold() in reserved:
+                raise ValueError(f"Rename ROI {roi.name!r}. The label {name!r} is already in use.")
+        regions[name] = roi.electrodes
+    regions.update((ch, (ch,)) for ch in channels)
+    return regions
 
 
 def inventory(root):

@@ -2,6 +2,8 @@
 
 Open a processed project and choose **Tools → Oddball-Locked Waveforms**. Select groups, visits, conditions, and one or more electrodes or saved ROIs. Set the window in milliseconds and choose **Prepare / preview**. The vertical line marks the recorded digital oddball. The signal retains its sign and the figure reports amplitude in µV.
 
+When a region named Fz includes several electrodes, **Fz (ROI)** identifies its average and **Fz** selects the single electrode. The figure and exported tables use the same labels. The ledger lists each region’s electrodes.
+
 | Weighting | How each curve is calculated |
 | --- | --- |
 | Participant mean | Average every accepted epoch within a person across selected runs and visits, then weight people equally. |
@@ -11,6 +13,8 @@ Open a processed project and choose **Tools → Oddball-Locked Waveforms**. Sele
 **Paired conditions** includes people contributing to every selected condition for that group and ROI. If a condition is absent from the selected visits, no complete pair remains. Unpaired previews keep the selected panel order and identify conditions with no curves in **Counts** and the exported settings.
 
 **±1 SEM** shows between-participant uncertainty for participant-weighted curves with at least two people. **Counts** shows the contributing people, epochs and runs per curve and run-level exclusions. Check the ledger for original and mapped marker samples, rounding errors, excluded windows, electrode membership and reviewed repairs.
+
+Each [oddball onset](https://pmc.ncbi.nlm.nih.gov/articles/PMC4112211/) maps to the nearest EEG sample, with ties going to even offsets from the recording start. The [FFT crop](../architecture/fft-crop-method.md) follows the resampled trigger channel. If a marker rounds to sample 1,194 and the crop starts at 1,195, an epoch beginning at that marker is counted as an edge exclusion.
 
 **One cycle** uses the exact project period, even when the displayed milliseconds round up. Editing either endpoint selects a custom window. Window and baseline end times are exclusive. Baseline subtraction uses each epoch's selected pre-marker interval. Exact base removal subtracts DC and all base multiples through the selected cutoff, including harmonics shared with the oddball. Both transformations are off by default.
 
