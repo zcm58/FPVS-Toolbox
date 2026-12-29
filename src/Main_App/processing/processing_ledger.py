@@ -1045,6 +1045,16 @@ def _authorized_recording_review_changed(project: Any, processing_id: str, entry
         receipt = row.get("review_receipt") if isinstance(row, Mapping) else None
         if isinstance(receipt, Mapping) and receipt.get("reviewer_state") == KURTOSIS_REVIEWER_STATE_AUTHORIZED_REVIEW:
             applied[str(row["channel"])] = dict(receipt)
+    if requested and not applied:
+        # Disabled screening retains earlier reviews without applying them.
+        current_qc = getattr(project, "experimental_qc_settings", None)
+        stored = entry.get("preprocessing_qc_settings")
+        evidence = entry.get("kurtosis_qc_evidence")
+        if (getattr(current_qc, "kurtosis_screening_enabled", None) is False
+                and isinstance(stored, Mapping) and stored.get("kurtosis_screening_enabled") is False
+                and isinstance(evidence, Mapping) and evidence.get("evaluation_status") == "not_evaluated"
+                and evidence.get("reason") == "disabled_in_project_settings"):
+            return False
     return requested != applied
 
 

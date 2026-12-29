@@ -1356,6 +1356,10 @@ Kurtosis review and interpolation:
   to `raw.info["bads"]`.
 - Pre-marked bads are also sent through the same interpolation boundary when
   kurtosis is disabled or finds no additional channels.
+- A saved review may remain on file while kurtosis screening is off. Reuse a
+  result without an applied review only when the current and recorded switches
+  are off and worker evidence confirms that screening was disabled. Turning
+  screening back on requires current evidence for the review.
 - Interpolation requires a validated runtime BioSemi64 identity and accepts
   only retained canonical scalp sensors, using
   `raw.interpolate_bads(reset_bads=True, mode="accurate", verbose=False)`.

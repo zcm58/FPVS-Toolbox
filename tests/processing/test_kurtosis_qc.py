@@ -912,6 +912,15 @@ def test_authorized_review_is_recording_scoped_for_caches_and_incremental_reuse(
     entry = {"kurtosis_decision_plan": {"channel_decisions": [{"channel": channel, "review_receipt": receipt}]}}
     assert not _authorized_recording_review_changed(project, "A", entry)
     assert _authorized_recording_review_changed(SimpleNamespace(preprocessing={}), "A", entry)
+    disabled = {
+        "preprocessing_qc_settings": {"kurtosis_screening_enabled": False},
+        "kurtosis_qc_evidence": {"evaluation_status": "not_evaluated", "reason": "disabled_in_project_settings"},
+    }
+    project.experimental_qc_settings = SimpleNamespace(kurtosis_screening_enabled=False)
+    assert not _authorized_recording_review_changed(project, "A", disabled)
+    assert _authorized_recording_review_changed(project, "A", {**disabled, "kurtosis_qc_evidence": {}})
+    project.experimental_qc_settings.kurtosis_screening_enabled = True
+    assert _authorized_recording_review_changed(project, "A", disabled)
 
 
 def test_nonfinite_channel_requires_review_and_unavailable_evidence_blocks(tmp_path) -> None:
