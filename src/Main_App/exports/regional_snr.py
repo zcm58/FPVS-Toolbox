@@ -6,6 +6,7 @@ from dataclasses import asdict, dataclass
 from fractions import Fraction
 from hashlib import file_digest
 import json
+from math import ceil, floor
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from uuid import uuid4
@@ -81,7 +82,7 @@ def _validate(regions, noise):
         raise ValueError("Local Z requires at least two retained noise bins for a sample standard deviation.")
 
 
-def _check_frequency_support(path, metadata, frequencies, eligibility_cache=None):
+def _check_frequency_support(path, metadata, frequencies, eligibility_cache=None, *, bin_indices=None):
     if path.suffix.lower() != ".fpvs" and not metadata.get("spectral_eligibility_fingerprint"):
         return "Applied passband and notch information unavailable in this historical export"
     from Main_App.processing.spectral_eligibility import spectral_eligibility_from_rows
@@ -106,12 +107,20 @@ def _check_frequency_support(path, metadata, frequencies, eligibility_cache=None
         if (rate is None or metadata.get("fft_sample_count") != domain.analyzed_samples
                 or Fraction(str(rate)) != domain.sampling_rate_hz):
             raise ValueError(f"{path.name}: FullFFT sampling rate or sample count conflicts with spectral eligibility.")
-    low, high = float(domain.applied_filter.applied_high_pass_hz), float(domain.applied_filter.applied_low_pass_hz)
-    if np.any((frequencies <= 0) | (frequencies >= float(domain.nyquist_hz)) |
-              (frequencies < low) | (frequencies > high)):
+    # Native bins have exact frequencies even when rfftfreq lands a float
+    # either side of an inclusive filter edge. Historical grids may lack N.
+    values = frequencies if bin_indices is None else bin_indices
+
+    def edge(hz, rounding):
+        return float(hz) if bin_indices is None else rounding(hz / domain.bin_width_hz)
+
+    low = edge(domain.applied_filter.applied_high_pass_hz, ceil)
+    high = edge(domain.applied_filter.applied_low_pass_hz, floor)
+    if np.any((values <= 0) | (values >= edge(domain.nyquist_hz, ceil)) | (values < low) | (values > high)):
         raise ValueError(f"{path.name}: a target, noise or ranking bin lies outside the usable passband.")
+    width = domain.applied_notch.half_width_hz
     for center in domain.applied_notch.applied_centers_hz:
-        if np.any(np.abs(frequencies - float(center)) < float(domain.applied_notch.half_width_hz)):
+        if np.any((values > edge(center - width, floor)) & (values < edge(center + width, ceil))):
             raise ValueError(f"{path.name}: a target, noise or ranking bin overlaps an applied notch.")
     return "Verified against the applied filter and notch settings"
 
@@ -149,23 +158,26 @@ def _responses(path, regions, noise, eligibility_cache=None):
     center = noise.rank_radius - noise.rank_skip
     profile_bins = np.array(list(centers.values()))[:, None] + ranking
     bins = np.union1d(profile_bins.ravel(), (profile_bins[:, :, None] + offsets).ravel())
-    support = _check_frequency_support(path, metadata, freq[bins], eligibility_cache)
+    support = _check_frequency_support(
+        path, metadata, freq[bins], eligibility_cache,
+        bin_indices=bins if "sampling_frequency_hz" in metadata and "fft_sample_count" in metadata else None,
+    )
     frame = read_spectral_sheet_selected_columns(path, required_columns=["Electrode", *(columns[i+1] for i in bins)],
-        included_electrodes_upper={e.upper() for r in regions for e in r.electrodes})
+        included_electrodes_upper={e.strip().upper() for r in regions for e in r.electrodes})
     # The grid was checked above. Avoid copying it into every regional slice.
     frame.attrs.pop("spectral_metadata", None)
-    frame.index = frame.pop("Electrode").str.upper()
+    positions = {label.strip().upper(): i for i, label in enumerate(frame.pop("Electrode"))}
     amplitudes = frame.to_numpy(dtype=float)
     measured = []
     for region in regions:
-        electrodes = [e.upper() for e in region.electrodes]
-        missing = set(electrodes).difference(frame.index)
-        if missing or not frame.index.is_unique:
+        electrodes = [e.strip().upper() for e in region.electrodes]
+        missing = set(electrodes).difference(positions)
+        if missing or len(positions) != len(frame):
             raise ValueError(f"{path.name}: missing or duplicate electrodes for {region.name}: {sorted(missing)}")
         indices = [centers[h] for h in region.targets]
         if len(set(indices)) != len(indices):
             raise ValueError(f"{region.name}: two requested frequencies map to the same FFT bin.")
-        data = amplitudes[frame.index.get_indexer(electrodes)]
+        data = amplitudes[[positions[e] for e in electrodes]]
         if not np.isfinite(data).all() or np.any(data < 0):
             raise ValueError(f"{path.name} contains invalid spectral amplitudes for {region.name}.")
         profile_bins = np.array(indices)[:, None] + ranking

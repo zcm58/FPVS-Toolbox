@@ -99,7 +99,7 @@ def test_seventh_image_responses_require_contiguous_noise_bins(tmp_path):
     # Forty-two seconds at 6 Hz, with the oddball every seventh image.
     frame = pd.DataFrame(amplitudes, index=["P7", "P8"],
                          columns=[f"{i / 42:.4f}_Hz" for i in range(80)])
-    region = Region("Posterior", ("P7", "P8"), (6 / 7,))
+    region = Region("Posterior", (" p7 ", "P8"), (6 / 7,))
     noise = Noise(2, 3, True, True, 1)
     frame.to_excel(path, sheet_name="FullFFT Amplitude (uV)", index_label="Electrode")
     report = export_regional_snr(tmp_path, [region], noise)
@@ -217,6 +217,44 @@ def test_saving_different_guided_settings_blocks_an_old_trial_result(tmp_path):
     manifest.write_text(json.dumps(settings), encoding="utf-8")
     with pytest.raises(ValueError, match="settings changed"):
         export_regional_snr(tmp_path, regions, Noise())
+
+
+@pytest.mark.parametrize("seconds, index, direction, high_pass, low_pass, centers", [
+    (35, 7, 1, .2, 90, ()), (75, 2250, -1, .1, 30, ()),
+    (98, 4949, 1, .1, 80, (50,)), (150, 8925, -1, .1, 80, (60,)),
+])
+def test_native_filter_edges_use_exact_bins(monkeypatch, tmp_path, seconds, index, direction,
+                                           high_pass, low_pass, centers):
+    from Main_App.exports import regional_snr
+    from Main_App.processing.spectral_eligibility import resolve_spectral_eligibility
+    from Main_App.projects.frequency_protocol import FrequencyProtocol, EXPECTED_CYCLES_SOURCE_MANUAL
+
+    protocol = FrequencyProtocol.from_recurrence(5, 5, expected_analyzed_oddball_cycles=seconds,
+                                                expected_analyzed_oddball_cycles_source=EXPECTED_CYCLES_SOURCE_MANUAL)
+    size = seconds * 200
+    domain = resolve_spectral_eligibility(protocol=protocol, sampling_rate_hz=200, analyzed_samples=size,
+        requested_high_pass_hz=high_pass, requested_low_pass_hz=low_pass,
+        applied_high_pass_hz=high_pass, applied_low_pass_hz=low_pass, applied_notch_centers_hz=centers)
+    axis = np.fft.rfftfreq(size, 1 / 200)
+    meta = dict(frequency_protocol=protocol.to_manifest(), spectral_eligibility_fingerprint=domain.fingerprint,
+                sampling_frequency_hz=200, fft_sample_count=size, frequencies_hz=axis.tolist())
+    columns = ["Electrode", *(f"{hz:.4f}_Hz" for hz in axis)]
+    monkeypatch.setattr(regional_snr, "read_full_fft_layout", lambda path: (columns, meta))
+    monkeypatch.setattr(regional_snr, "read_condition_sheet", lambda *a, **kw: pd.DataFrame(domain.to_rows()))
+
+    def flat(path, required_columns, **kw):
+        return pd.DataFrame([["Oz", *([1.] * (len(required_columns) - 1))]], columns=required_columns)
+
+    monkeypatch.setattr(regional_snr, "read_spectral_sheet_selected_columns", flat)
+
+    def measure(shift):
+        # The outermost noise bin of the default ranking window is 20 bins away.
+        hz = (index + direction * (20 + shift)) / seconds
+        return regional_snr._responses(tmp_path / "P01.fpvs", [Region("Oz", ("Oz",), (hz,))], Noise())[0][0]
+
+    assert measure(0)["snr"] == measure(1)["snr"] == 1.
+    with pytest.raises(ValueError, match="notch" if centers else "passband"):
+        measure(-1)
 
 
 def test_native_noise_and_ranking_bins_must_also_fit_the_applied_filters(monkeypatch, tmp_path):
