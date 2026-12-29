@@ -193,8 +193,9 @@ completion publication; validation threads cannot publish later recordings.
 Normal runs save their snapshot in the background and can supply completed repair
 receipts directly, avoiding a second processing run.
 
-Approvals bind to the reviewed path, size, timestamp and source revision.
-The repair worker must confirm that revision before publishing results. Replaced or missing raw
+Approvals bind to the reviewed path, size, timestamp, source revision and
+condition codes. Check the current trigger assignments against the reviewed
+map before repair, publication and reuse. Replaced or missing raw
 sources retire the old requests into audit history with a warning. Explicit
 condition/recording exclusions suspend repairs without erasing their history;
 missing condition inputs do not silently suspend them. Each repaired condition
@@ -234,7 +235,8 @@ Callers should not depend on private helpers or split-stage internals.
 ## Processing Route
 
 The [oddball-locked waveform tool](../guides/oddball-waveforms.md) requests signed
-run samples through `prepare_waveform_recording`. It checks the recording against
+run samples through `prepare_waveform_recording`. It reconciles the indexed
+conditions with the processed outputs and checks each recording against
 the review and processing ledger before and after preparation. It shares processing and cache
 validation through the realized target-span and event checks. Its worker then
 reduces individual marker windows and returns to the tool before spectral

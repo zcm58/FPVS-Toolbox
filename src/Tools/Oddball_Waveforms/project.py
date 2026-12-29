@@ -32,15 +32,15 @@ def inventory(root):
     if (manifest.get("tools") or {}).get("trial_recordings"):
         raise ValueError("Individual oddball markers unavailable for the sequence-onset trial recording route.")
     require_no_pending_condition_interpolation(root)
+    index = load_project_dataset_index(root)
+    processing_ledger = load_ledger(root)
+    require_indexed_condition_outputs(index, processing_ledger)
     try:
         snapshot = load_condition_interpolation_run_snapshot(root)
     except ConditionInterpolationProcessingRequired as exc:
         raise ValueError(
             "Current reviewed waveform inputs are unavailable. Open Processing, reprocess the affected recordings, then reload."
         ) from exc
-    index = load_project_dataset_index(root)
-    processing_ledger = load_ledger(root)
-    require_indexed_condition_outputs(index, processing_ledger)
     ledger = processing_ledger["entries"]
     if len({r["processing_id"] for r in snapshot["records"]}) != len(snapshot["records"]):
         raise ValueError("Duplicate recording identity in reviewed processing inputs.")

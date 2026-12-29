@@ -324,7 +324,7 @@ def _complete_receipts(root, identity, state, expected, receipts, raw):
     state["completed"][identity] = {
         "request_fingerprint": request_fingerprint(state["requests"][identity]),
         "processing_fingerprint": expected.processing_fingerprint,
-        "project_processing_identity": project_processing_identity(root),
+        "project_processing_identity": project_processing_identity(root, reviewed_event_map=dict(expected.event_map)),
         "raw_file_identity": {key: raw[key] for key in ("raw_file", "raw_size", "raw_mtime_ns")},
         "completed_at": datetime.now(UTC).isoformat(),
         "excluded_conditions": sorted(set(state["requests"][identity]) - set(

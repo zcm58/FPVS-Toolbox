@@ -398,6 +398,27 @@ def test_outcome_payload_round_trips_from_processing_ledger(tmp_path):
     assert loaded == outcomes
 
 
+def test_fractional_counts_and_condition_codes_cannot_reuse_an_outcome(tmp_path):
+    path = tmp_path / "Faces.xlsx"
+    plan = _expected(path)
+    receipt = _written_receipt(path, plan)
+    outcomes = reconcile_recording_condition_outputs(plan, [receipt])
+    for key in (
+        "condition_code", "planned_occurrence_count", "retained_occurrence_count",
+        "excluded_occurrence_count", "unavailable_occurrence_count",
+        "failed_or_unresolved_occurrence_count", "contributor_count",
+    ):
+        payload = outcomes.to_payload()
+        payload["cells"][0][key] += 0.5
+        with pytest.raises(RecordingConditionOutcomeError):
+            load_recording_condition_outcomes({"recording_condition_outcomes": payload})
+    receipt.pop("fingerprint")
+    for count in (True, 1.5):
+        invalid = _fingerprinted_export_receipt({**receipt, "retained_occurrence_count": count})
+        cell = reconcile_recording_condition_outputs(plan, [invalid]).cells[0]
+        assert cell.status == CELL_BLOCKED and "retained_occurrence_count_mismatch" in cell.reason_codes
+
+
 def test_tampered_outcome_payload_is_rejected(tmp_path):
     path = tmp_path / "Faces.xlsx"
     plan = _expected(path)

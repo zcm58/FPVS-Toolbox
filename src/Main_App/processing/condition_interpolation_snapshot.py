@@ -72,7 +72,7 @@ def persist_condition_interpolation_run_snapshot(project_root, snapshot) -> None
     root = Path(project_root).resolve()
     payload = deepcopy(snapshot)
     payload["project_root"] = str(root)
-    payload["project_processing_identity"] = project_processing_identity(root)
+    payload["project_processing_identity"] = project_processing_identity(root, reviewed_event_map=payload["event_map"])
     payload["save_folder"] = str(Path(payload["save_folder"]).resolve())
     previous_settings = {}
     if any(record.get("retained_review") for record in payload["records"]):
@@ -104,9 +104,11 @@ def load_condition_interpolation_run_snapshot(root: Path) -> dict:
     """Require the original project and its reviewed processing settings."""
     try:
         snapshot = json.loads(condition_run_snapshot_path(root).read_text(encoding="utf-8"))
-        if not _belongs_to_project(snapshot, root):
+        if not _belongs_to_project(snapshot, root) or not isinstance(snapshot.get("event_map"), dict):
             raise ValueError("snapshot identity mismatch")
-        if snapshot.get("project_processing_identity") != project_processing_identity(root):
+        if snapshot.get("project_processing_identity") != project_processing_identity(
+            root, reviewed_event_map=snapshot["event_map"],
+        ):
             raise ValueError("processing settings changed")
         return snapshot
     except (OSError, ValueError, TypeError) as exc:

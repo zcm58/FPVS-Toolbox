@@ -24,7 +24,9 @@ from Main_App.processing.marker_integrity import (
     MARKER_INTEGRITY_METHOD_VERSION,
     ApprovedOccurrenceSpan,
     MarkerIntegrityError,
+    marker_integer,
 )
+from Main_App.projects.condition_trigger_maps import TriggerMapError, comparable_event_map
 from Main_App.projects.frequency_protocol import (
     FrequencyProtocol,
     FrequencyProtocolError,
@@ -366,18 +368,18 @@ class ExpectedOccurrencePlan:
         try:
             result = cls(
                 condition_label=str(value["condition_label"]),
-                condition_code=int(value["condition_code"]),
-                repetition_index=int(value["repetition_index"]),
+                condition_code=marker_integer(value["condition_code"], "condition_code"),
+                repetition_index=marker_integer(value["repetition_index"], "repetition_index"),
                 planning_state=str(value["planning_state"]),
                 planned_disposition=str(value["planned_disposition"]),
                 source_sampling_rate_hz=str(value["source_sampling_rate_hz"]),
                 source_start_sample=(
-                    int(value["source_start_sample"])
+                    marker_integer(value["source_start_sample"], "source_start_sample")
                     if value.get("source_start_sample") is not None
                     else None
                 ),
                 source_stop_sample=(
-                    int(value["source_stop_sample"])
+                    marker_integer(value["source_stop_sample"], "source_stop_sample")
                     if value.get("source_stop_sample") is not None
                     else None
                 ),
@@ -595,7 +597,7 @@ class ExpectedRecordingConditionCell:
             result = cls(
                 processing_id=str(value["processing_id"]),
                 condition_label=str(value["condition_label"]),
-                condition_code=int(value["condition_code"]),
+                condition_code=marker_integer(value["condition_code"], "condition_code"),
                 expected_workbook=str(value["expected_workbook"]),
                 planning_state=str(value["planning_state"]),
                 planned_cell_action=str(value["planned_cell_action"]),
@@ -922,7 +924,7 @@ class ExpectedRecordingPlan:
                     else None
                 ),
                 visit_index=(
-                    int(value["visit_index"])
+                    marker_integer(value["visit_index"], "visit_index")
                     if value.get("visit_index") is not None
                     else None
                 ),
@@ -1142,7 +1144,7 @@ class ExpectedRecordingConditionPlan:
                 )
             try:
                 event_rows.append(
-                    (str(row["condition_label"]), int(row["condition_code"]))
+                    (str(row["condition_label"]), marker_integer(row["condition_code"], "condition_code"))
                 )
             except (KeyError, TypeError, ValueError) as exc:
                 raise ExpectedRecordingConditionPlanError(
@@ -1246,7 +1248,11 @@ def _normalized_expected_event_map(
         raise ExpectedRecordingConditionPlanError(
             "The project condition event map must be an object."
         )
-    rows = tuple((str(label).strip(), int(code)) for label, code in event_map.items())
+    try:
+        codes = comparable_event_map(dict(event_map))
+    except TriggerMapError as exc:
+        raise ExpectedRecordingConditionPlanError(str(exc)) from exc
+    rows = tuple((label.strip(), code) for label, code in codes.items())
     _validate_expected_event_map(rows, protocol)
     return rows
 

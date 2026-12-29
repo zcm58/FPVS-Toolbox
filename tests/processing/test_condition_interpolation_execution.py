@@ -240,6 +240,21 @@ def test_snapshot_preserves_exact_review_inputs_and_rejects_changed_filter(tmp_p
         executor._load_snapshot(tmp_path)
 
 
+@pytest.mark.parametrize("code", [2, True, 1.5, None])
+def test_saved_review_requires_the_same_whole_condition_codes(tmp_path, code):
+    path = tmp_path / "project.json"
+    state_api.atomic_json(path, {"event_map": {"Faces": "01"}})
+    executor.persist_condition_interpolation_run_snapshot(tmp_path, {
+        "version": executor.SNAPSHOT_VERSION, "settings": {},
+        "event_map": {"Faces": 1}, "save_folder": str(tmp_path / "outputs"),
+        "processing_fingerprint": "processing-1", "records": [],
+    })
+    assert executor._load_snapshot(tmp_path)["event_map"] == {"Faces": 1}
+    state_api.atomic_json(path, {"event_map": {"Faces": code}})
+    with pytest.raises(executor.ConditionInterpolationProcessingRequired):
+        executor._load_snapshot(tmp_path)
+
+
 @pytest.mark.parametrize("malformed", ["{", "[]", "null"])
 def test_unreadable_repair_snapshot_requests_processing_and_preserves_file(tmp_path, malformed):
     from Main_App.processing.condition_interpolation_snapshot import load_condition_interpolation_run_snapshot
@@ -298,6 +313,7 @@ class _Recording:
 @dataclass(frozen=True)
 class _Plan:
     recordings: tuple
+    event_map: tuple = (("Faces", 1), ("Objects", 2))
     run_id: str = "run-1"
     processing_fingerprint: str = "processing-1"
     processing_fingerprint_version: str = "version-1"
@@ -446,6 +462,11 @@ def test_failed_repair_retries_without_rewriting_other_condition_and_adopts_norm
     assert len(calls) == 2
     assert len(validation_scopes) >= 4  # Adoption and per-record/retry validation.
     state_api.require_no_pending_condition_interpolation(tmp_path)
+    manifest = json.loads((tmp_path / "project.json").read_text())
+    state_api.atomic_json(tmp_path / "project.json", {**manifest, "event_map": {"Faces": 2, "Objects": 1}})
+    with pytest.raises(state_api.ConditionInterpolationPendingError):
+        state_api.require_no_pending_condition_interpolation(tmp_path)
+    state_api.atomic_json(tmp_path / "project.json", manifest)
     faces.write_bytes(b"tampered derivative")
     with pytest.raises(state_api.ConditionInterpolationPendingError):
         state_api.require_no_pending_condition_interpolation(tmp_path)

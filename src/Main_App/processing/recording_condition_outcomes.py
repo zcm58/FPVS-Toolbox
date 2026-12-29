@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from Main_App.io.result_manifest import result_artifact_identity as _artifact_identity
+from Main_App.processing.marker_integrity import marker_integer
 from Main_App.processing.expected_processing_ledger import (
     EXPECTED_CELL_ACTION_EXCLUDE_CONDITION,
     EXPECTED_CELL_ACTION_EXCLUDE_RECORDING,
@@ -198,6 +199,10 @@ class RecordingConditionCellOutcome:
             raise RecordingConditionOutcomeError(
                 "Recording-condition export receipt must be an object."
             )
+
+        def integer(field: str) -> int:
+            return marker_integer(value[field], field)
+
         try:
             result = cls(
                 cell_id=str(value["cell_id"]),
@@ -209,19 +214,15 @@ class RecordingConditionCellOutcome:
                     else None
                 ),
                 condition_label=str(value["condition_label"]),
-                condition_code=int(value["condition_code"]),
+                condition_code=integer("condition_code"),
                 status=str(value["status"]),
                 reason_codes=tuple(str(item) for item in raw_reasons),
-                planned_occurrence_count=int(value["planned_occurrence_count"]),
-                retained_occurrence_count=int(value["retained_occurrence_count"]),
-                excluded_occurrence_count=int(value["excluded_occurrence_count"]),
-                unavailable_occurrence_count=int(
-                    value["unavailable_occurrence_count"]
-                ),
-                failed_or_unresolved_occurrence_count=int(
-                    value["failed_or_unresolved_occurrence_count"]
-                ),
-                contributor_count=int(value["contributor_count"]),
+                planned_occurrence_count=integer("planned_occurrence_count"),
+                retained_occurrence_count=integer("retained_occurrence_count"),
+                excluded_occurrence_count=integer("excluded_occurrence_count"),
+                unavailable_occurrence_count=integer("unavailable_occurrence_count"),
+                failed_or_unresolved_occurrence_count=integer("failed_or_unresolved_occurrence_count"),
+                contributor_count=integer("contributor_count"),
                 expected_cell_fingerprint=str(
                     value["expected_cell_fingerprint"]
                 ),
@@ -617,7 +618,8 @@ def _reconcile_cell(
         ]
         if len(retained_rows) != len(raw_retained):
             receipt_problems.append("retained_occurrence_receipt_malformed")
-    if int(receipt.get("retained_occurrence_count") or -1) != len(retained_rows):
+    retained_count = receipt.get("retained_occurrence_count")
+    if isinstance(retained_count, bool) or retained_count != len(retained_rows):
         receipt_problems.append("retained_occurrence_count_mismatch")
     expected_spans = sorted(
         str(getattr(occurrence, "approved_span_fingerprint"))
@@ -782,11 +784,11 @@ def require_indexed_condition_outputs(
     outcomes = load_recording_condition_outcomes(ledger)
     if outcomes is None:
         return
-    from Main_App.projects.condition_trigger_maps import validate_project_trigger_maps
+    from Main_App.projects.condition_trigger_maps import comparable_event_map, validate_project_trigger_maps
 
     manifest = index.manifest or {}
     maps = validate_project_trigger_maps(manifest)
-    event_map = manifest.get("event_map") or {}
+    event_map = comparable_event_map(manifest.get("event_map", {}))
     resolved_maps = {}
     entries = ledger.get("entries") or {}
     indexed = {

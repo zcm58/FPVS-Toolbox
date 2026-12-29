@@ -263,13 +263,19 @@ def active_condition_requests(expected, identity: str, requests: Mapping) -> dic
     return {condition: channels for condition, channels in requests.items() if condition.casefold() not in excluded}
 
 
-def project_processing_identity(project_root: str | Path) -> str:
+def project_processing_identity(project_root: str | Path, *, reviewed_event_map: Mapping | None = None) -> str:
     """Track processing-affecting project settings separately from review metadata."""
     from Main_App.processing.pipeline_plan import fingerprint_settings
     from Main_App.processing.processing_fingerprint import DOWNSTREAM_ONLY_PREPROCESSING_KEYS
+    from Main_App.projects.condition_trigger_maps import comparable_event_map
     from Main_App.projects.experimental_qc_settings import normalize_experimental_qc_settings
 
     manifest = json.loads((Path(project_root) / "project.json").read_text(encoding="utf-8"))
+    # The saved plan already carries this map. Compare it directly so an
+    # unchanged historical review retains its original settings fingerprint.
+    if reviewed_event_map is not None and "event_map" in manifest:
+        if comparable_event_map(manifest["event_map"]) != comparable_event_map(reviewed_event_map):
+            raise ValueError("The reviewed condition trigger codes changed. Run Processing again.")
     preprocessing = fingerprint_settings(manifest.get("preprocessing") or {})
     payload = {key: manifest.get(key) for key in (
         "frequency_protocol", "options", "subfolders", "groups", "participants", "sessions", "recording_sources", "recordings",
@@ -318,9 +324,12 @@ def completion_is_current(project_root: str | Path, identity: str, state: Mappin
     if completed.get("processing_fingerprint") != entry.get("processing_fingerprint"):
         return False
     try:
-        if completed.get("project_processing_identity") != project_processing_identity(project_root):
-            return False
         expected = load_expected_recording_condition_plan(Path(project_root))
+        reviewed = dict(expected.event_map) if expected is not None else None
+        if completed.get("project_processing_identity") != project_processing_identity(
+            project_root, reviewed_event_map=reviewed,
+        ):
+            return False
         active = active_condition_requests(expected, identity, requests)
         if set(completed.get("excluded_conditions", [])) != set(requests) - set(active):
             return False

@@ -209,6 +209,32 @@ def _approved_event_plan(
     ).to_payload()
 
 
+def test_expected_matrix_checks_codes_and_samples_before_integer_conversion(tmp_path):
+    event_map = {"Faces": 1}
+    args = dict(
+        processing_plan=_processing_plan(tmp_path, event_map=event_map),
+        frequency_protocol=_protocol(),
+        approved_event_plans={"P01": _approved_event_plan(
+            event_map=event_map, events=[[0, 0, 1], [10, 0, 55], [20, 0, 55], [30, 0, 55]],
+        )},
+    )
+    expected = build_expected_recording_condition_plan(event_map={"Faces": "01"}, **args)
+    assert expected.event_map == (("Faces", 1),)
+    for code in (True, 1.5):
+        with pytest.raises(ExpectedRecordingConditionPlanError):
+            build_expected_recording_condition_plan(event_map={"Faces": code}, **args)
+    for section, field in (
+        ("map", "condition_code"), ("cell", "condition_code"), ("occurrence", "condition_code"),
+        ("occurrence", "repetition_index"), ("occurrence", "source_start_sample"), ("occurrence", "source_stop_sample"),
+    ):
+        payload = expected.to_payload()
+        cell = payload["recordings"][0]["cells"][0]
+        row = {"map": payload["event_map"][0], "cell": cell, "occurrence": cell["occurrences"][0]}[section]
+        row[field] += 0.5
+        with pytest.raises(ExpectedRecordingConditionPlanError):
+            ExpectedRecordingConditionPlan.from_payload(payload)
+
+
 def test_expected_matrix_preserves_nonzero_source_sample_origin(
     tmp_path: Path,
 ) -> None:
