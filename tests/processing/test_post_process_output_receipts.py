@@ -454,3 +454,56 @@ def test_batch_retains_only_each_recordings_effective_preset_in_native_result(tm
         post_process(app, ["Faces"])
         frame = read_spectral_sheet(app.export_receipts[0]["path"])
         assert frame.attrs["spectral_metadata"]["pipeline_preset"] == expected
+
+
+@pytest.mark.parametrize(
+    "field,value",
+    [
+        ("crop_mode", ""), ("N_step", None), ("N_step", 1), ("n55", 1),
+        ("marker_disposition", "exclude_occurrence"), ("last55_samp", 0),
+        ("target_start_sample", 101), ("target_stop_sample", 2499),
+        ("N_mod_step", 1), ("source_first_samp", 101), ("target_first_samp", 101),
+        ("marker_plan_fingerprint", None), ("approved_span_fingerprint", None),
+        ("approved_span_fingerprint", "a" * 64), ("fallback_reason", "bad_crop"),
+        ("marker_raw_count", 35), ("marker_retained_count", 35), ("marker_duplicate_count", -1),
+    ],
+)
+def test_inconsistent_metadata_cannot_be_hidden_by_another_valid_repetition(field, value):
+    from Main_App.exports.post_process import _validate_target_epoch_metadata
+
+    epochs = _epochs()
+    rows = pd.concat([epochs.metadata] * 2, ignore_index=True)
+    rows["source_first_samp"] = rows["target_first_samp"] = rows["N_mod_step"] = 0
+    rows["marker_raw_count"] = rows["marker_retained_count"] = 36
+    rows["marker_duplicate_count"] = 0
+    rows.loc[1, "approved_span_fingerprint"] = "d" * 64
+    args = (rows, 2, 2400, 20, _protocol().oddball_rate_hz)
+    _validate_target_epoch_metadata(*args)
+    rows.loc[1, field] = value
+    with pytest.raises(ValueError):
+        _validate_target_epoch_metadata(*args)
+
+
+def test_incomplete_input_list_cannot_publish_a_partial_average(tmp_path):
+    from Main_App.processing.spectral_eligibility import SpectralEligibilityError
+
+    app = _app(tmp_path, _epochs())
+    app.preprocessed_data["Faces"].append(object())
+    with pytest.raises(SpectralEligibilityError, match="partial average"):
+        post_process(app, ["Faces"])
+    assert not list(tmp_path.rglob("*.fpvs"))
+    assert app.export_receipts[0]["status"] == "blocked"
+
+
+@pytest.mark.parametrize("mode", ["project_marker_plan_target_grid_v2", "55_onbin"])
+def test_invalid_approved_span_cannot_publish_as_a_legacy_crop(tmp_path, mode):
+    from Main_App.processing.spectral_eligibility import SpectralEligibilityError
+
+    epochs = _epochs()
+    epochs.metadata.loc[0, "crop_mode"] = mode
+    epochs.metadata.loc[0, "target_stop_sample"] -= 1
+    app = _app(tmp_path, epochs)
+    with pytest.raises(SpectralEligibilityError):
+        post_process(app, ["Faces"])
+    assert not list(tmp_path.rglob("*.fpvs"))
+    assert app.export_receipts[0]["status"] == "blocked"

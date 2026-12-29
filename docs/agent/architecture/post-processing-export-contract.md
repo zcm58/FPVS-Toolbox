@@ -534,7 +534,7 @@ For the single-file/current app path, output is:
 - folder: sanitized condition label;
 - filename: `{pid}_{sanitized_condition_label}_Results.xlsx`.
 
-Folders are created under `save_folder_path.get()`. If subfolder creation fails, the workbook is written to the parent folder.
+Folders are created under `save_folder_path.get()`. A directory creation error stops export.
 
 ## Metrics And Sheets
 
@@ -546,8 +546,9 @@ For every valid data object:
   selections retain the established `copy().pick(...)` path.
 - Average epochs across repetitions when the object is `Epochs`.
 - Convert averaged data to microvolts before FFT and SNR metrics.
-- Use 64-channel default electrode ordering only when the channel set matches `DEFAULT_ELECTRODE_NAMES_64`.
-- Skip objects with mismatched channel count or order after the first valid object.
+- Match BioSemi64 labels by unique, case-insensitive name before reordering. Other recorded geometries retain their channel names.
+- Block a partial average if an input is unusable or the retained channel lists disagree.
+- Check every approved epoch's crop, grid, marker counts, disposition and fingerprints before combining repetitions. An approved span cannot be relabeled as a legacy crop.
 
 Workbook sheets and column behavior must remain:
 
