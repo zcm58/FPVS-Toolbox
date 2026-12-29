@@ -31,6 +31,7 @@ from Main_App.workers.review_resource_budget import memory_admission_fits, probe
 from Main_App.io import load_utils
 from Main_App.io.pipeline_events import canonical_recording_events
 from Main_App.io.acquisition_metadata import (
+    attach_recording_contract,
     configured_channel_limit,
     event_detection_kwargs,
     resolve_recording_contract,
@@ -1395,7 +1396,14 @@ def _scan_kurtosis_review_serial(
                 raise KurtosisReviewScanError("The EEG loader returned no Raw data.")
             if review_source_identity is None:
                 raise KurtosisReviewScanError("Source content identity is unavailable for diagnostic review.")
-            validate_loaded_geometry(raw, resolve_recording_contract(settings, raw=raw))
+            file_settings = dict(settings)
+            if event_plan.get("studio_visit_sha256"):
+                # Prefetched recordings may predate the per-file event plan.
+                file_settings["_fpvs_studio_visit_sha256"] = event_plan["studio_visit_sha256"]
+                contract = attach_recording_contract(raw, file_settings)
+            else:
+                contract = resolve_recording_contract(settings, raw=raw)
+            validate_loaded_geometry(raw, contract)
             _log_scan_timing(path, "load_and_geometry", load_started)
             if should_cancel and should_cancel():
                 if progress:
@@ -1444,7 +1452,6 @@ def _scan_kurtosis_review_serial(
 
             from Main_App.processing.experimental_settings import scope_recording_methods
 
-            file_settings = dict(settings)
             scope_recording_methods(file_settings, recording or participant)
             file_settings["_fpvs_kurtosis_checkpoint_should_cancel"] = should_cancel
             file_settings.update(

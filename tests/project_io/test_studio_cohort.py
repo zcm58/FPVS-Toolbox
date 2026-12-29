@@ -338,15 +338,9 @@ def test_confirm_parses_a_shared_setup_once_per_review(tmp_path, monkeypatch, ma
         assert len(state["visits"]) == 3
 
 
-def test_recording_order_binds_preflight_and_reuse_to_each_approved_visit(tmp_path):
-    from dataclasses import replace
-
+def _order_project(tmp_path, *, restart=False):
     import numpy as np
     from Main_App.io.eeg_geometry import BIOSEMI64_CHANNELS
-    from Main_App.processing.analysis_spans import read_source_analysis_span_plan
-    from Main_App.processing.preflight_qc import scan_preprocessing_qc
-    from Main_App.processing.processing_ledger import entry_matches_studio_approval
-    from Main_App.processing.recording_discovery import prepare_batch_file_infos
     from tests.bdf_factory import write_bdf
 
     source = make_source()
@@ -368,6 +362,9 @@ def test_recording_order_binds_preflight_and_reuse_to_each_approved_visit(tmp_pa
         for onset, code in [(300, 1), (3900, 2)]:
             status[onset] = code
             status[onset + 200 + 250 * np.arange(12)] = 55
+        if restart:
+            status[200 if visit["participant_number"] == "001" else 3600] = 59
+            status[[299, 3899]] = 101
         name = f"P{visit['participant_number']}.bdf"
         write_bdf(raw / name, variant="BDF", samples_per_record=300, record_onsets=tuple(map(str, range(24))),
                   eeg_names=[*BIOSEMI64_CHANNELS, "EXG1", "EXG2"], signal_values={"Status": status.reshape(24, 300)})
@@ -375,6 +372,65 @@ def test_recording_order_binds_preflight_and_reuse_to_each_approved_visit(tmp_pa
     options = dict(versions=[visit["protocol_version_id"]], omissions={}, decisions=decisions, hardware="biosemi")
     imported = write_source(tmp_path, source)
     project = commit_study_review(tmp_path, imported, review_study(imported, raw), **options)
+    return project, source, raw, options
+
+
+@pytest.mark.parametrize("mapped", [False, True])
+@pytest.mark.parametrize("selected,stop", [("Words", 3900), ("Faces", 7200)])
+def test_restart_precedes_every_start_and_omitted_runs_bound_markers(tmp_path, mapped, selected, stop):
+    from dataclasses import replace
+
+    import numpy as np
+    from Main_App.processing.analysis_spans import validate_source_analysis_span_plan
+    from Main_App.processing.preflight_qc import scan_preprocessing_qc
+    from Main_App.processing.recording_discovery import prepare_batch_file_infos
+    from Main_App.projects.condition_trigger_maps import migrate_legacy_trigger_maps
+
+    project, *_ = _order_project(tmp_path, restart=True)
+    infos = [replace(i, studio_order=replace(i.studio_order, linked_restart=True))
+             for i in prepare_batch_file_infos(project)]
+    protocol = project.frequency_protocol
+    event_map = {selected: project.event_map[selected]}
+    if mapped:
+        mapping = migrate_legacy_trigger_maps(project).to_manifest()
+        omitted = "words" if selected == "Faces" else "faces"
+        del mapping["canonical_conditions"][omitted]
+        for profile in mapping["profiles"].values():
+            profile["boundary_only_onset_codes"] = [profile["conditions"].pop(omitted)["onset_code"]]
+        protocol = protocol.with_condition_trigger_maps(mapping)
+    settings = {**project.preprocessing, "frequency_protocol": protocol.to_manifest()}
+    scan = scan_preprocessing_qc(infos, settings, project_root=project.project_root,
+                                 event_map=event_map, max_workers=1)
+    results = {row.participant_id: row for row in scan.results}
+    assert not results["001"].load_error, results["001"].load_error
+    assert "Studio restart (59)" in (results["002"].load_error or "")
+    approved = results["001"].condition_qc["event_plan"]
+    plan = approved["marker_integrity_plan"]
+    assert plan["session_markers"][0]["sample"] == 200
+    occurrence, = plan["occurrences"]
+    assert occurrence["block_stop_sample"] == stop
+    assert len(occurrence["raw_marker_samples"]) == 12
+    assert not occurrence["review_reasons"]
+    events = [[200, 0, 59]]
+    for start, code in ((300, 1), (3900, 2)):
+        events.extend([[start - 1, 0, 101], [start, 101, code]])
+        events.extend([start + 200 + 250 * n, 0, 55] for n in range(12))
+    validate_source_analysis_span_plan(
+        event_plan_payload=approved, events=np.asarray(events), sampling_rate_hz=300,
+        n_times=7200, first_samp=0, event_map=event_map, protocol=protocol,
+        recording_id=next(i.recording_id for i in infos if i.subject_id == "001"),
+    )
+
+
+def test_recording_order_binds_preflight_and_reuse_to_each_approved_visit(tmp_path):
+    from dataclasses import replace
+
+    from Main_App.processing.analysis_spans import read_source_analysis_span_plan
+    from Main_App.processing.preflight_qc import scan_preprocessing_qc
+    from Main_App.processing.processing_ledger import entry_matches_studio_approval
+    from Main_App.processing.recording_discovery import prepare_batch_file_infos
+
+    project, source, raw, options = _order_project(tmp_path)
 
     def check(current, infos=None):
         if infos is None:

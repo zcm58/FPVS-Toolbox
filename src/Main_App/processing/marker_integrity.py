@@ -310,6 +310,7 @@ class MarkerIntegrityPlan:
     occurrences: tuple[MarkerOccurrencePlan, ...]
     recording_id: str | None = None
     session_markers: tuple[tuple[int, int], ...] = ()
+    studio_boundary_codes: tuple[int, ...] = ()
 
     @property
     def unresolved_occurrences(self) -> tuple[MarkerOccurrencePlan, ...]:
@@ -336,6 +337,8 @@ class MarkerIntegrityPlan:
             ]
         if self.recording_id is not None:
             payload["recording_id"] = self.recording_id
+        if self.studio_boundary_codes:
+            payload["studio_boundary_codes"] = list(self.studio_boundary_codes)
         return payload
 
     def to_payload(self) -> dict[str, Any]:
@@ -628,6 +631,7 @@ def build_marker_integrity_plan(
     first_samp: int = 0,
     protocol: FrequencyProtocol,
     recording_id: str | None = None,
+    studio_onset_codes: Sequence[int] | None = None,
 ) -> MarkerIntegrityPlan:
     """Build occurrence-local marker evidence from one immutable protocol."""
 
@@ -676,10 +680,23 @@ def build_marker_integrity_plan(
     onset_codes = set(labels_by_code)
     if source_schema is not None:
         onset_codes.update(source_schema.boundary_only_onset_codes)
+    # A verified, unselected Studio run ends the preceding occurrence. Keep
+    # only the extra boundaries needed to reproduce that split in the worker.
+    extra: set[int] = set()
+    if studio_onset_codes is not None:
+        if not isinstance(studio_onset_codes, (tuple, list)) or any(
+            type(code) is not int or not 1 <= code <= 255 for code in studio_onset_codes
+        ):
+            raise MarkerIntegrityError("Invalid Studio condition boundary codes.")
+        extra = set(studio_onset_codes).difference(onset_codes)
+        if extra.intersection(marker_codes_by_condition.values()):
+            raise MarkerIntegrityError("Studio condition boundary conflicts with an oddball code.")
+        onset_codes.update(extra)
     # Legacy explicit stimulus assignments always win. Never infer these roles
     # from a number alone in a manually mapped or unrelated recording.
     boundaries = set()
-    if protocol.oddball_marker_code_source == ODDBALL_MARKER_SOURCE_FPVS_STUDIO_IMPORT:
+    if (studio_onset_codes is not None
+            or protocol.oddball_marker_code_source == ODDBALL_MARKER_SOURCE_FPVS_STUDIO_IMPORT):
         boundaries = set(STUDIO_SESSION_MARKERS).difference(onset_codes, marker_codes_by_condition.values())
     recognized = onset_codes | boundaries
     onset_rows = [row for row in normalized if int(row[2]) in recognized]
@@ -690,6 +707,10 @@ def build_marker_integrity_plan(
         raise MarkerIntegrityError(
             "No configured condition onset events were found in the recording."
         )
+    if studio_onset_codes is not None and session_markers:
+        first_start = next(int(row[0]) for row in onset_rows if int(row[2]) in onset_codes)
+        if any(code == 59 and sample >= first_start for sample, code in session_markers):
+            raise MarkerIntegrityError("Expected a Studio restart (59) before the first recorded condition.")
 
     marker_samples_by_code: dict[int, list[int]] = {
         code: [] for code in set(marker_codes_by_condition.values())
@@ -843,6 +864,7 @@ def build_marker_integrity_plan(
         protocol_fingerprint=protocol_fingerprint,
         occurrences=tuple(occurrences),
         session_markers=session_markers,
+        studio_boundary_codes=tuple(sorted(extra)),
         recording_id=recording_identity,
     )
 
@@ -1379,6 +1401,10 @@ def validate_approved_event_plan(
         first_samp=sample_origin,
         protocol=protocol,
         recording_id=recording_identity,
+        studio_onset_codes=(
+            marker_plan.get("studio_boundary_codes", ())
+            if event_plan_payload.get("studio_visit_sha256") else None
+        ),
     )
     rebuilt_payload = rebuilt_plan.to_payload()
     rebuilt_fingerprint = rebuilt_payload["fingerprint"]

@@ -544,6 +544,9 @@ that visit's captured order, including repeated and unselected runs. Use the
 native event list before applying any analysis exclusions. An order mismatch
 requires checking the EEG assignment in **Review Studio Cohort**. Never swap
 files automatically. Identical sequences cannot identify participants.
+Unselected recorded starts still end the preceding condition. Keep any extra
+boundary codes in the marker plan for worker verification. A linked restart
+must precede even an unselected first run, including with recording-specific maps.
 
 New matches retain the start codes. Recover earlier orders from the archived
 handoff after verifying the approved visit and setup fingerprints. Bind the

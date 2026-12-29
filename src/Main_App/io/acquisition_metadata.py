@@ -312,7 +312,8 @@ def resolve_recording_contract(
         # between two pulses, especially after downsampling.
         include_code_changes=(
             policy.event_encoding == "edge" and not policy.marker_impulses
-            and marker_source == ODDBALL_MARKER_SOURCE_FPVS_STUDIO_IMPORT
+            and (marker_source == ODDBALL_MARKER_SOURCE_FPVS_STUDIO_IMPORT
+                 or bool(settings.get("_fpvs_studio_visit_sha256")))
         ),
         montage_id=str(settings.get("electrode_montage") or policy.montage_id or ("recorded" if recorded else "biosemi64")),
         mapping_profile=str(settings.get("electrode_mapping_profile") or ("recorded_labels" if recorded else "anatomical_labels")),

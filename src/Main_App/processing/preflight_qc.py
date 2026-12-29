@@ -1801,6 +1801,8 @@ def _scan_one_preflight_file_v2(
 
     bounded_status = status_bound is not None and status_bound.bounded_status
     acquisition_settings = {**qc_settings, "project_root": str(project_root), "event_id_map": event_map}
+    if info.studio_order is not None:
+        acquisition_settings["_fpvs_studio_visit_sha256"] = info.studio_order.evidence_sha256
     if bounded_status:
         acquisition_settings["_fpvs_preflight_bounded_status"] = True
     raw_context = load_utils.open_preflight_eeg_file(
@@ -1901,6 +1903,7 @@ def _scan_one_preflight_file_v2(
         event_plan = plan_preflight_qc_events(
             events=events,
             event_map=event_map,
+            studio_onset_codes=order.codes if order is not None else None,
             sfreq=float(raw.info["sfreq"]),
             n_times=int(raw.n_times),
             first_samp=int(raw.first_samp),

@@ -653,6 +653,8 @@ def _run_full_pipeline_for_file(
             or (str(settings["_fpvs_participant_id"]) if source_schema is not None else None)
         )
         event_plan_payload = _preflight_event_plan_for_file(file_path, settings)
+        if event_plan_payload.get("studio_visit_sha256"):
+            settings["_fpvs_studio_visit_sha256"] = event_plan_payload["studio_visit_sha256"]
         from Main_App.processing.marker_integrity import validate_configured_condition_exclusions
         validate_configured_condition_exclusions(
             event_plan_payload, settings=settings, participant_id=participant_id,

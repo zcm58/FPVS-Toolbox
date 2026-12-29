@@ -137,6 +137,7 @@ def plan_preflight_qc_events(
     first_samp: int = 0,
     frequency_protocol: FrequencyProtocol,
     recording_id: str | None = None,
+    studio_onset_codes: tuple[int, ...] | None = None,
     marker_review_decisions: Mapping[str, Mapping[str, Any]] | None = None,
     marker_review_scope: Mapping[str, Any] | None = None,
     condition_exclusion_settings: Mapping[str, Any] | None = None,
@@ -180,6 +181,7 @@ def plan_preflight_qc_events(
         first_samp=sample_origin,
         protocol=frequency_protocol,
         recording_id=recording_id,
+        studio_onset_codes=studio_onset_codes,
     )
     present_onset_ids = {occurrence.condition_code for occurrence in marker_plan.occurrences}
     if not present_onset_ids:

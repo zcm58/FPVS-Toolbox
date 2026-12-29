@@ -1285,6 +1285,15 @@ def test_marker_index_matches_original_occurrence_scan_with_duplicates_and_bound
     np.testing.assert_array_equal(events, events_before)
 
 
+@pytest.mark.parametrize("codes", [True, (True,), (1.0,), (2.2,), (55,), (256,), ([2],)])
+def test_verified_studio_boundaries_require_distinct_integer_roles(codes):
+    with pytest.raises(MarkerIntegrityError, match="Studio condition boundary"):
+        build_marker_integrity_plan(
+            events=_events([10, 16, 22, 28, 34]), sampling_rate_hz=12, n_times=60,
+            event_map={"Faces": 1}, protocol=_protocol(), studio_onset_codes=codes,
+        )
+
+
 def test_studio_session_boundaries_stop_the_crop_and_keep_native_samples():
     from Main_App.projects.frequency_protocol import ODDBALL_MARKER_SOURCE_FPVS_STUDIO_IMPORT
 
