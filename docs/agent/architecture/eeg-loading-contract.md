@@ -86,7 +86,7 @@ when qualifying a physical setup.
 Exit status 0 means inspection succeeded or the ordered words match. Status 1
 means a mismatch, and 2 indicates invalid input. For a match,
 `cnt_minus_studio_elapsed_ms` measures the difference between elapsed time on
-the recording and Studio clocks after aligning the first marker. Acquisition gaps
+the recording and Studio clocks after aligning the condition start. Acquisition gaps
 are omitted from the native sample clock. The report lists `timing_break_samples`
 from SEG boundaries and recognized discontinuity or connection events. If the
 markers cross a break, the report retains their codes and samples and sets the
@@ -139,7 +139,7 @@ Use a dedicated run/track for this first pass. The exit status is 0 for a
 successful inspection or ordered match, 1 for a mismatch, and 2 for an input
 error. For an ordered match, each aligned row shows the display frame, Studio
 callback time and recorded sample. `mff_minus_studio_elapsed_ms` compares the
-elapsed times on the two clocks relative to their first matched event. A
+elapsed times on the two clocks relative to the matched condition start. A
 positive value means that more time elapsed in the recording. This comparison
 cannot detect a constant delay. Measure display latency against a separately
 identifiable photodiode trace on the same recording clock.
@@ -147,12 +147,18 @@ identifiable photodiode trace on the same recording clock.
 ### Studio run evidence for marker comparisons
 
 Keep each condition's detailed run folder together. The ANT and EGI diagnostics
-compare its compiled schedule with the per-run CSV, require one initial
-condition marker and increasing compiled frame indices, and preserve ties on
+compare its compiled schedule with the per-run CSV, require one condition
+start at stream frame zero and increasing compiled frame indices, and preserve ties on
 the recording clock. Each run's CSV retains its session-wide trigger indices.
 Later runs can start above zero. Indices must remain contiguous, and each
 matched row reports its original `studio_trigger_index`. Decreasing recorded
 onsets, including reversals within one MFF sample, prevent an ordered match.
+
+An optional fixation marker occurs before the playback clock starts. It must
+precede frame zero by the compiled fixation length. Keep its sample and verify
+its code, leaving both callback time and elapsed-time difference null. In
+Every image mode the condition start marks the first base image. Check each
+remaining base and oddball marker against its stimulus role and frame.
 
 When `run_summary.json` is present, Toolbox cross-checks its project and run
 identity, condition, and logged attempts (including callback times) with

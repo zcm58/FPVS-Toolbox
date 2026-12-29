@@ -32,7 +32,8 @@ def main(argv: list[str] | None = None) -> int:
             )
             aligned = comparison.get("aligned_markers")
             if aligned:
-                first, last = aligned[0]["cnt_sample"], aligned[-1]["cnt_sample"]
+                first = next(row["cnt_sample"] for row in aligned if row["role"] == "condition_start")
+                last = aligned[-1]["cnt_sample"]
                 boundary = next((s for s in inspection.timing_break_samples if first < s <= last), None)
                 if boundary is not None:
                     comparison["elapsed_time_discontinuous_from_sample"] = boundary

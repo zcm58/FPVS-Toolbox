@@ -163,6 +163,53 @@ def test_timing_within_a_resumed_segment_remains_available(tmp_path, capsys):
     assert [row["cnt_minus_studio_elapsed_ms"] for row in comparison["aligned_markers"]] == pytest.approx([0, 0, 0])
 
 
+@pytest.mark.parametrize("change", ["match", "wrong lead", "late start", "wrong base", "missing mode", "shared code"])
+def test_fixation_and_every_image_compare_all_codes_but_align_on_the_stimulus(tmp_path, capsys, change):
+    path = write_ant_fixture(tmp_path / "later.cnt", [("101", 20), ("1", 1000), ("21", 1200), ("55", 1405)])
+    # The callback clock starts after the break. It cannot time the fixation.
+    path.with_suffix(".seg").write_text("NumberSegments=2\n43831 60.0 1000\n")
+    plan = [
+        {"code": 101, "label": "fixation_lead_in", "frame_index": -60},
+        {"code": 1, "label": "condition_start", "frame_index": 0},
+        {"code": 21, "label": "base_onset", "frame_index": 12},
+        {"code": 55, "label": "oddball_onset", "frame_index": 24},
+    ]
+    spec = {
+        "run_id": "faces-1", "condition": {"condition_id": "faces", "name": "Faces", "trigger_code": 1},
+        "trigger_events": plan, "marker_mode": "every_image", "pre_stream_fixation_frames": 60,
+        "stimulus_sequence": [{"role": role, "on_start_frame": i * 12}
+                              for i, role in enumerate(("base", "base", "oddball"))],
+    }
+    if change == "wrong lead":
+        spec["pre_stream_fixation_frames"] = 59
+    elif change == "late start":
+        plan[1]["frame_index"] = 1
+    elif change == "wrong base":
+        spec["stimulus_sequence"][1]["role"] = "oddball"
+    elif change == "missing mode":
+        del spec["marker_mode"]
+    elif change == "shared code":
+        plan[2]["code"] = 55
+    (tmp_path / "runspec.json").write_text(json.dumps(spec), encoding="utf-8")
+    with (tmp_path / "trigger_log.csv").open("w", newline="", encoding="utf-8") as stream:
+        writer = csv.DictWriter(stream, fieldnames=(*plan[0], "trigger_index", "backend_name", "status", "time_s"))
+        writer.writeheader()
+        for index, entry in enumerate(plan):
+            writer.writerow(dict(entry, trigger_index=index + 40, backend_name="ant_mylab_ttl", status="sent",
+                                 time_s=(None, 0.1, 0.3, 0.5)[index]))
+    status = main([str(path), "--studio-run", str(tmp_path)])
+    if change != "match":
+        assert status == 2
+        return
+    assert status == 0
+    result = json.loads(capsys.readouterr().out)["comparison"]
+    assert "elapsed_time_discontinuous_from_sample" not in result
+    rows = result["aligned_markers"]
+    assert [row["studio_trigger_index"] for row in rows] == [40, 41, 42, 43]
+    assert rows[0]["studio_time_s"] is rows[0]["cnt_minus_studio_elapsed_ms"] is None
+    assert [row["cnt_minus_studio_elapsed_ms"] for row in rows[1:]] == pytest.approx([0, 0, 5])
+
+
 def test_snapshot_from_another_transport_reports_mismatch_without_ant_fields(tmp_path, capsys):
     path = write_ant_fixture(tmp_path / "faces.cnt", [("1", 20), ("55", 220), ("55", 420)])
     _write_run(tmp_path)
@@ -222,7 +269,8 @@ def test_companion_summary_binds_log_and_plan_to_same_studio_run(tmp_path, capsy
 
 @pytest.mark.parametrize("change", [
     "missing_start", "extra_start", "reverse_frames", "shared_frame", "wrong_start_code",
-    "blank_identity", "extra_csv_field", "missing_csv_field", "unrepresentable_elapsed_time",
+    "blank_identity", "extra_csv_field", "missing_csv_field", "unrepresentable_elapsed_time", "late_start",
+    "duplicate_field",
 ])
 def test_malformed_run_files_are_input_errors(tmp_path, capsys, change):
     path = write_ant_fixture(tmp_path / "faces.cnt", [("1", 20), ("55", 220), ("55", 420)])
@@ -231,6 +279,8 @@ def test_malformed_run_files_are_input_errors(tmp_path, capsys, change):
     spec = json.loads(spec_path.read_text(encoding="utf-8"))
     if change == "missing_start":
         spec["trigger_events"][0]["label"] = "oddball_onset"
+    elif change == "late_start":
+        spec["trigger_events"][0]["frame_index"] = 1
     elif change == "extra_start":
         spec["trigger_events"][1]["label"] = "condition_start"
     elif change in ("reverse_frames", "shared_frame"):
@@ -245,5 +295,7 @@ def test_malformed_run_files_are_input_errors(tmp_path, capsys, change):
         lines[1] = lines[1] + ",stale-field" if change == "extra_csv_field" else lines[1].rsplit(",", 1)[0]
         log.write_text("\n".join(lines) + "\n", encoding="utf-8")
     spec_path.write_text(json.dumps(spec), encoding="utf-8")
+    if change == "duplicate_field":
+        spec_path.write_text('{"trigger_events":[],' + json.dumps(spec)[1:], encoding="utf-8")
     assert main([str(path), "--studio-run", str(tmp_path)]) == 2
     assert not capsys.readouterr().out

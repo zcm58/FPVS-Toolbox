@@ -66,18 +66,28 @@ class StudioAcquisitionRun:
         if (self.state != "completed" or self.completed_frames == 0
                 or not attempts or len(attempts) != self.planned_event_count):
             return False
-        # Studio may send the start before a frame-zero event. A lead alone
-        # cannot represent the complete sequence, even without frame totals.
-        if attempts[0].frame_index == -1 and (
-            len(attempts) == 1 or (attempts[0].code, "condition_start") not in self.code_map
-        ):
-            return False
+        # A letter stream can start at -1. A fixation marker instead precedes
+        # a separate condition start by the full lead-in frame count.
+        first = attempts[0]
+        if first.frame_index < 0:
+            if len(attempts) == 1 or attempts[1].frame_index != 0 or (first.code, first.label) not in self.code_map:
+                return False
+            if first.label == "fixation_lead_in":
+                start = attempts[1]
+                if (start.label != "condition_start" or (start.code, start.label) not in self.code_map
+                        or first.code == 55 or first.code in STUDIO_SESSION_MARKERS):
+                    return False
         # Preserve incomplete evidence for inspection. Indices may continue across
         # runs, while frame numbers and callback clocks are local to each run.
-        codes = {code for code, _ in self.code_map}
-        last_frame, last_time = -2, 0.0
-        for index, event in enumerate(attempts, start=attempts[0].trigger_index):
-            if event.trigger_index != index or event.frame_index <= last_frame or event.code not in codes:
+        roles = dict(self.code_map)
+        if len(roles) != len(self.code_map):
+            return False
+        last_frame, last_time = first.frame_index - 1, 0.0
+        for index, event in enumerate(attempts, start=first.trigger_index):
+            declared = roles.get(event.code)
+            if (event.trigger_index != index or event.frame_index <= last_frame
+                    or (event.label == "condition_start" and event.frame_index > 0)
+                    or (declared != event.label and (declared, event.label) != ("oddball", "oddball_onset"))):
                 return False
             last_frame = event.frame_index
             if event.time_s is not None:
@@ -195,9 +205,15 @@ def _event(value: Any) -> StudioAttemptedEvent:
     ):
         raise StudioAcquisitionEvidenceError("time_s must be finite, nonnegative, or null.")
     label = _text(item.get("label"), "label")
+    frame = item.get("frame_index")
+    if label == "fixation_lead_in":
+        if type(frame) is not int or frame >= 0:
+            raise StudioAcquisitionEvidenceError("A fixation lead-in needs a negative integer frame_index.")
+    else:
+        frame = _integer(frame, "frame_index", minimum=-1 if label == "condition_start" else 0)
     return StudioAttemptedEvent(
         trigger_index=_integer(item.get("trigger_index"), "trigger_index"),
-        frame_index=_integer(item.get("frame_index"), "frame_index", minimum=-1 if label == "condition_start" else 0),
+        frame_index=frame,
         time_s=time_s,
         code=_integer(item.get("code"), "code", 1, 255),
         label=label,

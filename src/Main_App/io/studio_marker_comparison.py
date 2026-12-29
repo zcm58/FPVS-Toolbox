@@ -10,9 +10,18 @@ import math
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal
 
+from .studio_acquisition_evidence import STUDIO_SESSION_MARKERS, unique_studio_json_fields
+
 if TYPE_CHECKING:
     from .ant_cnt_events import AntCntEvent
     from .egi_mff_events import MffDinEvent
+
+
+def _read_studio_json(path: Path) -> dict:
+    data = json.loads(path.read_text(encoding="utf-8-sig"), object_pairs_hook=unique_studio_json_fields)
+    if not isinstance(data, dict):
+        raise ValueError(f"Expected an object in Studio {path.name}.")
+    return data
 
 
 def _check_run_summary(summary: dict, spec: dict, attempts: list[dict], problems: list[str]) -> None:
@@ -62,17 +71,13 @@ def _check_run_companions(
     evidence = {"run_summary_checked": summary_path.exists()}
     embedded_metadata = None
     if evidence["run_summary_checked"]:
-        summary = json.loads(summary_path.read_text(encoding="utf-8-sig"))
-        if not isinstance(summary, dict):
-            raise ValueError("Expected an object in Studio run_summary.json.")
+        summary = _read_studio_json(summary_path)
         _check_run_summary(summary, spec, attempts, problems)
         embedded_metadata = summary.get("runtime_metadata")
     metadata_path = run_dir / "runtime_metadata.json"
     metadata = embedded_metadata
     if metadata_path.exists():
-        metadata = json.loads(metadata_path.read_text(encoding="utf-8-sig"))
-        if not isinstance(metadata, dict):
-            raise ValueError("Expected an object in Studio runtime_metadata.json.")
+        metadata = _read_studio_json(metadata_path)
         if embedded_metadata is not None and embedded_metadata["recording"] != metadata["recording"]:
             problems.append("Studio run_summary.json and runtime_metadata.json identify different recording settings.")
     if metadata is not None:
@@ -91,7 +96,7 @@ def compare_studio_markers(
     sampling_rate_hz: int | None = None,
 ) -> dict:
     """Compare the complete track, compiled schedule and locally sent event rows."""
-    spec = json.loads((run_dir / "runspec.json").read_text(encoding="utf-8-sig"))
+    spec = _read_studio_json(run_dir / "runspec.json")
     condition = spec["condition"]
     if not all(isinstance(value, str) and value.strip()
                for value in (spec["run_id"], condition["condition_id"], condition["name"])):
@@ -99,17 +104,39 @@ def compare_studio_markers(
     plan = spec["trigger_events"]
     if not isinstance(plan, list) or not plan:
         raise ValueError("Select a Studio run with a nonempty trigger schedule.")
+    start = int(plan[0]["label"] == "fixation_lead_in")
+    if start:
+        frames = spec.get("pre_stream_fixation_frames")
+        if (type(frames) is not int or frames <= 0 or plan[0]["frame_index"] != -frames or len(plan) < 2):
+            raise ValueError("Studio's fixation marker must precede the stream by the compiled lead-in.")
+    mode = spec.get("marker_mode", "standard")
+    if mode not in ("standard", "every_image"):
+        raise ValueError("Unsupported Studio marker mode.")
+    stimuli = spec.get("stimulus_sequence") if mode == "every_image" else None
+    if mode == "every_image" and (not isinstance(stimuli, list) or len(stimuli) != len(plan) - start):
+        raise ValueError("Every image requires one Studio marker per stimulus.")
     roles = {}
-    previous_frame = -1
+    previous_frame = None
     for index, entry in enumerate(plan):
         code, label, frame = entry["code"], entry["label"], entry["frame_index"]
-        if type(code) is not int or not 1 <= code <= 255 or type(frame) is not int or frame < 0:
+        if type(code) is not int or not 1 <= code <= 255 or type(frame) is not int:
             raise ValueError("Invalid code or frame in the Studio trigger schedule.")
-        if label not in ("oddball_onset", "condition_start"):
+        if label in ("fixation_lead_in", "base_onset") and (code == 55 or code in STUDIO_SESSION_MARKERS):
+            raise ValueError("Studio uses a reserved code for an additional marker.")
+        if (index == start) != (label == "condition_start") or (index == start and frame != 0):
+            raise ValueError("The FPVS schedule needs one condition start on frame zero.")
+        if previous_frame is not None and frame <= previous_frame:
+            raise ValueError("Studio marker frames must increase.")
+        if stimuli is not None and index >= start:
+            stimulus = stimuli[index - start]
+            role = "oddball" if label == "oddball_onset" else "base"
+            if (label not in ("condition_start", "base_onset", "oddball_onset")
+                    or type(stimulus["on_start_frame"]) is not int or stimulus["on_start_frame"] != frame
+                    or stimulus["role"] != role):
+                raise ValueError("Studio image marker disagrees with the compiled stimulus.")
+        elif index > start and label != "oddball_onset":
             raise ValueError(f"Unsupported marker role in the selected FPVS run: {label!r}")
-        if (index == 0) != (label == "condition_start") or frame <= previous_frame:
-            raise ValueError("The FPVS schedule needs one initial condition start and increasing marker frames.")
-        if index == 0 and "trigger_code" in condition:
+        if index == start and "trigger_code" in condition:
             if type(condition["trigger_code"]) is not int or code != condition["trigger_code"]:
                 raise ValueError("The condition's trigger code disagrees with the scheduled start marker.")
         previous_frame = frame
@@ -151,7 +178,9 @@ def compare_studio_markers(
             break
     times = []
     if not problems:
-        times = [float(row["time_s"]) for row in attempts]
+        if start and attempts[0]["time_s"]:
+            raise ValueError("The fixation marker precedes the Studio playback clock.")
+        times = [float(row["time_s"]) for row in attempts[start:]]
         if not all(math.isfinite(time) and time >= 0 for time in times):
             raise ValueError("Invalid Studio trigger timestamp.")
         if any(later < earlier for earlier, later in pairwise(times)):
@@ -167,15 +196,18 @@ def compare_studio_markers(
         "status": "mismatch" if problems else "ordered_marker_match", "differences": problems,
     }
     if not problems:
-        # Align on the first event. The display PC and recorder have separate clocks.
-        first_onset = events[0].onset_ns
+        # Studio emits fixation before starting the run clock. Preserve its sample only.
+        first_onset = events[start].onset_ns
+        aligned_times = [None, *times] if start else times
         result["aligned_markers"] = [
             {
                 "studio_trigger_index": first_index + index,
                 "frame_index": entry["frame_index"], "role": entry["label"], "studio_code": entry["code"],
                 "studio_time_s": time, "source_order": event.source_order, f"{recording_format}_sample": event.sample,
-                f"{recording_format}_minus_studio_elapsed_ms": (event.onset_ns - first_onset) / 1e6 - (time - times[0]) * 1000,
+                f"{recording_format}_minus_studio_elapsed_ms": (
+                    None if time is None else (event.onset_ns - first_onset) / 1e6 - (time - times[0]) * 1000
+                ),
             }
-            for index, (entry, time, event) in enumerate(zip(plan, times, events, strict=True))
+            for index, (entry, time, event) in enumerate(zip(plan, aligned_times, events, strict=True))
         ]
     return result

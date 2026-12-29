@@ -88,9 +88,47 @@ def test_unicorn_preserves_a_studio_letter_stream_start_before_frame_zero():
 
 
 @pytest.mark.parametrize("frame,label", [(-1, "distractor_onset"), (-2, "condition_start"), (False, "condition_start")])
-def test_only_the_studio_condition_start_can_use_frame_minus_one(frame, label):
+def test_only_valid_pre_stream_roles_can_use_negative_frames(frame, label):
     payload = _letter_stream()
     payload["runs"][0]["attempted_events"][0].update(frame_index=frame, label=label)
+    with pytest.raises(StudioAcquisitionEvidenceError, match="frame_index"):
+        parse_studio_acquisition_evidence(payload)
+
+
+@pytest.mark.parametrize("frame", [-1, -120])
+@pytest.mark.parametrize("fault", [None, "missing start", "late start", "wrong map", "shared", "lead only"])
+def test_fixation_lead_in_precedes_the_frame_zero_start(frame, fault):
+    payload = _payload()
+    run = payload["runs"][0]
+    run["code_map"] = [{"code": 101, "label": "fixation_lead_in"}, {"code": 3, "label": "condition_start"},
+                       {"code": 55, "label": "oddball_onset"}]
+    events = run["attempted_events"]
+    for event, entry, position in zip(events, run["code_map"], (frame, 0, 40), strict=True):
+        event.update(entry, frame_index=position)
+    del events[0]["time_s"]
+    if fault == "missing start":
+        events[1].update(run["code_map"][2])
+    elif fault == "late start":
+        events[1]["frame_index"] = 1
+    elif fault == "wrong map":
+        run["code_map"][0]["label"] = "condition_start"
+    elif fault == "shared":
+        events[0]["code"] = run["code_map"][0]["code"] = 3
+    elif fault == "lead only":
+        del events[1:]
+        run["planned_event_count"] = 1
+    evidence = parse_studio_acquisition_evidence(payload)
+    assert evidence.attempted_events[0].frame_index == frame
+    codes = [event["code"] for event in events]
+    result = reconcile_studio_marker_codes(evidence, codes, association=_association())
+    assert result.code_sequence_equal
+    assert result.status == ("incomplete_sender_evidence" if fault else "code_sequence_match")
+
+
+@pytest.mark.parametrize("frame", [0, 1, False, -1.0])
+def test_fixation_lead_in_requires_a_negative_integer_frame(frame):
+    payload = _payload()
+    payload["runs"][0]["attempted_events"][0].update(frame_index=frame, label="fixation_lead_in")
     with pytest.raises(StudioAcquisitionEvidenceError, match="frame_index"):
         parse_studio_acquisition_evidence(payload)
 
@@ -274,7 +312,7 @@ def test_code_equality_preserves_but_flags_impossible_frame_receipts(frames, com
     assert evidence.raw_payload["runs"][0]["completed_frames"] == frames
 
 
-@pytest.mark.parametrize("fault", ["empty", "index", "frame", "clock", "code_map", "export"])
+@pytest.mark.parametrize("fault", ["empty", "index", "frame", "clock", "code_map", "wrong role", "late start", "export"])
 def test_inconsistent_sender_evidence_stays_inspectable_even_if_recorded_codes_agree(fault):
     payload = _payload()
     run = payload["runs"][0]
@@ -291,6 +329,10 @@ def test_inconsistent_sender_evidence_stays_inspectable_even_if_recorded_codes_a
         events[1]["time_s"] = None
     elif fault == "code_map":
         run["code_map"][0]["code"] = 199
+    elif fault == "wrong role":
+        events[0]["label"] = "condition_start"
+    elif fault == "late start":
+        run["code_map"][1]["label"] = events[-1]["label"] = "condition_start"
     else:
         payload["export_error"] = "Incomplete write"
     evidence = parse_studio_acquisition_evidence(payload)

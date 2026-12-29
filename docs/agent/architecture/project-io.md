@@ -120,11 +120,12 @@ It accepts the Studio recording source from project settings, local settings
 or the legacy project. A code sequence can match even when the sender's run
 receipt is impossible. Report `incomplete_sender_evidence` for an empty
 log, an export failure, missing or repeated attempt indices, non-increasing
-frames, undeclared codes, decreasing callback times or an attempt outside
+frames, mismatched codes or roles, decreasing callback times or an attempt outside
 the completed frames. Studio can send a `condition_start` at frame −1
-before a letter stream's first distractor at frame zero. Only that role
-can precede frame zero. This early attempt must come first and agree
-with the start code in the map. A start alone cannot establish that any
+before a letter stream's first distractor at frame zero. A separate
+`fixation_lead_in` can occur at a negative integer frame and must precede
+a frame-zero condition start with a distinct code. Both early marker types
+must come first and agree with the map. A lead alone cannot establish that any
 frames ran. Raw comparison leaves the FPVS analysis restrictions in place.
 Indices can start above zero. Optional callback times are compared only
 within each run. Send errors still take precedence.
