@@ -658,7 +658,11 @@ def review_study(imported, folder: Path, existing=None, *, hardware: str | None 
                         source["setups"][setup_id], run, conditions[run["condition_id"]],
                         compiled_refresh=visit.get("compiled_refresh_hz"), next_trigger=next_trigger,
                     )
-                validate_studio_run_order(visit["runs"], visit.get("session_randomization", {}))
+                summary = visit.get("session_randomization", {})
+                validate_studio_run_order(visit["runs"], summary, session_id=visit.get("session_id"))
+                if ("manual_removed_electrodes" in summary and "manual_removed_electrodes" in visit
+                        and summary["manual_removed_electrodes"] != visit["manual_removed_electrodes"]):
+                    raise ValueError("Studio visit and completed session disagree on removed electrodes.")
                 if hardware and platform != hardware:
                     reason = f"Recorded hardware {platform or 'unknown'} differs from project hardware {hardware}"
                 elif selection and existing and not selection.matches(existing.preprocessing):

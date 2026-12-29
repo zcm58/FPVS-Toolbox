@@ -42,6 +42,7 @@ def write_source(tmp, source):
     None, "block", "short", "duplicate", "gap", "index", "seed", "boolean", "missing seeds",
     "fixation", "snapshot only", "snapshot seed", "snapshot order", "snapshot mode",
     "snapshot invalid", "mixed saved", "saved new", "aggregate", "invalid stimulus", "missing mode",
+    "seed only", "seed mismatch", "seed bool", "seed negative", "electrodes", "empty electrodes",
 ])
 def test_visit_reconciles_block_order_and_retained_presentation_numbers(tmp_path, change):
     source = make_source()
@@ -82,6 +83,13 @@ def test_visit_reconciles_block_order_and_retained_presentation_numbers(tmp_path
         del meta["randomization_seeds"]
     elif change == "fixation":
         runs[1]["randomization"]["fixation_count_seed"] += 1
+    elif change in ("seed only", "seed mismatch", "seed bool", "seed negative"):
+        visit["session_randomization"] = {
+            "session_seed": {"seed only": 4, "seed mismatch": 5, "seed bool": True, "seed negative": -1}[change],
+        }
+    elif change in ("electrodes", "empty electrodes"):
+        visit["manual_removed_electrodes"] = []
+        meta["manual_removed_electrodes"] = None if change == "electrodes" else []
     elif change in ("mixed saved", "saved new", "aggregate", "invalid stimulus", "missing mode"):
         meta["ordering_policy"] = "saved_randomized_blocks"
         modes = {"condition_order": "fixed", "stimulus": "sequential", "fixation": "new"}
@@ -110,7 +118,8 @@ def test_visit_reconciles_block_order_and_retained_presentation_numbers(tmp_path
                 run["randomization"]["mode"] = "sequential"
     (tmp_path / "P001.bdf").write_bytes(b"synthetic")
     row = review_study(write_source(tmp_path, source), tmp_path).rows[0]
-    assert row.status == ("clear" if change in (None, "snapshot only", "mixed saved") else "exception")
+    valid = change in (None, "snapshot only", "mixed saved", "seed only", "empty electrodes")
+    assert row.status == ("clear" if valid else "exception")
     if row.status == "exception":
         assert "Studio" in row.problem
 

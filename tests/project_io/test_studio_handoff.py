@@ -157,6 +157,37 @@ def test_redundant_toolbox_summary_cannot_disagree(handoff, field, value):
         normalize_studio_handoff(handoff)
 
 
+@pytest.mark.parametrize("policy,blocks,resumed,valid", [
+    ("unknown", [["a", "b"]], False, False),
+    ("pooled_no_adjacent", [["a", "a"]], False, True),
+    ("pooled_no_adjacent", [["a", "b"], ["a"]], False, False),
+    ("pooled_no_adjacent", [["a", "b", "b"]], False, False),
+    ("randomized_blocks", [["a"], ["a"]], False, True),
+    ("randomized_blocks", [["a", "b"], ["a"]], False, True),
+    ("randomized_blocks", [["a", "b", "a"]], False, False),
+    ("randomized_blocks", [["a", "b"], ["b", "a"]], False, False),
+    ("randomized_blocks", [["a"], ["b", "a"], ["b"]], False, False),
+    ("randomized_blocks", [["a"], ["b", "a"], ["b"]], True, True),
+    ("randomized_blocks", [["a"], ["b"], ["a"]], True, False),
+])
+def test_completed_order_respects_block_boundaries_and_partial_restarts(policy, blocks, resumed, valid):
+    from Main_App.projects.studio_handoff import validate_studio_run_order
+
+    runs = []
+    for block, order in enumerate(blocks):
+        for within, key in enumerate(order):
+            runs.append(dict(global_order_index=len(runs), block_index=block, index_within_block=within,
+                             run_id=f"r{len(runs)}", condition_id=key, condition_name=key, random_seed=1))
+    payload = dict(session_id="continuation-test" if resumed else "session-1", session_seed=1,
+                   source_run_dir="runs/one", refresh_hz=60.0, ordering_policy=policy,
+                   block_orders=blocks, ordered_runs=runs)
+    if valid:
+        validate_studio_run_order(runs, payload, check_positions=True)
+    else:
+        with pytest.raises(ValueError, match="block|adjacent|ordering"):
+            validate_studio_run_order(runs, payload, check_positions=True)
+
+
 def _completion(handoff):
     handoff["kind"] = "completed_session"
     completed = {

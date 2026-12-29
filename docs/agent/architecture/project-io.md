@@ -540,10 +540,18 @@ Changing an existing project's cap requires an explicit decision.
 
 For both completed sessions and whole-study visits, compare any saved block
 order with the observed condition sequence. Completed session positions are
-zero-based. When randomization evidence is present, reconcile the run seeds
+zero-based. For an explicit Studio ordering policy, reject adjacent repeats
+in multi-condition orders. Pooled orders have one block. In randomized
+blocks each remaining condition appears once per round. The first block of
+a continuation can begin partway through a round.
+
+When randomization evidence is present, reconcile the run seeds
 and per-condition occurrence numbers with the session. A saved condition
-order stays fixed even when stimulus or fixation schedules vary. Older
-handoffs may omit these fields.
+order stays fixed even when stimulus or fixation schedules vary. Compare
+a retained session seed with any known condition-order seed. If a visit
+and its session summary both record electrode review, the snapshots
+must agree, including the distinction between unknown and reviewed empty.
+Older handoffs may omit these fields.
 
 A continuation can start above presentation one. Repeated presentations
 remain consecutive within each condition. Before matching the EEG, follow

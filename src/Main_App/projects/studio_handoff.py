@@ -614,6 +614,10 @@ def _validate_toolbox_summary(data: Mapping[str, Any]) -> None:
             raise ValueError("Studio image marker codes are shared or reserved.")
 
 
+# Studio v1 uses the same compact JSON settings for every seed in the roster.
+_SCHEDULE_JSON = json.JSONEncoder(separators=(",", ":"))
+
+
 def _check_studio_schedule_seeds(run: Mapping, saved: Mapping, index: int) -> None:
     """Check Studio's v1 seed derivation, including a stand-alone prelaunch snapshot."""
     seeds = _object(saved.get("seeds"), "Studio run randomization seeds")
@@ -629,9 +633,8 @@ def _check_studio_schedule_seeds(run: Mapping, saved: Mapping, index: int) -> No
         ("fixation-count", seeds["fixation_seed"]),
         ("fixation-onset", seeds["fixation_seed"]),
     ):
-        encoded = json.dumps(
+        encoded = _SCHEDULE_JSON.encode(
             ["fpvs-independent-randomization", 1, domain, root, condition, index],
-            separators=(",", ":"),
         ).encode("utf-8")
         expected = int.from_bytes(hashlib.sha256(encoded).digest()[:8], "big") % (2**31)
         actual = saved.get(domain.replace("-", "_") + "_seed")
@@ -656,28 +659,50 @@ def _condition_order_mode(mode, modes) -> str:
 
 
 def validate_studio_run_order(
-    runs: list, summary: Mapping, *, check_positions: bool = False,
+    runs: list, summary: Mapping, *, check_positions: bool = False, session_id: str | None = None,
 ) -> None:
     """Reconcile saved block order and repeated presentations without replaying the RNG."""
     summary = _object(summary, "Studio session randomization")
+    ordering = summary.get("ordering_policy")
+    blocked = ordering in ("randomized_blocks", "saved_randomized_blocks")
+    if ordering is not None and not blocked and ordering not in ("pooled_no_adjacent", "saved_no_adjacent"):
+        raise ValueError("Invalid Studio condition ordering policy.")
     blocks = summary.get("block_orders", [])
     if not isinstance(blocks, list) or any(not isinstance(block, list) or not block for block in blocks):
         raise ValueError("Invalid Studio block order.")
-    if blocks or summary.get("ordering_policy") is not None:
+    if blocks or ordering is not None:
         if not blocks or sum(map(len, blocks)) != len(runs):
             raise ValueError("Studio block order and completed run count disagree.")
+        if ordering is not None and not blocked and len(blocks) != 1:
+            raise ValueError("A pooled Studio order requires a single block.")
         position = 0
+        previous = None
+        resumed = str(session_id or summary.get("session_id") or "").startswith("continuation-")
         for block_index, block in enumerate(blocks):
             for within, condition in enumerate(block):
                 run = _object(runs[position], "Studio completed run")
-                expected = {"global_order_index": position, "block_index": block_index,
-                            "index_within_block": within}
                 if _text(condition, "Studio block condition") != run.get("condition_id") or (
-                    check_positions and any(type(run.get(k)) is not int or run[k] != v for k, v in expected.items())
+                    check_positions and any(type(run.get(k)) is not int or run[k] != v for k, v in (
+                        ("global_order_index", position), ("block_index", block_index), ("index_within_block", within),
+                    ))
                 ):
                     raise ValueError(f"Studio run {position + 1} conflicts with the saved block order.")
                 position += 1
+            if blocked:
+                members = set(block)
+                if len(members) != len(block) or (previous is not None and not members <= previous):
+                    raise ValueError("Studio blocks must present each remaining condition once.")
+                # The first recorded block of a continuation may be only a suffix.
+                if block_index or not resumed:
+                    previous = members
+        if ordering is not None:
+            order = [run["condition_id"] for run in runs]
+            if len(set(order)) > 1 and any(a == b for a, b in zip(order, order[1:], strict=False)):
+                raise ValueError("Studio condition ordering forbids adjacent repeats.")
 
+    session_seed = summary.get("session_seed")
+    if "session_seed" in summary and (type(session_seed) is not int or session_seed < 0):
+        raise ValueError("Studio session seed must be a nonnegative integer.")
     seeds = summary.get("randomization_seeds")
     mode, modes = summary.get("randomization_mode"), summary.get("randomization_modes")
     version = summary.get("randomization_algorithm_version")
@@ -686,13 +711,13 @@ def validate_studio_run_order(
     if seeds is not None or mode is not None or modes is not None or version is not None:
         seeds = _object(seeds, "Studio randomization seeds")
         if (not {"condition_order_seed", "stimulus_seed", "fixation_seed"} <= seeds.keys()
-                or type(summary.get("session_seed")) is not int or summary["session_seed"] != seeds["condition_order_seed"]
+                or session_seed != seeds["condition_order_seed"]
                 or type(version) is not int or version != 1
                 or any(type(value) is not int or not 0 <= value < 2**31 for value in seeds.values())):
             raise ValueError("Studio session randomization or its seeds are inconsistent.")
         order_mode = _condition_order_mode(mode, modes)
         shared = seeds, mode, modes, version
-    if summary.get("ordering_policy") in ("saved_no_adjacent", "saved_randomized_blocks") and order_mode != "fixed":
+    if ordering in ("saved_no_adjacent", "saved_randomized_blocks") and order_mode != "fixed":
         raise ValueError("Studio saved condition ordering requires a fixed condition order.")
     last = {}
     for entry in runs:
@@ -721,6 +746,9 @@ def validate_studio_run_order(
             if condition in last and number != last[condition] + 1:
                 raise ValueError("Studio presentation numbers must be consecutive within each condition.")
             last[condition] = number
+    if seeds is None and shared is not None and session_seed is not None:
+        if session_seed != shared[0]["condition_order_seed"]:
+            raise ValueError("Studio session seed conflicts with the captured condition-order seed.")
 
 
 def _validate_completion(data: Mapping[str, Any], *, strict: bool) -> None:
