@@ -842,7 +842,6 @@ def _run_full_pipeline_for_file(
                 file_path,
                 settings,
             )
-            _apply_removed_electrode_review_metadata(file_path, settings)
             settings["_fpvs_manual_removed_electrodes"] = (
                 _manual_removed_electrodes_for_file(file_path, settings)
             )
@@ -858,6 +857,10 @@ def _run_full_pipeline_for_file(
                 )
             else:
                 crop_logger.info("prepared_raw_channel_qc_reused file=%s", file_path.name)
+            settings["_fpvs_raw_qc_low_variance_channels"] = list(
+                raw_qc_result.low_variance_channels
+            )
+            _apply_removed_electrode_review_metadata(file_path, settings)
             if raw_qc_result.excluded:
                 logger.warning(
                     "raw_channel_qc_excluded file=%s reason=%s n_bad=%d n_channels=%d "
@@ -910,9 +913,6 @@ def _run_full_pipeline_for_file(
             )
             raw_qc_bads = _string_list(raw_qc_result.channels_to_interpolate)
             settings["_fpvs_raw_qc_bad_channels"] = list(raw_qc_bads)
-            settings["_fpvs_raw_qc_low_variance_channels"] = list(
-                raw_qc_result.low_variance_channels
-            )
             settings["_fpvs_raw_qc_high_amplitude_channels"] = list(
                 raw_qc_result.high_amplitude_channels
             )
@@ -1135,6 +1135,9 @@ def _run_full_pipeline_for_file(
             raise RuntimeError("preprocessed cache hit missing audit metadata")
         elif recording_revision(file_path) != source_revision:
             raise RuntimeError(f"{file_path.name} changed during cache lookup. Refresh Processing.")
+        else:
+            # The signal is reusable even when the current review decisions changed.
+            _apply_removed_electrode_review_metadata(file_path, settings)
 
         if _WORKER_ADMISSION is not None:
             _WORKER_ADMISSION.before_tail(raw_proc)

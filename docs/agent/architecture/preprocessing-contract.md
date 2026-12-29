@@ -869,7 +869,12 @@ separate from the final compatibility map. It stores the original FPVS
 Toolbox-flagged set, the subset the user accepts, any auto flags the user
 rejects, manual additions for physically removed electrodes missed by automatic
 review, the final confirmed set, the manual-only auto misses, auto/manual
-overlap, and an agreement status. The final confirmed set is still saved to
+overlap, and an agreement status. The detector comparison includes previously
+saved removals with persistent low variance even when preflight hides them
+from new suggestions. Disabled detection reports no misses or overlaps.
+Processing applies the current review to fresh and cached measurements.
+An explicit empty choice clears older decisions in the exported report.
+The final confirmed set is still saved to
 `manual_removed_electrodes` so preprocessing behavior stays compatible. The
 provenance fields are copied into per-file audit, raw-QC exclusion payloads,
 preprocessed-cache metadata, and processing-ledger entries; skipped incremental

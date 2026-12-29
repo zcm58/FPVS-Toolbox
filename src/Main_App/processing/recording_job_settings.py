@@ -12,6 +12,7 @@ from Main_App.processing.removed_electrode_detection import (
     REMOVED_ELECTRODE_DETECTION_MODE_AUTO,
     manual_removed_electrodes_for_recording,
     normalize_removed_electrode_detection_mode,
+    removed_electrode_agreement_status,
 )
 from Main_App.projects.frequency_protocol import (
     FrequencyProtocol,
@@ -341,6 +342,31 @@ def apply_removed_electrode_review_metadata(
     for key in REMOVED_ELECTRODE_REVIEW_SCALAR_KEYS:
         short_key = key.removeprefix("removed_electrode_")
         settings[f"_fpvs_{key}"] = str(review.get(key, review.get(short_key)) or "")
+
+    prefix = "_fpvs_removed_electrode_"
+    if not settings.get("auto_detect_removed_electrodes"):
+        settings[prefix + "manual_only_missed_by_auto"] = []
+        settings[prefix + "auto_manual_overlap"] = []
+        settings[prefix + "agreement_status"] = "Not evaluated (disabled)"
+        return
+    if not review:
+        return
+    # Previously saved removals are hidden from the preflight suggestions.
+    # Count their detector evidence without inventing a review decision.
+    confirmed = string_list(settings[prefix + "final_confirmed_removed"])
+    original = string_list(settings[prefix + "original_auto_flagged"])
+    detected = {name.casefold() for name in string_list(settings.get("_fpvs_raw_qc_low_variance_channels"))}
+    flags = original + [name for name in confirmed if name.casefold() in detected]
+    matches = {name.casefold() for name in flags}
+    settings[prefix + "manual_only_missed_by_auto"] = [
+        name for name in confirmed if name.casefold() not in matches
+    ]
+    settings[prefix + "auto_manual_overlap"] = [
+        name for name in confirmed if name.casefold() in matches
+    ]
+    settings[prefix + "agreement_status"] = removed_electrode_agreement_status(
+        original_auto_flagged=flags, final_confirmed=confirmed,
+    )
 
 
 def review_metadata_from_settings(settings: Dict[str, object]) -> dict[str, object]:

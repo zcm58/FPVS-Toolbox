@@ -1213,9 +1213,11 @@ def test_run_full_pipeline_continues_after_candidate_burden_review_flag(
     assert export_calls == []
 
 
+@pytest.mark.parametrize("saved", [False, True])
 def test_run_full_pipeline_auto_marks_removed_electrode_before_preprocessing(
     monkeypatch,
     tmp_path: Path,
+    saved: bool,
 ) -> None:
     montage = mne.channels.make_standard_montage("biosemi64")
     names = [*montage.ch_names, "Status"]
@@ -1247,6 +1249,7 @@ def test_run_full_pipeline_auto_marks_removed_electrode_before_preprocessing(
     def _capture_preprocessing(raw_input, params, *_args, **_kwargs):
         captured["raw_bads"] = list(raw_input.info["bads"])
         captured["raw_qc_bad_channels"] = list(params["_fpvs_raw_qc_bad_channels"])
+        captured.update(params)
         raise RuntimeError("stop after raw QC capture")
 
     monkeypatch.setattr(
@@ -1265,6 +1268,17 @@ def test_run_full_pipeline_auto_marks_removed_electrode_before_preprocessing(
     )
     monkeypatch.setattr(mne, "find_events", lambda *_args, **_kwargs: events)
 
+    review_settings = {}
+    if saved:
+        from Main_App.processing.removed_electrode_detection import build_removed_electrode_review_record
+
+        review_settings = {
+            "manual_removed_electrodes": {"P03": ["P9"]},
+            "_fpvs_participant_id_by_file": {str(fake_bdf.resolve()): "P03"},
+            "_fpvs_removed_electrode_review_by_pid": {"P03": build_removed_electrode_review_record(
+                original_auto_flagged=[], accepted_auto_flagged=[], manual_additions=["P9"],
+            )},
+        }
     result = process_runner._run_full_pipeline_for_file(
         file_path=fake_bdf,
         settings={
@@ -1274,6 +1288,7 @@ def test_run_full_pipeline_auto_marks_removed_electrode_before_preprocessing(
             "enable_preprocessed_cache": False,
             "max_bad_chans": 20,
             "auto_detect_removed_electrodes": True,
+            **review_settings,
             **plan_settings,
         },
         event_map={"A": 21},
@@ -1284,6 +1299,14 @@ def test_run_full_pipeline_auto_marks_removed_electrode_before_preprocessing(
     assert result["status"] == "error"
     assert captured["raw_bads"] == ["P9"]
     assert captured["raw_qc_bad_channels"] == ["P9"]
+    if saved:
+        assert captured["_fpvs_raw_qc_low_variance_channels"] == ["P9"]
+        assert captured["_fpvs_removed_electrode_original_auto_flagged"] == []
+        assert captured["_fpvs_removed_electrode_accepted_auto_flagged"] == []
+        assert captured["_fpvs_removed_electrode_manual_additions"] == ["P9"]
+        assert captured["_fpvs_removed_electrode_manual_only_missed_by_auto"] == []
+        assert captured["_fpvs_removed_electrode_auto_manual_overlap"] == ["P9"]
+        assert captured["_fpvs_removed_electrode_agreement_status"] == "exact"
 
 
 def test_run_full_pipeline_manual_removed_electrodes_supersede_auto_detection(
@@ -1326,6 +1349,7 @@ def test_run_full_pipeline_manual_removed_electrodes_supersede_auto_detection(
         captured["low_variance_channels"] = list(
             params["_fpvs_raw_qc_low_variance_channels"]
         )
+        captured.update(params)
         raise RuntimeError("stop after manual raw QC capture")
 
     monkeypatch.setattr(
@@ -1355,6 +1379,10 @@ def test_run_full_pipeline_manual_removed_electrodes_supersede_auto_detection(
             "auto_detect_removed_electrodes": True,
             "removed_electrode_detection_mode": "manual",
             "manual_removed_electrodes": {"P03": ["FT8"]},
+            "_fpvs_removed_electrode_review_by_pid": {"P03": {
+                "final_confirmed_removed": ["FT8"], "manual_only_missed_by_auto": ["FT8"],
+                "agreement_status": "manual_only",
+            }},
             "_fpvs_participant_id_by_file": {
                 str(fake_bdf.resolve()): "P03",
             },
@@ -1370,6 +1398,8 @@ def test_run_full_pipeline_manual_removed_electrodes_supersede_auto_detection(
     assert captured["raw_qc_bad_channels"] == ["FT8"]
     assert captured["manual_channels"] == ["FT8"]
     assert captured["low_variance_channels"] == []
+    assert captured["_fpvs_removed_electrode_manual_only_missed_by_auto"] == []
+    assert captured["_fpvs_removed_electrode_agreement_status"] == "Not evaluated (disabled)"
 
 
 @pytest.mark.parametrize("source_evidence", ["ordinary", "matched", "headless", "missing", "changed"])

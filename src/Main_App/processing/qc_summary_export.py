@@ -150,7 +150,14 @@ class _RecordingQcEvidence:
         self.entry = entry
         self.cache = cache
 
+    def _review_value(self, key: str) -> Any:
+        # An empty decision clears an older review of the same recording.
+        return next((source[key] for source in (self.audit, self.raw, self.entry, self.cache)
+                     if key in source), None)
+
     def channels(self, key: str) -> list[str]:
+        if key.startswith("removed_electrode_"):
+            return _string_list(self._review_value(key))
         return (
             _string_list(self.audit.get(key))
             or _string_list(self.raw.get(key.removeprefix("raw_qc_")))
@@ -178,13 +185,7 @@ class _RecordingQcEvidence:
         )
 
     def agreement(self) -> str:
-        key = "removed_electrode_agreement_status"
-        current = self.audit.get(key) or self.raw.get(key)
-        return (
-            str(current or "").strip()
-            or str(self.entry.get(key) or "").strip()
-            or str(self.cache.get(key) or "").strip()
-        )
+        return str(self._review_value("removed_electrode_agreement_status") or "").strip()
 
 
 def _kurtosis_report_fields(

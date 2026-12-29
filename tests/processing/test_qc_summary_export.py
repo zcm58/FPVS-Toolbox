@@ -473,6 +473,28 @@ def test_repeated_review_flags_are_joined_by_recording_without_visit_leak(
     ] == "None"
 
 
+def test_qc_summary_respects_current_empty_electrode_review(tmp_path, monkeypatch):
+    project, infos = _project_with_raws(tmp_path)
+    plan = classify_processing_inputs(project, infos[:1], _settings(), project.event_map)
+    stale = {
+        "removed_electrode_rejected_auto_flagged": ["FT7"],
+        "removed_electrode_manual_only_missed_by_auto": ["O2"],
+        "removed_electrode_agreement_status": "manual_only",
+    }
+    monkeypatch.setattr("Main_App.processing.qc_summary_export._entry_for_pid", lambda *_: stale)
+    current = {
+        "removed_electrode_rejected_auto_flagged": [],
+        "removed_electrode_manual_only_missed_by_auto": [],
+        "removed_electrode_agreement_status": "exact",
+        "removed_electrode_auto_manual_overlap": ["O2"],
+    }
+    rows = build_processing_qc_rows(project, plan, [{"file": str(infos[0].path), "audit": current}])
+    assert rows[0]["Rejected FPVS Auto-Flagged Electrodes"] == "None"
+    assert rows[0]["Manually Confirmed Only (Auto Missed)"] == "None"
+    assert rows[0]["Auto and Manual Removed Electrodes"] == "O2"
+    assert rows[0]["Auto/Manual Removed-Electrode Agreement"] == "exact"
+
+
 def test_processing_qc_summary_uses_ledger_for_skipped_completed_participant(tmp_path: Path) -> None:
     project, infos = _project_with_raws(tmp_path)
     plan = classify_processing_inputs(project, infos[:1], _settings(), project.event_map)
