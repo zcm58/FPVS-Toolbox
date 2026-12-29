@@ -75,6 +75,17 @@ For FIR, enter zero to disable the high-pass or choose at least 0.1 Hz. Leave
 frequency (half its sampling rate). For either family, the low-pass can equal
 the target Nyquist when downsampling from a faster recording.
 
+**Comparing amplitudes across recording rates.** When Toolbox downsamples
+a continuous recording, [MNE applies a frequency-domain window](https://mne.tools/1.9/generated/mne.filter.resample.html).
+The [Hann window](https://docs.scipy.org/doc/scipy/reference/generated/scipy.signal.windows.hann.html)
+scales a steady component at frequency `f` by approximately
+`cos²(π f / native sampling rate)`. For a 27.6 Hz component downsampled
+to 256 Hz, this step alone retains about 92% of the amplitude from 300 Hz
+and 98% from 600 Hz. At 1.2 Hz both retain over 99.9%. Check the native
+rate and resampling method before pooling amplitudes, especially at higher
+harmonics. This estimate excludes other filters and does not apply to
+native-rate analysis or onset-relative linear sampling.
+
 **Interpolation.** The spline and minimum-norm methods use MNE's spherical
 head models. The local mean uses the three closest good electrodes in the
 recording's head coordinates. Scalp spacing, missing electrodes and clusters
