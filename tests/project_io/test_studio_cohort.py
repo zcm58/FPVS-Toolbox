@@ -249,6 +249,23 @@ def test_roster_timing_coverage_counts_only_runs_supported_by_the_capture(tmp_pa
     assert review.rows[0].cadence_difference.verified_runs == 1
 
 
+@pytest.mark.parametrize("field, value", [
+    ("total_frames", -1), ("completed_frames", -1), ("duty_cycle_mode", "blank_50"),
+    ("on_frames", 9), ("off_frames", 1), ("duty_cycle", 0.5), ("duty_cycle", True),
+])
+def test_plan_only_rate_requires_consistent_display_evidence(tmp_path, field, value):
+    source = make_source()
+    run = _set_visit_grid(source, 0, 60.02, 10)
+    if field == "completed_frames":
+        run[field] = run.pop("display")["total_frames"] - 1
+    elif field == "total_frames":
+        run["display"][field] -= 1
+    else:
+        run["display"][field] = value
+    row = review_study(write_source(tmp_path, source), tmp_path).rows[0]
+    assert row.cadence_difference is None
+
+
 def test_no_cohort_rate_inferred_from_a_target_or_irregular_or_incomplete_plan(tmp_path):
     source = make_source()
     run = _set_visit_grid(source, 0, 60.02, 10)

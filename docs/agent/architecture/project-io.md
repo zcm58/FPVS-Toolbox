@@ -445,7 +445,9 @@ condition and regular compiled oddball events, the importer derives its planned
 base and oddball rates from the compiled refresh and event frame spacing. For
 example, 60.02 Hz across 10 frames per stimulus and 50 frames per oddball gives
 6.002 and 1.2004 Hz. A plan alone with inadequate or inconsistent schedule
-evidence has no inferred cadence. Require a frame-zero condition start and
+evidence has no inferred cadence. For older cohort plans without sender logs,
+check any available frame count and duty cycle before counting a run as verified.
+Require a frame-zero condition start and
 all scheduled oddballs with the assigned codes. When the sender log and compiled clock
 are available, check oddball and base-image positions independently of
 the stored plan. The final stimulus must fit in full. A contradictory

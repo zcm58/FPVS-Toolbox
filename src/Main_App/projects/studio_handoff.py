@@ -15,6 +15,7 @@ from copy import deepcopy
 from dataclasses import dataclass
 from decimal import Decimal
 from fractions import Fraction
+from functools import lru_cache
 from math import ceil, floor, isclose, isfinite
 from typing import Any
 
@@ -229,14 +230,20 @@ def _marker_code(value: Any, field: str) -> None:
         raise ValueError(f"{field} must be an integer marker code from 1 to 255.")
 
 
+@lru_cache(maxsize=32)
+def _positive_rate(text: str) -> Fraction:
+    """Runs in the same visit repeatedly supply the same two display rates."""
+    rate = Fraction(text)
+    if rate <= 0:
+        raise ValueError
+    return rate
+
+
 def _rate(value: Any, field: str) -> Fraction:
     try:
         if isinstance(value, bool):
             raise ValueError
-        result = Fraction(str(value))
-        if result <= 0:
-            raise ValueError
-        return result
+        return _positive_rate(str(value))
     except (ValueError, ZeroDivisionError) as exc:
         raise ValueError(f"{field} must be a finite positive frequency.") from exc
 
@@ -475,13 +482,22 @@ def studio_visit_cadence_difference(setup: Mapping, visit: Mapping) -> StudioCad
     frames = _studio_frames_per_stimulus(refresh, base)
     if frames is None or base * frames == refresh:
         return None
+    conditions = {c["condition_id"]: c for c in setup["conditions"]}
     verified = 0
     for run in visit["runs"]:
         # The caller checked the role, code and ordering of each compact marker.
         markers = run.get("planned_markers")
-        step = (run.get("display") or {}).get("frames_per_stimulus")
+        display = run.get("display") or {}
+        step = display.get("frames_per_stimulus")
         if not markers or (step is not None and (type(step) is not int or step != frames)):
             continue
+        if not run.get("attempted_markers"):
+            # Older plans lack the independent sender check below.
+            limit = run.get("completed_frames") or display.get("total_frames")
+            if limit is not None and limit != (len(markers) - 1) * every * frames:
+                continue
+            if not _matches_duty_cycle(conditions[run["condition_id"]], display, frames):
+                continue
         if _regular_oddball_frames([m[0] for m in markers[1:]], frames, every):
             verified += 1
     if not verified:
@@ -989,6 +1005,24 @@ def _image_attempts(receipt: Mapping, backend: str | None) -> list:
     return rows
 
 
+def _matches_duty_cycle(condition: Mapping, display: Mapping, step: int) -> bool:
+    mode = condition.get("duty_cycle_mode", display.get("duty_cycle_mode"))
+    if mode is None:
+        return True
+    on = step // 2 if mode == "blank_50" else step
+    recorded_on = display.get("on_frames", on)
+    recorded_off = display.get("off_frames", step - on)
+    duty = display.get("duty_cycle", on / step)
+    return (
+        display.get("duty_cycle_mode", mode) == mode
+        and (mode != "blank_50" or step % 2 == 0)
+        and (mode != "sinusoidal" or step >= 4)
+        and type(recorded_on) is int and recorded_on == on
+        and type(recorded_off) is int and recorded_off == step - on
+        and type(duty) in (int, float) and duty == on / step
+    )
+
+
 def _recorded_image_step(setup, run, condition, refresh, backend) -> int | None:
     """Compare actual submissions with Studio's whole-frame clock, independently of the planned list."""
     attempts = run.get("attempted_events" if backend else "attempted_markers")
@@ -1017,16 +1051,8 @@ def _recorded_image_step(setup, run, condition, refresh, backend) -> int | None:
     for n, event in enumerate(attempts):
         if n and (event["frame_index"] if backend else event[1]) != (n * every - 1) * step:
             raise ValueError(f"{problem} places an oddball outside the compiled stimulus grid.")
-    mode = condition.get("duty_cycle_mode", display.get("duty_cycle_mode"))
-    if mode is not None:
-        on = step // 2 if mode == "blank_50" else step
-        if (display.get("duty_cycle_mode", mode) != mode or (mode == "blank_50" and step % 2)
-                or (mode == "sinusoidal" and step < 4)
-                or any(type(display.get(k, n)) is not int or display.get(k, n) != n
-                       for k, n in (("on_frames", on), ("off_frames", step - on)))
-                or type(display.get("duty_cycle", 1)) not in (int, float)
-                or display.get("duty_cycle", on / step) != on / step):
-            raise ValueError(f"{problem} conflicts with the captured duty cycle.")
+    if not _matches_duty_cycle(condition, display, step):
+        raise ValueError(f"{problem} conflicts with the captured duty cycle.")
     return step
 
 
