@@ -134,31 +134,10 @@ def _resolve_stim_channel(explicit_stim: str | None, bdf_path: Path) -> tuple[st
 def _extract_events(
     raw: mne.io.BaseRaw, stim_channel: str, shortest_event: int
 ) -> tuple[np.ndarray, EventExtractionResult]:
-    logger = logging.getLogger(__name__)
-    events: np.ndarray
-    source = "stim"
-    stim_used: str | None = stim_channel
-
-    try:
-        events = mne.find_events(
-            raw,
-            stim_channel=stim_channel,
-            shortest_event=shortest_event,
-            verbose=False,
-        )
-        if events.size == 0:
-            events, _ = mne.events_from_annotations(raw, verbose=False)
-            source = "annotations"
-            stim_used = None
-    except Exception as exc:
-        logger.warning(
-            "find_events failed for stim=%s (%s); falling back to annotations",
-            stim_channel,
-            exc,
-        )
-        events, _ = mne.events_from_annotations(raw, verbose=False)
-        source = "annotations"
-        stim_used = None
+    # Substituting automatically numbered annotation text could hide a lost pulse.
+    events = mne.find_events(
+        raw, stim_channel=stim_channel, shortest_event=shortest_event, verbose=False,
+    )
 
     counts = Counter(int(code) for code in (events[:, 2].tolist() if events.size else []))
     sfreq = float(raw.info["sfreq"])
@@ -182,9 +161,9 @@ def _extract_events(
             iei[str(code)] = {"min": None, "median": None, "max": None}
 
     result = EventExtractionResult(
-        source=source,
+        source="stim",
         stim_channel_requested=stim_channel,
-        stim_channel_used=stim_used,
+        stim_channel_used=stim_channel,
         shortest_event=shortest_event,
         total_events=int(len(events)),
         counts_by_code={str(k): int(v) for k, v in sorted(counts.items())},
@@ -229,8 +208,8 @@ def _compare_pre_post_events(
 
         event_loss_flags[str(code)] = len(post_samples) < len(pre_samples)
 
-        n_compare = min(len(pre_samples), len(post_samples))
-        if n_compare == 0:
+        # A missing repeat makes every subsequent ordinal pairing uncertain.
+        if len(pre_samples) != len(post_samples):
             timing_diff_seconds[str(code)] = {
                 "n_compared": 0,
                 "max_abs_diff": None,
@@ -238,11 +217,11 @@ def _compare_pre_post_events(
             }
             continue
 
-        pre_sec = pre_samples[:n_compare].astype(float) / pre_sfreq
-        post_sec = post_samples[:n_compare].astype(float) / post_sfreq
+        pre_sec = pre_samples.astype(float) / pre_sfreq
+        post_sec = post_samples.astype(float) / post_sfreq
         abs_diff = np.abs(post_sec - pre_sec)
         timing_diff_seconds[str(code)] = {
-            "n_compared": int(n_compare),
+            "n_compared": len(pre_samples),
             "max_abs_diff": float(np.max(abs_diff)),
             "mean_abs_diff": float(np.mean(abs_diff)),
         }
@@ -276,7 +255,8 @@ def _epoch_stats(raw: mne.io.BaseRaw, events: np.ndarray, tmin: float, tmax: flo
         epochs.drop_bad(verbose=False)
         n_epochs = int(len(epochs))
         n_times = int(len(epochs.times))
-        observed_duration = float(n_times / sfreq)
+        # Compare elapsed time between inclusive endpoints to tmax - tmin.
+        observed_duration = (n_times - 1) / sfreq
 
         # Avoid forcing per-epoch data loads (can be very slow and spammy).
         # Epochs are constructed with a fixed tmin/tmax, so n_times is consistent by design.
@@ -424,6 +404,8 @@ def generate_report(
     progress_cb: Callable[[str], None] | None = None,
     heartbeat_seconds: float = 5.0,
 ) -> dict[str, Any]:
+    from Main_App.io.bdf_format import decode_biosemi_status, validate_bdf_record_extent
+
     logger = logging.getLogger(__name__)
     stim_resolved, stim_source = _resolve_stim_channel(stim_channel, bdf_path)
     manifest = _load_project_manifest(bdf_path)
@@ -474,6 +456,7 @@ def generate_report(
 
     try:
         _step("Step 1/5: Reading BDF (header/metadata)…")
+        validate_bdf_record_extent(bdf_path, bdf_path.stat().st_size)
         raw_pre = mne.io.read_raw_bdf(
             str(bdf_path),
             preload=False,
@@ -483,21 +466,23 @@ def generate_report(
         pre_sfreq = float(raw_pre.info["sfreq"])
 
         _step("Step 2/5: Extracting events (pre-resample)…")
-        pre_events, pre_event_summary = _extract_events(raw_pre, stim_resolved, shortest_event)
+        # Read only one row up front. Resample that detached trigger signal
+        # on the same grid as EEG without preloading a second copy of the EEG.
+        triggers = raw_pre.copy().pick([stim_resolved]).load_data()
+        decode_biosemi_status(triggers._data[0])
+        pre_events, pre_event_summary = _extract_events(triggers, stim_resolved, shortest_event)
+        if not len(pre_events):
+            raise ValueError(f"No recorded trigger edges found on {stim_resolved}.")
 
-        raw_post = raw_pre.copy()
+        raw_post = raw_pre.copy().drop_channels([stim_resolved])
         if downsample and pre_sfreq > downsample:
             _step("Step 3/5: Resampling… (often the slowest step)")
-            raw_post.resample(
-                float(downsample),
-                npad="auto",
-                window="hann",
-                verbose=False,
-            )
+            for recording in (raw_post, triggers):
+                recording.resample(float(downsample), npad="auto", window="hann", verbose=False)
         post_sfreq = float(raw_post.info["sfreq"])
 
         _step("Step 4/5: Extracting events (post-resample)…")
-        post_events, post_event_summary = _extract_events(raw_post, stim_resolved, shortest_event)
+        post_events, post_event_summary = _extract_events(triggers, stim_resolved, shortest_event)
 
         _step("Step 5/5: Epoch QC (pre/post)…")
         pre_epochs = _epoch_stats(raw_pre, pre_events, epoch_start, epoch_end)

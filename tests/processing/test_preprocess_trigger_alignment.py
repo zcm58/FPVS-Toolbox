@@ -7,6 +7,7 @@ import mne
 import numpy as np
 import pytest
 
+from Main_App.diagnostics import event_time_lock_report
 from Main_App.io.eeg_geometry import (
     BIOSEMI64_CHANNELS,
     attach_raw_biosemi64_geometry,
@@ -190,3 +191,41 @@ def test_native_sample_encoding_validates_actual_marker_without_resampling(remov
         target_plan = preprocess._realize_analysis_spans_for_raw(raw, params, contract)
         assert target_plan["spans"][0]["target_coordinates"]["start_sample"] == 103
         assert raw.info["sfreq"] == 100.0
+
+
+def test_report_does_not_pair_repeated_triggers_after_a_missing_occurrence():
+    pre = np.array([[13, 0, 55], [42, 0, 55], [125, 0, 55], [177, 0, 55]])
+    post = np.array([[3, 0, 55], [31, 0, 55], [44, 0, 55]])
+    result = event_time_lock_report._compare_pre_post_events(pre, 100, post, 25)
+    assert result["event_loss_flags"]["55"] is True
+    assert result["timing_diff_seconds_by_code"]["55"] == {
+        "n_compared": 0, "max_abs_diff": None, "mean_abs_diff": None,
+    }
+
+
+@pytest.mark.parametrize("case", ["start", "pause", "notes", "gap"])
+def test_native_bdf_status_report_tracks_only_recorded_triggers(tmp_path, case):
+    from tests.bdf_factory import write_bdf
+
+    status = np.zeros(200, dtype=np.int64)
+    if case != "notes":
+        status[[13, 45, 125, 177]] = 55
+        status[:54] |= 65536
+    if case == "pause":
+        status[100] |= 65536
+    path = write_bdf(
+        tmp_path / "report.bdf", samples_per_record=100, record_onsets=("0", "2" if case == "gap" else "1"),
+        signal_values={"Status": status.reshape(2, 100).tolist()},
+        annotations=((b"+0.5\x14manual note\x14\x00",),),
+    )
+    settings = dict(epoch_start=0.0, epoch_end=0.04, downsample=25, heartbeat_seconds=0)
+    if case != "start":
+        with pytest.raises(ValueError, match={"pause": "epoch", "gap": "contiguous", "notes": "trigger"}[case]):
+            event_time_lock_report.generate_report(path, tmp_path, **settings)
+        return
+    report = event_time_lock_report.generate_report(path, tmp_path, **settings)
+    for stage, samples in (("pre_resample", [13, 45, 125, 177]), ("post_resample", [3, 11, 31, 44])):
+        events = report[stage]["events"]
+        assert events["counts_by_code"] == {"55": 4}
+        assert [row["sample"] for row in events["first_10_onsets_by_code"]["55"]] == samples
+        assert report[stage]["epochs"]["per_code"]["55"]["observed_duration_seconds"] == 0.04

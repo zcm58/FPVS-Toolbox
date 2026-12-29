@@ -10,6 +10,15 @@ IDE/console output, GUI log-line formatting, and parent-process replay of
 worker timing records. They must not mutate EEG data, change preprocessing
 order, alter project files, or change export formats.
 
+The BDF time-lock report checks the native grid, record clocks and BioSemi
+epoch boundaries. It uses the selected trigger signal on both sides of
+resampling. Annotation text cannot replace missing triggers. When counts
+differ, report the change and omit unpaired timing estimates.
+The observed interval runs between the first and last sample
+[included by MNE](https://mne.tools/1.9/generated/mne.Epochs.html).
+For an [FFT window](https://www.eneuro.org/content/12/1/ENEURO.0317-24.2024)
+use the sample count divided by the sampling rate instead.
+
 Repo-evaluation scripts live under `scripts/` and `.agents/skills/*/scripts/`.
 These scripts enforce agent, CI, package-layout, GUI, path, and protected-boundary
 rules. They are not toolbox runtime APIs.
