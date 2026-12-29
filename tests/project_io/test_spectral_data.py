@@ -253,6 +253,16 @@ def test_same_inputs_reuse_immutable_companion_and_changed_values_create_new_one
     assert not list(tmp_path.glob("*.tmp"))
 
 
+@pytest.mark.parametrize("sheet", [FFT, SNR])
+@pytest.mark.parametrize("column", [[False, 0.0, 1.0], [True, False, False]])
+def test_spectral_writer_rejects_flags_before_float_conversion(tmp_path, sheet, column):
+    frames = _frames()
+    frames[sheet][frames[sheet].columns[1]] = column
+    with pytest.raises(SpectralDataError, match="boolean"):
+        write_spectral_companion(tmp_path / "values.fpvs", frames)
+    assert not list(tmp_path.iterdir())
+
+
 @pytest.mark.parametrize("layout", ["C", "F", "strided", "mixed"])
 @pytest.mark.parametrize("sheets", [[FFT], [FFT, SNR]])
 def test_spectral_publication_matches_numpy_savez_byte_for_byte(tmp_path, layout, sheets):

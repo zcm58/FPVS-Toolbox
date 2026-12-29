@@ -70,10 +70,18 @@ def _spectral_arrays(
         electrodes = np.asarray(frame.iloc[:, 0].astype(str).tolist(), dtype=np.str_)
         if any(not label.strip() for label in electrodes) or len(set(electrodes)) != len(electrodes):
             raise SpectralDataError(f"{name} electrode labels must be nonempty and unique.")
+        raw = frame.iloc[:, 1:]
+        cells = raw.to_numpy(copy=False)
+        if cells.dtype.kind == "b" or (
+            cells.dtype.kind == "O" and any(isinstance(v, (bool, np.bool_)) for v in cells.flat)
+        ):
+            raise SpectralDataError(f"{name} contains boolean flags in spectral values.")
+        del cells
         try:
-            values = frame.iloc[:, 1:].to_numpy(dtype=np.float64, copy=True)
+            values = raw.to_numpy(dtype=np.float64, copy=True)
         except (TypeError, ValueError) as exc:
             raise SpectralDataError(f"{name} contains nonnumeric spectral values.") from exc
+        del raw
         if index == 0:
             fullfft_width = values.shape[1]
         yield f"sheet{index}_columns", np.asarray(columns, dtype=np.str_)
