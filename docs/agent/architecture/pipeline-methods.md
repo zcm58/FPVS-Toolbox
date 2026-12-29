@@ -95,6 +95,12 @@ For Baker and De Rosa target metrics, identical retained bins have zero
 population SD and no local Z. Test for equality after each method's trimming
 step. Preserve the registered mean, BCA, SNR and retained bin identities.
 
+QC-14 accepts integer FFT bin indices and retains 16 neighbors after
+trimming. Near the noise floor, sum the retained bins directly so rounding
+cannot switch SNR availability. FullSNR also uses the retained terms when a
+large discarded peak would obscure the baseline. Frequency labels follow
+the real FFT grid for both odd and even sample counts.
+
 The registry order describes fixed slots and their phases. Review and admission
 are separate execution paths; optional review is not falsely reported as a
 mandatory numerical operation. The Raw preprocessing owner preserves its locked

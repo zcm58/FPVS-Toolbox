@@ -215,3 +215,53 @@ def test_full_snr_prefix_clamps_to_available_bins() -> None:
     )
 
     assert actual.tobytes() == expected.tobytes()
+
+
+
+def test_full_snr_trims_before_subtraction_can_destroy_the_retained_sum() -> None:
+    candidates = [i for i in range(21) if abs(i - 10) > 1]
+    for floor in (1e-8, 1e-12, np.nextafter(1e-12, np.inf)):
+        amplitudes = np.full((len(candidates), 21), floor)
+        amplitudes[np.arange(len(candidates)), candidates] = 1
+        amplitudes[:, 10] = 2
+        expected = 2 / floor if floor > 1e-12 else 0
+        actual = compute_full_snr_from_amplitudes(amplitudes)
+        np.testing.assert_array_equal(actual[:, 10], expected)
+        prefix = compute_full_snr_prefix_from_amplitudes(amplitudes, output_bin_count=11)
+        np.testing.assert_array_equal(prefix, actual[:, :11])
+    for n in range(5, 32):
+        assert not compute_full_snr_from_amplitudes(np.full((1, n), 1e-12)).any()
+
+
+def test_qc14_mean_at_machine_floor_is_permutation_invariant() -> None:
+    from math import fsum
+
+    from Tools.Stats.analysis.noise_utils import (
+        compute_qc14_standard_metrics,
+        compute_qc14_standard_metrics_for_channels,
+    )
+
+    candidates = tuple(i for i in range(21) if abs(i - 10) > 1)
+    rng = np.random.default_rng(711)
+    floor = 1e-12
+    rows = np.zeros((180, 21))
+    rows[:, 10] = 2
+    for i, row in enumerate(rows):
+        values = [floor] * (15 - i // 12) + [np.nextafter(floor, np.inf)] * (1 + i // 12)
+        row[list(candidates)] = [0, *rng.permutation(values), 1]
+    kwargs = dict(target_idx=10, candidate_bin_indices=candidates)
+    batch = compute_qc14_standard_metrics_for_channels(rows, **kwargs)
+    assert batch is not None
+    for row, result in zip(rows, batch, strict=True):
+        mean = fsum(row[list(candidates)[1:-1]]) / 16
+        assert compute_qc14_standard_metrics(row, **kwargs) == result
+        assert result.noise_mean == mean
+        assert (result.snr is not None) == (mean > floor)
+
+
+def test_full_snr_labels_follow_odd_length_and_sub_tenth_bin_grids() -> None:
+    odd = compute_full_snr_df(np.zeros((1, 255)), 255, ["Oz"])
+    assert odd.columns[-1] == "127.0_Hz"
+    long = compute_full_snr_df(np.zeros((1, 30720)), 256, ["Oz"])
+    assert long.columns.is_unique
+    assert float(long.columns[2].removesuffix("_Hz")) == 1 / 120

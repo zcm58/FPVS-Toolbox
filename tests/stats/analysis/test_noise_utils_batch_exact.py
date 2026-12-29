@@ -130,3 +130,22 @@ def test_channel_batch_noise_stats_matches_short_window_zero_result() -> None:
 
     assert actual[0].tobytes() == expected[0].tobytes()
     assert actual[1].tobytes() == expected[1].tobytes()
+
+
+@pytest.mark.parametrize("target, level", [(10, 0.97), (8, 0.1)])
+@pytest.mark.parametrize("extremes", [False, True])
+def test_flat_trimmed_window_has_exactly_zero_spread(target, level, extremes):
+    spectrum = np.full(21, level)
+    if extremes:
+        spectrum[0], spectrum[target + 10] = 0.01, 2.0
+    assert compute_noise_stats_for_bin(spectrum, target) == (level, 0.0)
+    means, sds = compute_noise_stats_for_bin_channels(spectrum[None], target)
+    assert (means[0], sds[0]) == (level, 0.0)
+
+
+@pytest.mark.parametrize("missing", [np.nan, np.inf, -np.inf])
+def test_trimming_does_not_turn_nonfinite_candidates_into_complete_noise(missing):
+    spectrum = np.arange(21, dtype=float)
+    spectrum[2] = missing
+    assert np.isnan(compute_noise_stats_for_bin(spectrum, 10)).all()
+    assert np.isnan(compute_noise_stats_for_bin_channels(spectrum[None], 10)).all()

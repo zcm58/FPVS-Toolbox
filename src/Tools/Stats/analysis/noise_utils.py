@@ -1,26 +1,15 @@
-# noise_utils.py
+"""Neighboring-bin noise estimates for FPVS amplitude spectra.
 
-"""
-This file is used to calculate SNR using the +/- 10 bins method used in several publications:
-
-1: Dzhelyova, M., & Rossion, B. (2014a). The effect of parametric stimulus variation on individual face discrimination
-   indexed by fast periodic visual stimulation. Journal of Vision, 14(12), 1–18. https://doi.org/10.1167/14.12.22
-
-2: Georges, C., Retter, T. L., & Rossion, B. (2020). Face-selective responses in the human brain: A periodic
-   stimulation approach. NeuroImage, 214, 116703. https://doi.org/10.1016/j.neuroimage.2020.116703
-
-3: Liu-Shuang, J., Norcia, A. M., & Rossion, B. (2014). An objective index of individual face discrimination in the
-   right occipito-temporal cortex by means of fast periodic oddball stimulation. Neuropsychologia, 52, 57–72.
-   https://doi.org/10.1016/j.neuropsychologia.2013.10.022
-
-4: Poncet, F., Rossion, B., & Jacques, C. (2019). Evidence for the existence of a face-selective neural response in
-   the human brain with fast periodic visual stimulation. NeuroImage, 189, 150–162.
-   https://doi.org/10.1016/j.neuroimage.2019.01.021
-
+Liu-Shuang et al. (2014) exclude immediately adjacent bins for SNR
+(https://doi.org/10.1016/j.neuropsychologia.2013.10.022). Zimmermann et al.
+(2019) also exclude local extrema for baseline correction
+(https://doi.org/10.1098/rsos.181904). Toolbox QC-14 uses offsets 2 through
+10 on each side, then removes two extrema to retain 16 bins.
 """
 from __future__ import annotations
 
 from dataclasses import dataclass
+from math import fsum, isclose
 from typing import Sequence, Tuple
 
 import numpy as np
@@ -82,6 +71,12 @@ class QC14NoiseMetricResult:
         }
 
 
+def _bin_index(value: int) -> int:
+    if isinstance(value, bool) or not isinstance(value, (int, np.integer)):
+        raise ValueError("FFT bin indices must be integers.")
+    return int(value)
+
+
 def compute_qc14_standard_metrics(
     amplitudes: np.ndarray,
     *,
@@ -102,8 +97,8 @@ def compute_qc14_standard_metrics(
     values = np.asarray(amplitudes)
     if values.ndim != 1:
         raise ValueError("QC-14 metrics require one one-dimensional amplitude spectrum.")
-    target = int(target_idx)
-    candidates = tuple(int(index) for index in candidate_bin_indices)
+    target = _bin_index(target_idx)
+    candidates = tuple(_bin_index(index) for index in candidate_bin_indices)
     expected = tuple(target + offset for offset in _QC14_OFFSETS)
     reasons = list(dict.fromkeys(str(value) for value in static_reason_codes if str(value)))
 
@@ -165,6 +160,8 @@ def compute_qc14_standard_metrics(
         raise RuntimeError("QC-14 trimming must retain exactly 16 noise bins.")
 
     noise_mean = float(retained_values.mean())
+    if isclose(noise_mean, zero_tolerance, rel_tol=1e-12):
+        noise_mean = fsum(retained_values) / 16
     noise_sd = float(retained_values.std(ddof=0))
     return target_metrics_from_noise(
         target, candidates, retained_indices, target_value, target_amplitude_status,
@@ -191,8 +188,8 @@ def compute_qc14_standard_metrics_for_channels(
     if values.ndim != 2 or values.dtype != np.dtype(np.float64) or not static_metrics_available:
         return None
     num_channels, num_bins = values.shape
-    target = int(target_idx)
-    candidates = tuple(int(index) for index in candidate_bin_indices)
+    target = _bin_index(target_idx)
+    candidates = tuple(_bin_index(index) for index in candidate_bin_indices)
     if (not num_channels or not 10 <= target < num_bins - 10
             or candidates != tuple(target + offset for offset in _QC14_OFFSETS)):
         return None
@@ -213,6 +210,9 @@ def compute_qc14_standard_metrics_for_channels(
     retained = noise_values[keep].reshape(num_channels, 16)
     retained_indices = np.broadcast_to(candidates, noise_values.shape)[keep].reshape(num_channels, 16)
     means = retained.mean(axis=1)
+    # A one-ulp difference here can change whether a ratio is available.
+    for row in np.flatnonzero(np.abs(means - QC14_EFFECTIVELY_ZERO_TOLERANCE) <= 1e-24):
+        means[row] = fsum(retained[row]) / 16
     standard_deviations = retained.std(axis=1, ddof=0)
     reasons = list(dict.fromkeys(str(value) for value in static_reason_codes if str(value)))
     return tuple(
@@ -359,7 +359,7 @@ def compute_noise_stats_for_bin(
     -------
     (noise_mean, noise_std)
         Mean and standard deviation of the noise amplitudes. (0.0, 0.0) if
-        there are too few bins.
+        there are too few bins. Nonfinite support yields (NaN, NaN).
     """
     num_bins = amplitudes.shape[0]
     low = max(0, target_idx - window_size)
@@ -377,11 +377,15 @@ def compute_noise_stats_for_bin(
         return 0.0, 0.0
 
     noise_vals = amplitudes[indices].astype(float)
+    if not np.isfinite(noise_vals).all():
+        return np.nan, np.nan
 
     # Remove one max and one min (two most extreme values) if possible
     if noise_vals.size > 2:
         max_idx = int(noise_vals.argmax())
         min_idx = int(noise_vals.argmin())
+        if min_idx == max_idx:
+            min_idx = noise_vals.size - 1
         mask = np.ones(noise_vals.shape[0], dtype=bool)
         mask[max_idx] = False
         mask[min_idx] = False
@@ -390,6 +394,8 @@ def compute_noise_stats_for_bin(
     if noise_vals.size == 0:
         return 0.0, 0.0
 
+    if np.all(noise_vals == noise_vals[0]):
+        return float(noise_vals[0]), 0.0
     noise_mean = float(noise_vals.mean())
     noise_std = float(noise_vals.std(ddof=0))
     return noise_mean, noise_std
@@ -455,7 +461,10 @@ def compute_noise_stats_for_bin_channels(
                 retained = np.ascontiguousarray(
                     noise_values[keep].reshape(num_channels, -1)
                 )
-                return retained.mean(axis=1), retained.std(axis=1, ddof=0)
+                means, stds = retained.mean(axis=1), retained.std(axis=1, ddof=0)
+                flat = np.all(retained == retained[:, :1], axis=1)
+                means[flat], stds[flat] = retained[flat, 0], 0.0
+                return means, stds
 
     noise_means = np.empty(num_channels, dtype=float)
     noise_stds = np.empty(num_channels, dtype=float)

@@ -13,6 +13,15 @@ def _candidate_indices(target: int) -> tuple[int, ...]:
     return tuple([*range(target - 10, target - 1), *range(target + 2, target + 11)])
 
 
+@pytest.mark.parametrize("target, first", [(10.5, 0), (10, 0.5), (10, False)])
+def test_qc14_does_not_truncate_noninteger_frequency_bins(target, first):
+    candidates = (first, *_candidate_indices(10)[1:])
+    for func, signal in ((compute_qc14_standard_metrics, np.ones(21)),
+                         (compute_qc14_standard_metrics_for_channels, np.ones((2, 21)))):
+        with pytest.raises(ValueError, match="integer"):
+            func(signal, target_idx=target, candidate_bin_indices=candidates)
+
+
 @pytest.mark.parametrize("channel_count", [4, 64, 67, 128])
 def test_qc14_channel_batch_matches_exact_scalar_payload(channel_count):
     amplitudes = np.random.default_rng(182).lognormal(size=(channel_count, 161))
