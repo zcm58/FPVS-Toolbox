@@ -107,6 +107,8 @@ def test_invalid_selected_cell_blocks_partial_sum_exclusions_and_finalization(
     ("invalid_value", "expected_category"),
     (
         (None, "blank"),
+        (False, "boolean"),
+        (True, "boolean"),
         ("NaN", "nan"),
         ("INF", "positive_infinity"),
         ("-INF", "negative_infinity"),
@@ -128,6 +130,27 @@ def test_selected_cell_invalid_categories_are_diagnostic(
     assert report["technical_integrity_failures"][0]["value_category"] == (
         expected_category
     )
+
+
+@pytest.mark.parametrize("invalid", [False, True])
+def test_companion_flag_cannot_increase_or_zero_an_amplitude(tmp_path, invalid) -> None:
+    from Main_App.io import (
+        CONDITION_MANIFEST_SHEET, condition_manifest_frame, write_condition_companion,
+    )
+
+    project, path = _make_project(tmp_path, {"O2": (10.0, 0.0), "PZ": (1.0, 1.0)})
+    frames = pd.read_excel(path, sheet_name=None)
+    frames["BCA (uV)"]["2.4000_Hz"] = [invalid, 1.0]
+    descriptor = write_condition_companion(path, frames)
+    with pd.ExcelWriter(path) as writer:
+        condition_manifest_frame(descriptor).to_excel(
+            writer, sheet_name=CONDITION_MANIFEST_SHEET, index=False,
+        )
+
+    report = run_frequency_domain_qc_review(project)
+    assert report["technical_integrity_failed"]
+    assert report["technical_integrity_failures"][0]["value_category"] == "boolean"
+    assert report["flags"] == []
 
 
 def test_all_invalid_selected_cells_produce_no_partial_score(tmp_path) -> None:

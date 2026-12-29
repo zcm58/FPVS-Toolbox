@@ -2230,6 +2230,8 @@ def _bca_method_state(
 def _finite_bca_value(value: object) -> tuple[float | None, str]:
     if value is None:
         return None, "blank"
+    if isinstance(value, (bool, np.bool_)):
+        return None, "boolean"
     if isinstance(value, str) and not value.strip():
         return None, "blank"
     try:
