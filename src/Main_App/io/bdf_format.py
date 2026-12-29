@@ -175,7 +175,7 @@ def _read_header(stream: BinaryIO) -> tuple[BdfHeader, bytes]:
 
 
 def validate_bdf_record_extent(path: Path, file_size: int) -> None:
-    """Verify complete 24-bit records without imposing a montage or unit policy."""
+    """Verify complete 24-bit records and a continuous native time grid before import."""
     with path.open("rb") as stream:
         fixed = stream.read(256)
         if len(fixed) != 256 or fixed[:8] != b"\xffBIOSEMI":
@@ -185,6 +185,11 @@ def validate_bdf_record_extent(path: Path, file_size: int) -> None:
         declared_records = _integer(fixed[236:244], "record count")
         if not 1 <= channels <= 9999 or offset != 256 * (channels + 1) or file_size < offset:
             raise BdfFormatError("Incomplete BDF signal header.")
+        labels = stream.read(channels * 16)
+        timing = [
+            i for i in range(channels)
+            if labels[i * 16:(i + 1) * 16].strip().lower() in {b"bdf annotations", b"edf annotations"}
+        ]
         # Packed samples-per-record fields follow 216 header bytes per signal.
         stream.seek(256 + channels * 216)
         sample_counts = stream.read(channels * 8)
@@ -194,6 +199,59 @@ def validate_bdf_record_extent(path: Path, file_size: int) -> None:
     records, remainder = divmod(file_size - offset, 3 * sum(samples))
     if remainder or not records or declared_records not in (-1, records):
         raise BdfFormatError("BDF record count/file size mismatch or truncated samples.")
+
+    marker = fixed[192:236].strip()
+    if marker.startswith(b"BDF+") or timing:
+        if marker == b"BDF+D":
+            raise BdfFormatError("BDF+D discontinuous input is inspection-only.")
+        if marker != b"BDF+C" or not timing:
+            raise BdfFormatError("BDF format marker and annotation channels disagree.")
+        _validate_native_clock(path, fixed, offset, samples, timing, records)
+
+
+_ACQUISITION_SKIP = "BAD_ACQ_SKIP indicates missing samples. Use a continuous recording."
+
+
+def _has_acquisition_skip(entries: list[BdfAnnotation]) -> bool:
+    return any(entry.text.strip().casefold().startswith("bad_acq_skip") for entry in entries)
+
+
+def _clock_onset(entries: list[BdfAnnotation]) -> Decimal:
+    if not entries or not entries[0].is_timekeeping or entries[0].duration_seconds is not None:
+        raise BdfFormatError("Missing BDF+ record timekeeping annotation.")
+    return entries[0].onset_seconds
+
+
+def _validate_native_clock(
+    path: Path, fixed: bytes, offset: int, samples: list[int], timing: list[int], records: int,
+) -> None:
+    """Read only TALs. Avoid a second pass over every EEG sample in a large BDF+."""
+    duration = _decimal(fixed[244:252], "record duration")
+    if duration <= 0:
+        raise BdfFormatError("BDF+ requires a positive record duration.")
+    stride = 3 * sum(samples)
+    if stride > 15 * 1024 * 1024:
+        raise BdfFormatError("BDF record exceeds the 15 MiB format limit.")
+    spans = [(i, 3 * sum(samples[:i]), 3 * samples[i]) for i in timing]
+    previous = None
+    with path.open("rb") as stream:
+        for record in range(records):
+            for channel, start, size in spans:
+                stream.seek(offset + stride * record + start)
+                payload = stream.read(size)
+                if len(payload) != size:
+                    raise BdfFormatError("Incomplete BDF+ annotation record.")
+                entries = _tal_annotations(payload, record, channel)
+                if channel == timing[0]:
+                    onset = _clock_onset(entries)
+                    if previous is None:
+                        if not Decimal(0) <= onset < Decimal(1):
+                            raise BdfFormatError("First BDF+ record onset must be a fractional second.")
+                    elif Fraction(onset) != Fraction(previous) + Fraction(duration):
+                        raise BdfFormatError("BDF+C record timestamps are not contiguous.")
+                    previous = onset
+                if _has_acquisition_skip(entries):
+                    raise BdfFormatError(_ACQUISITION_SKIP)
 
 
 def _file_identity(info: os.stat_result) -> tuple[int, int, int, int]:
@@ -362,10 +420,11 @@ def inspect_bdf_format(
                 offset += size
                 if signal.is_annotation:
                     entries = _tal_annotations(payload, record_index, channel_index)
+                    # Native evidence includes TALs outside the reader's sample range.
+                    if _has_acquisition_skip(entries):
+                        blockers.append(_ACQUISITION_SKIP)
                     if channel_index == first_annotation:
-                        if not entries or not entries[0].is_timekeeping or entries[0].duration_seconds is not None:
-                            raise BdfFormatError("Missing BDF+ record timekeeping annotation.")
-                        record_onset = entries[0].onset_seconds
+                        record_onset = _clock_onset(entries)
                     for entry in entries:
                         annotations.append(BdfAnnotation(
                             entry.source_id, len(annotations), entry.record_index,
