@@ -450,6 +450,10 @@ and harmonic-selection sheets make the aggregation auditable without adding
 source paths or file hashes to the statistical table. ROI Coverage records the
 expected, observed, excluded, successfully interpolated, and used electrode
 sets and counts for each released cell.
+If no configured ROI is fully recorded, the full-audit export reports
+missing electrodes from the frozen coverage. Define a compatible ROI in
+the shared **Settings > ROIs** editor and rerun post-processing. A subset
+of a region cannot substitute for the prespecified membership.
 
 Stats-ready ROI validation uses the same canonical BioSemi channel-name
 normalization as the frozen QC-21 definition snapshot. Case-only spelling

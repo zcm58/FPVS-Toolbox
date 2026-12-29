@@ -574,6 +574,25 @@ def test_canonical_mixed_case_channels_preserve_roi_values_and_reviewed_flags(
         assert audited_central["Used Electrodes"] == "FCz, Cz, CPz"
 
 
+def test_full_audit_identifies_unrecorded_members_without_substituting_a_partial_roi(tmp_path, monkeypatch):
+    root = tmp_path / "Project"
+    _build_fixture_project(root)
+    coverage = _released_coverage(load_project_dataset_index(root), rois={"Left": ["O1", "P7"]})
+    for cell in coverage.cells:
+        membership, = cell.roi_memberships
+        membership.observed_channels = ("O1",)
+        membership.used_channels = ()
+        membership.status = "unavailable"
+        membership.reason_codes = ("required_electrodes_not_recorded",)
+    monkeypatch.setattr(export_module, "_require_analysis_ready_release", lambda _: (coverage, "test-final-release", []))
+    previous = export_module.default_analysis_ready_workbook_path(root)
+    previous.parent.mkdir(parents=True, exist_ok=True)
+    previous.write_bytes(b"previous export")
+    with pytest.raises(RuntimeError, match=r"Left.*P7.*Settings.*ROIs"):
+        write_analysis_ready_workbook(root)
+    assert previous.read_bytes() == b"previous export"
+
+
 def test_full_audit_round_trips_project_labels_as_literal_text(tmp_path, monkeypatch):
     root = tmp_path / "Project"
     _build_fixture_project(root)

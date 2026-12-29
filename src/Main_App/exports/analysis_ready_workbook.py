@@ -330,6 +330,14 @@ def write_analysis_ready_workbook(
     )
     roi_long = pd.DataFrame(roi_rows, columns=roi_long_columns)
     if roi_long.empty or not np.isfinite(pd.to_numeric(roi_long["Raw Summed BCA"], errors="coerce")).any():
+        missing = _unrecorded_roi_members(final_coverage)
+        if missing:
+            raise RuntimeError(
+                f"No configured ROI was fully recorded. Missing electrodes include {missing}. "
+                "In Settings > ROIs, add a study-defined region using only recorded electrodes "
+                "and rerun post-processing. ROI settings are shared across projects. "
+                "The previous export, if any, was left unchanged."
+            )
         raise RuntimeError(
             "Analysis-ready export requires at least one finite ROI-level "
             "Summed BCA value. The previous export, if any, was left unchanged."
@@ -441,6 +449,21 @@ def write_analysis_ready_workbook(
 # Keep the verb used by earlier export callers while the processing pipeline
 # uses the more explicit ``write_...`` entry point.
 export_analysis_ready_workbook = write_analysis_ready_workbook
+
+
+def _unrecorded_roi_members(coverage: RoiCoverageLedger) -> str:
+    """Explain a montage mismatch only when it accounts for every included ROI."""
+    examples = {}
+    for cell in coverage.cells:
+        if cell.source_evidence is None or cell.downstream_cell_excluded:
+            continue
+        for roi in cell.roi_memberships:
+            if "required_electrodes_not_recorded" not in roi.reason_codes:
+                return ""
+            absent = [name for name in roi.expected_channels if name not in roi.observed_channels]
+            if absent:
+                examples[roi.roi_name] = ", ".join(absent[:8])
+    return ", ".join(f"{name} ({channels})" for name, channels in list(examples.items())[:3])
 
 
 def _require_analysis_ready_release(
