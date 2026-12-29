@@ -531,14 +531,15 @@ def review_study(imported, folder: Path, existing=None, *, hardware: str | None 
                 configured = _configured_rate(visit)
                 if configured is not None and (type(configured) is not int or configured <= 0):
                     raise ValueError("Invalid Brain Products sampling rate in the Studio visit.")
+                next_trigger = None
                 for run in visit["runs"]:
                     _validate_run_evidence(
                         run, event_map[run["condition_name"].strip()], oddball, conditions[run["condition_id"]],
                         visit.get("compiled_refresh_hz"),
                     )
-                    validate_studio_image_markers(
+                    next_trigger = validate_studio_image_markers(
                         source["setups"][setup_id], run, conditions[run["condition_id"]],
-                        compiled_refresh=visit.get("compiled_refresh_hz"),
+                        compiled_refresh=visit.get("compiled_refresh_hz"), next_trigger=next_trigger,
                     )
                 validate_studio_run_order(visit["runs"], visit.get("session_randomization", {}))
                 if hardware and platform != hardware:

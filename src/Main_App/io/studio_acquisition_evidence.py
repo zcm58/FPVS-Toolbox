@@ -12,6 +12,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 import json
+from itertools import pairwise
 import math
 from pathlib import Path
 import re
@@ -374,6 +375,8 @@ def reconcile_studio_marker_codes(
     complete = (
         evidence.state == "completed" and not evidence.raw_payload.get("export_error")
         and bool(evidence.runs) and all(run.has_complete_attempts() for run in evidence.runs)
+        and all(right.attempted_events[0].trigger_index == left.attempted_events[-1].trigger_index + 1
+                for left, right in pairwise(evidence.runs))
     )
     status = "code_sequence_match" if equal else "code_sequence_mismatch"
     if errors:

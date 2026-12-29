@@ -735,6 +735,7 @@ def _validate_acquisition_identity(
         (data.get("triggers") or {}).get("oddball_trigger_code", 55),
         *(item.get("trigger_code") for item in conditions.values()),
     ])
+    next_trigger = None
     for actual, expected in zip(runs, planned):
         condition_id = _text(expected.get("condition_id"), "completed run.condition_id")
         if condition_id not in conditions or any(
@@ -745,9 +746,9 @@ def _validate_acquisition_identity(
             actual, expected.get("trigger_events"), recording["effective_backend"],
             conditions[condition_id], (data.get("triggers") or {}).get("oddball_trigger_code", 55),
         )
-        validate_studio_image_markers(
+        next_trigger = validate_studio_image_markers(
             data, actual, conditions[condition_id], compiled_refresh=completed.get("refresh_hz"),
-            planned=expected, backend=recording["effective_backend"],
+            planned=expected, backend=recording["effective_backend"], next_trigger=next_trigger,
         )
 
 
@@ -926,9 +927,15 @@ def _recorded_image_step(setup, run, condition, refresh, backend) -> int | None:
 
 def validate_studio_image_markers(
     setup: Mapping, run: Mapping, condition: Mapping, *, compiled_refresh: Any,
-    planned: Mapping | None = None, backend: str | None = None,
-) -> None:
-    """Check full sender evidence against the already validated analysis anchors."""
+    planned: Mapping | None = None, backend: str | None = None, next_trigger: int | None = None,
+) -> int | None:
+    """Check full sender evidence and return the next session-wide submission index."""
+    def after_run(first: int, count: int) -> int:
+        if next_trigger is not None and first != next_trigger:
+            raise ValueError(f"Studio marker indices for {run['condition_name']} ({run['run_id']}) "
+                             "do not follow the previous run.")
+        return first + count
+
     step = _recorded_image_step(setup, run, condition, compiled_refresh, backend)
     settings = (setup.get("toolbox") or {}).get("image_markers") or {}
     base = settings.get("base_codes", {}).get(run["condition_id"]) if settings.get("mode") == "every_image" else None
@@ -941,7 +948,10 @@ def validate_studio_image_markers(
             # A single two-image cycle has only the condition and oddball codes.
             if every != 2 or run.get("planned_event_count") != 2:
                 raise ValueError(f"{problem} is missing.")
-        return
+        attempts = run.get("attempted_events" if backend else "attempted_markers")
+        if not attempts:
+            return None  # An older plan alone cannot establish where the sender log ends.
+        return after_run(attempts[0]["trigger_index"] if backend else attempts[0][0], len(attempts))
     ext = _image_extension(planned, problem)
     version = ext["format_version"]
     if ((version == 1 and base is None) or (version == 2 and not settings.get("fixation_lead_in_code"))
@@ -1012,6 +1022,7 @@ def validate_studio_image_markers(
             if row[1:] != anchors[retained][1:]:
                 raise ValueError(f"{problem} conflicts with the analysis markers.")
             retained += 1
+    return after_run(offset, count)
 
 
 def _recording_backend(value: Any, field: str) -> str:

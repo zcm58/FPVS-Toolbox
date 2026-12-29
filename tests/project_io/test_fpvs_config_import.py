@@ -859,7 +859,10 @@ def test_compiled_studio_cadence_uses_completed_refresh_and_reports_partial_run_
                   "randomization": {**first_run["randomization"], "condition_presentation_index": 2}}
     completed["ordered_runs"].append(second_run)
     evidence_runs = completed["acquisition_evidence"]["runs"]
-    evidence_runs.append({**evidence_runs[0], "run_id": second_run["run_id"]})
+    first_attempts = evidence_runs[0]["attempted_events"]
+    evidence_runs.append({**evidence_runs[0], "run_id": second_run["run_id"], "attempted_events": [
+        dict(event, trigger_index=len(first_attempts) + i) for i, event in enumerate(first_attempts)
+    ]})
     source.write_text(json.dumps(payload), encoding="utf-8")
 
     project = create_project_from_fpvs_config(tmp_path / "projects", source)

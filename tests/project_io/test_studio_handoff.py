@@ -248,7 +248,7 @@ def test_image_marker_plans_still_have_to_match_without_a_sender_log(handoff):
 @pytest.mark.parametrize("fault", [
     None, "failed", "order", "transport", "count", "projection", "boolean frame", "unknown version",
     "code map", "missing extension", "missing base", "setup code", "callback", "identity", "missing plan",
-    "shifted base",
+    "shifted base", "next offset", "next gap", "next overlap",
 ])
 def test_completed_image_markers_must_support_the_analysis_list(handoff, fault):
     handoff["conditions"][0]["oddball_cycle_repeats_per_sequence"] = 2
@@ -275,7 +275,20 @@ def test_completed_image_markers_must_support_the_analysis_list(handoff, fault):
     if fault is None:
         assert normalize_studio_handoff(handoff) == handoff
         return
-    if fault == "failed":
+    if fault.startswith("next"):
+        other = deepcopy(planned)
+        receipt = deepcopy(run)
+        other_full = other["image_marker_evidence"]["acquisition_run"]
+        other["run_id"] = receipt["run_id"] = other_full["run_id"] = "next"
+        # The complete run had ten submissions, only three are analysis anchors.
+        for event in receipt["attempted_events"] + other_full["attempted_events"]:
+            event["trigger_index"] += {"next offset": 10, "next gap": 11, "next overlap": 3}[fault]
+        completed["ordered_runs"].append(other)
+        completed["acquisition_evidence"]["runs"].append(receipt)
+        if fault == "next offset":
+            assert normalize_studio_handoff(handoff) == handoff
+            return
+    elif fault == "failed":
         attempts[1]["status"] = "error"
     elif fault == "order":
         attempts[2]["trigger_index"] -= 1

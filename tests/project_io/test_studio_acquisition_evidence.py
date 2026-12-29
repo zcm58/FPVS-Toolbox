@@ -292,6 +292,19 @@ def test_partial_evidence_cannot_report_unqualified_match(change):
     assert result.status == "incomplete_sender_evidence"
 
 
+@pytest.mark.parametrize("offset", [0, 2, 3, 4])
+def test_equal_codes_do_not_hide_a_break_between_run_indices(offset):
+    payload = _payload()
+    first = payload["runs"][0]
+    payload["runs"].append(dict(first, run_id="next", attempted_events=[
+        dict(event, trigger_index=offset + i) for i, event in enumerate(first["attempted_events"])
+    ]))
+    evidence = parse_studio_acquisition_evidence(payload)
+    result = reconcile_studio_marker_codes(evidence, [55, 55, 2] * 2, association=_association())
+    assert result.code_sequence_equal
+    assert result.status == ("code_sequence_match" if offset == 3 else "incomplete_sender_evidence")
+
+
 @pytest.mark.parametrize("selection", ["project_settings", "legacy_project", "local_settings"])
 def test_recognizes_studio_recording_selection_sources(selection):
     payload = _payload()

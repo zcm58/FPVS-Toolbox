@@ -531,8 +531,10 @@ within each condition. Older handoffs may omit these fields.
 Each completed run needs a condition ID and matching name from its captured
 setup. When the roster includes planned markers, attempts, counts or a code
 map, review checks them against that run's own condition and oddball codes
-and its captured sequence and repeat counts. Trigger indices can continue
-across runs and callback times can be absent. Failed sends, incomplete
+and its captured sequence and repeat counts. Adjacent complete sender logs
+must have consecutive trigger indices, counting all original image and
+fixation sends. An initial offset is valid. An absent historical sender log
+cannot establish the next index. Callback times can be absent. Failed sends, incomplete
 sequences and disagreements about frames or order identify the affected run
 in the review row. The completed count must match the compiled length when
 both are present. Neither planned nor attempted markers may exceed the last

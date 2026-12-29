@@ -504,6 +504,7 @@ def test_one_physical_signal_cannot_be_selected_twice_even_under_different_names
 
 @pytest.mark.parametrize("fault", ["second condition code", "failed send", "missing attempt", "different frame",
                                    "out-of-order send", "missing index", "wrong code map", "truncated run",
+                                   "reset indices", "gap between runs",
                                    "short frame count", "zero frames", "boolean frames", "invalid total", "late start",
                                    "marker after end", "wrong refresh", "invalid refresh", "invalid visit rate",
                                    "interrupted", "not_started", "bad attempt", "bad presentation", "clean",
@@ -588,6 +589,9 @@ def test_each_cohort_run_must_agree_with_its_own_condition_and_recorded_sends(tm
         runs[1]["attempted_markers"][2][4] = 0
     elif fault == "missing index":
         runs[1]["attempted_markers"][1][0] += 1
+    elif fault in {"reset indices", "gap between runs"}:
+        for attempt in runs[1]["attempted_markers"]:
+            attempt[0] += -13 if fault == "reset indices" else 1
     elif fault == "wrong code map":
         runs[1]["code_map"][0]["code"] = 1
     elif fault == "truncated run":
