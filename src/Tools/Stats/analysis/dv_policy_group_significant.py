@@ -54,6 +54,7 @@ from Tools.Stats.analysis.harmonic_selection_domain import (
     canonical_harmonic_frequency as _canonical_harmonic_frequency,
     canonical_harmonic_frequency_for_index as _canonical_harmonic_frequency_for_index,
     is_summation_eligible as _is_summation_eligible,
+    normalize_eligible_harmonic_orders as _normalize_eligible_harmonic_orders,
     summation_gap_guard_decision as _summation_gap_guard_decision,
 )
 from Tools.Stats.analysis.harmonic_selection_metadata import (
@@ -2265,13 +2266,17 @@ def _plan_required_full_fft_columns(
     excluded_base_indices: list[int] = []
     required_indices: set[int] = set()
     all_indices = {int(idx) for _freq, _column, idx in frequency_columns}
+    grid = _locked_full_fft_grid_identity(frequency_columns, oddball_frequency_hz=oddball)
 
     for harmonic_index in harmonic_orders:
         target_freq = _canonical_harmonic_frequency_for_index(
             harmonic_index,
             oddball,
         )
-        exact_match = _find_exact_frequency_column(frequency_columns, target_freq)
+        exact_match = _find_exact_frequency_column(
+            frequency_columns, target_freq,
+            target_bin=grid[0] * harmonic_index if grid is not None else None,
+        )
         if exact_match is None:
             if canonical_domain:
                 raise RuntimeError(
@@ -2381,31 +2386,6 @@ def _resolve_group_oddball_frequency(
             "Check Settings > FPVS base frequency."
         )
     return float(oddball)
-
-
-def _normalize_eligible_harmonic_orders(
-    values: Sequence[int] | None,
-    *,
-    allow_unspecified: bool,
-) -> tuple[int, ...]:
-    if values is None:
-        if allow_unspecified:
-            return ()
-        raise RuntimeError("Canonical spectral eligibility was not supplied.")
-    orders: set[int] = set()
-    for value in values:
-        if isinstance(value, bool):
-            raise RuntimeError("Eligible harmonic orders must be positive integers.")
-        try:
-            order = int(value)
-        except (TypeError, ValueError, OverflowError) as exc:
-            raise RuntimeError(
-                "Eligible harmonic orders must be positive integers."
-            ) from exc
-        if order <= 0 or float(order) != float(value):
-            raise RuntimeError("Eligible harmonic orders must be positive integers.")
-        orders.add(order)
-    return tuple(sorted(orders))
 
 
 def _preflight_required_full_fft_columns(
@@ -3215,14 +3195,19 @@ def _locked_full_fft_grid_identity(
     """Return the exact oddball-bin index and spacing for one valid FullFFT grid."""
 
     frequencies = [float(freq) for freq, _column, _idx in frequency_columns]
+    # Parsed columns are sorted by value. A swapped pair must not be repaired
+    # implicitly when the stored bin indices no longer match that ordering.
+    if any(idx != i for i, (_, _, idx) in enumerate(frequency_columns)):
+        return None
     if len(frequencies) < 2 or abs(frequencies[0]) > 5e-5:
         return None
 
     oddball_hz = float(oddball_frequency_hz)
+    displayed = float(f"{oddball_hz:.4f}")
     target_positions = [
         index
         for index, frequency in enumerate(frequencies)
-        if abs(frequency - oddball_hz) <= 5e-5
+        if frequency == displayed or abs(frequency - oddball_hz) <= 5e-5
     ]
     if len(target_positions) != 1 or target_positions[0] <= 0:
         return None
@@ -3230,7 +3215,9 @@ def _locked_full_fft_grid_identity(
     oddball_bin = int(target_positions[0])
     spacing_hz = oddball_hz / oddball_bin
     if any(
-        abs(frequency - index * spacing_hz) > 6e-5
+        not _frequency_isfinite(frequency)
+        or abs(frequency - index * spacing_hz) > 6e-5
+        or (index and frequency <= frequencies[index - 1])
         for index, frequency in enumerate(frequencies)
     ):
         return None
@@ -3240,7 +3227,20 @@ def _locked_full_fft_grid_identity(
 def _find_exact_frequency_column(
     frequency_columns: Sequence[tuple[float, str, int]],
     target_freq: float,
+    *,
+    target_bin: int | None = None,
 ) -> tuple[float, str, int] | None:
+    if target_bin is not None:
+        # Only a verified zero-based grid authorizes resolving a rounded
+        # workbook label. The eligible order fixes one integer FFT index.
+        if not 0 < target_bin < len(frequency_columns):
+            return None
+        freq, column, idx = frequency_columns[target_bin]
+        if idx == target_bin and (
+            abs(freq - target_freq) <= 1e-9 or column == f"{target_freq:.4f}_Hz"
+        ):
+            return freq, column, idx
+        return None
     for freq, column, idx in frequency_columns:
         if abs(float(freq) - float(target_freq)) <= 1e-9:
             return float(freq), str(column), int(idx)

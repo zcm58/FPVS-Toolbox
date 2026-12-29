@@ -474,6 +474,8 @@ def _optional_positive_float(value: object) -> float | None:
 
 
 def _optional_positive_int(value: object) -> int | None:
+    if isinstance(value, (bool, np.bool_)):
+        return None
     number = _optional_positive_float(value)
     if number is None or not float(number).is_integer():
         return None

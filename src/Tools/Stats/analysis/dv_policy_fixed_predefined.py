@@ -9,6 +9,7 @@ import numpy as np
 import pandas as pd
 
 from Tools.Stats.analysis.sample_moments import complete_roi_mean
+from Tools.Stats.analysis.harmonic_selection_domain import normalize_eligible_harmonic_orders
 from Tools.Stats.data.bca_release import (
     released_roi_definitions,
     released_workbook_cells,
@@ -24,6 +25,7 @@ from Tools.Stats.analysis.dv_policy_settings import (
     FIXED_PREDEFINED_POLICY_ID,
     FIXED_PREDEFINED_POLICY_LABEL,
     LOCKED_ODDBALL_FREQUENCY_HZ,
+    _optional_positive_int,
 )
 from Tools.Stats.analysis.stats_analysis import _current_rois_map
 from Main_App.io.xlsx_selected_reader import (
@@ -200,7 +202,7 @@ def build_fixed_harmonic_selection(
     eligible_orders = (
         None
         if eligible_harmonic_orders is None
-        else {int(value) for value in eligible_harmonic_orders}
+        else set(normalize_eligible_harmonic_orders(eligible_harmonic_orders, allow_unspecified=False))
     )
     requested_raw = _fixed_requested_frequencies(
         requested_values=requested_values,
@@ -301,7 +303,9 @@ def build_fixed_harmonic_selection(
                 )
                 continue
 
-        exact_match = _exact_bca_frequency(bca_freqs, freq)
+        exact_match = _exact_bca_frequency(
+            bca_freqs, freq, verified_order=eligible_orders is not None,
+        )
         if exact_match is None:
             validation_errors.append(
                 f"{freq:g} Hz requires exact BCA column {float(freq):.4f}_Hz."
@@ -342,7 +346,9 @@ def build_fixed_harmonic_selection(
         matched_freqs.append(float(matched_freq))
         matched_columns.append(str(matched_column))
         matched_indices.append(int(matched_index))
-        included_freqs.append(float(matched_freq))
+        # Preserve existing exact values and use the verified nominal frequency
+        # when a four-decimal column can only store its rounded representation.
+        included_freqs.append(float(freq) if abs(freq - matched_freq) > 1e-9 else float(matched_freq))
         included_columns.append(str(matched_column))
         included_indices.append(int(matched_index))
         rows.append(
@@ -406,9 +412,9 @@ def _fixed_requested_frequencies(
     if input_mode == FIXED_HARMONIC_INPUT_FREQUENCY_LIST:
         return parse_fixed_harmonic_frequency_list(requested_values)
     if input_mode == FIXED_HARMONIC_INPUT_UPPER_HARMONIC:
-        if upper_harmonic_index is None or int(upper_harmonic_index) <= 0:
+        highest = _optional_positive_int(upper_harmonic_index)
+        if highest is None:
             raise ValueError("Enter a positive upper oddball-harmonic index.")
-        highest = int(upper_harmonic_index)
     elif input_mode == FIXED_HARMONIC_INPUT_UPPER_FREQUENCY:
         if upper_frequency_hz is None or not np.isfinite(upper_frequency_hz):
             raise ValueError("Enter a positive upper harmonic frequency in Hz.")
@@ -993,11 +999,17 @@ def _parse_bca_frequency_columns(columns: Sequence[object]) -> list[tuple[float,
 def _exact_bca_frequency(
     bca_freqs: Sequence[tuple[float, str, int]],
     requested_freq: float,
+    *,
+    verified_order: bool = False,
 ) -> tuple[float, str, int] | None:
+    # For an eligible integer order the canonical display string is exact,
+    # even when the underlying rational rate has no decimal representation.
     required_column = f"{float(requested_freq):.4f}_Hz"
-    for matched_freq, matched_column, matched_index in bca_freqs:
-        if str(matched_column) == required_column and abs(float(matched_freq) - float(requested_freq)) <= 1e-9:
-            return float(matched_freq), str(matched_column), int(matched_index)
+    candidates = [row for row in bca_freqs if row[0] == float(required_column[:-3])]
+    if len(candidates) != 1 or candidates[0][1] != required_column:
+        return None
+    if verified_order or abs(candidates[0][0] - requested_freq) <= 1e-9:
+        return candidates[0]
     return None
 
 

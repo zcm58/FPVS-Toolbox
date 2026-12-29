@@ -6,7 +6,7 @@ from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from decimal import Decimal
 
-from Main_App.processing.harmonic_settings import GROUP_SIGNIFICANT_SUMMATION_THROUGH_HIGHEST
+from Main_App.processing.harmonic_settings import GROUP_SIGNIFICANT_SUMMATION_THROUGH_HIGHEST, _optional_positive_int
 
 GROUP_SIGNIFICANT_BASE_TOLERANCE_HZ = 0.01
 GROUP_SIGNIFICANT_MATCHING_TOLERANCE_HZ = 0.01
@@ -100,6 +100,22 @@ class _SummationGapGuardDecision:
 
 
 SummationGapGuardDecision = _SummationGapGuardDecision
+
+
+def normalize_eligible_harmonic_orders(
+    values: Sequence[int] | None, *, allow_unspecified: bool,
+) -> tuple[int, ...]:
+    if values is None:
+        if allow_unspecified:
+            return ()
+        raise RuntimeError("Canonical spectral eligibility was not supplied.")
+    orders: set[int] = set()
+    for value in values:
+        order = _optional_positive_int(value)
+        if order is None:
+            raise RuntimeError("Eligible harmonic orders must be positive integers.")
+        orders.add(order)
+    return tuple(sorted(orders))
 
 
 def canonical_harmonic_frequency(value: float) -> float:

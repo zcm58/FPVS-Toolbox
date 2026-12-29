@@ -456,6 +456,10 @@ Rules:
   without guessing and does not start recalculation until the proposed included
   workbooks share one valid grid. It does not change Stats' exact-column or
   neighboring-noise rules.
+- For recurring rates such as 6/7 Hz, use the verified oddball bin times the
+  harmonic order on the complete zero-based FullFFT grid. The four-decimal
+  column name is a display value. Keep nominal frequencies separate from
+  matched labels and reject duplicate or reordered bins.
 - After the canonical harmonic list is selected, the `BCA (uV)` sheet must also
   contain every exact included project-harmonic column formatted as
   `{frequency:.4f}_Hz`. Do not use

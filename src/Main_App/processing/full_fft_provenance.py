@@ -834,10 +834,13 @@ def _grid_identity(
         raise FullFftProvenanceError(
             "The FullFFT frequency grid must begin at 0 Hz."
         )
+    # An exact formatting tie such as 33/32 Hz can be a few binary ulps
+    # outside the half-decimal tolerance after parsing the displayed label.
+    displayed = float(f"{oddball_frequency_hz:.4f}")
     target_positions = [
         index
         for index, frequency in enumerate(frequencies)
-        if abs(frequency - oddball_frequency_hz) <= _TARGET_TOLERANCE_HZ
+        if frequency == displayed or abs(frequency - oddball_frequency_hz) <= _TARGET_TOLERANCE_HZ
     ]
     if len(target_positions) != 1 or target_positions[0] <= 0:
         raise FullFftProvenanceError(
