@@ -7,6 +7,8 @@ Authoring/runtime details are retained as evidence, never interpreted as EEG.
 
 from __future__ import annotations
 
+import hashlib
+import json
 from collections import Counter
 from collections.abc import Mapping
 from copy import deepcopy
@@ -568,6 +570,31 @@ def _validate_toolbox_summary(data: Mapping[str, Any]) -> None:
             raise ValueError("Studio image marker codes are shared or reserved.")
 
 
+def _check_studio_schedule_seeds(run: Mapping, saved: Mapping, index: int) -> None:
+    """Check Studio's v1 seed derivation, including a stand-alone prelaunch snapshot."""
+    seeds = _object(saved.get("seeds"), "Studio run randomization seeds")
+    if (type(saved.get("algorithm_version")) is not int or saved["algorithm_version"] != 1
+            or not {"condition_order_seed", "stimulus_seed", "fixation_seed"} <= seeds.keys()
+            or any(type(value) is not int or not 0 <= value < 2**31 for value in seeds.values())
+            or type(run.get("random_seed")) is not int
+            or run["random_seed"] != saved.get("stimulus_order_seed")):
+        raise ValueError("Invalid Studio run randomization version or seeds.")
+    condition = _text(run.get("condition_id"), "Studio run condition")
+    for domain, root in (
+        ("stimulus-order", seeds["stimulus_seed"]),
+        ("fixation-count", seeds["fixation_seed"]),
+        ("fixation-onset", seeds["fixation_seed"]),
+    ):
+        encoded = json.dumps(
+            ["fpvs-independent-randomization", 1, domain, root, condition, index],
+            separators=(",", ":"),
+        ).encode("utf-8")
+        expected = int.from_bytes(hashlib.sha256(encoded).digest()[:8], "big") % (2**31)
+        actual = saved.get(domain.replace("-", "_") + "_seed")
+        if type(actual) is not int or actual != expected:
+            raise ValueError(f"Studio {domain} seed conflicts with {condition} presentation {index}.")
+
+
 def validate_studio_run_order(
     runs: list, summary: Mapping, *, check_positions: bool = False,
 ) -> None:
@@ -597,8 +624,9 @@ def validate_studio_run_order(
         if (not {"condition_order_seed", "stimulus_seed", "fixation_seed"} <= seeds.keys()
                 or type(summary.get("session_seed")) is not int or summary["session_seed"] != seeds["condition_order_seed"]
                 or type(summary.get("randomization_algorithm_version")) is not int
+                or summary["randomization_algorithm_version"] != 1
                 or summary.get("randomization_mode") not in ("fixed", "new")
-                or any(type(value) is not int or value < 0 for value in seeds.values())):
+                or any(type(value) is not int or not 0 <= value < 2**31 for value in seeds.values())):
             raise ValueError("Studio session randomization or its seeds are inconsistent.")
     last = {}
     for entry in runs:
@@ -611,16 +639,12 @@ def validate_studio_run_order(
             if number is not None and number != index:
                 raise ValueError("Studio presentation number conflicts with the randomized run.")
             number = index
-            if seeds is not None and (
-                any(randomization.get(key) != summary.get("randomization_" + key)
-                    for key in ("seeds", "mode", "modes", "algorithm_version"))
-                or type(randomization.get("algorithm_version")) is not int
-                or any(type(value) is not int for value in randomization["seeds"].values())
-                or type(run.get("random_seed")) is not int
-                or type(randomization.get("stimulus_order_seed")) is not int
-                or randomization["stimulus_order_seed"] != run["random_seed"]
+            if seeds is not None and any(
+                randomization.get(key) != summary.get("randomization_" + key)
+                for key in ("seeds", "mode", "modes", "algorithm_version")
             ):
                 raise ValueError("Studio run randomization conflicts with the saved session seeds.")
+            _check_studio_schedule_seeds(run, randomization, index)
         if number is not None:
             _positive_int(number, "Studio presentation number")
             condition = _text(run.get("condition_id"), "Studio run condition")

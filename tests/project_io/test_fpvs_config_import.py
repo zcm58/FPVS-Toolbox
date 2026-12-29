@@ -848,6 +848,36 @@ def test_studio_setup_cadence_is_an_estimate_and_keeps_nominal_target(tmp_path):
     assert "estimated frame schedule" in message
 
 
+@pytest.mark.parametrize("field", [
+    "stimulus_order_seed", "fixation_count_seed", "fixation_onset_seed",
+    "condition_presentation_index", "boolean", "version", "missing", "range", "condition",
+])
+def test_studio_receipt_verifies_presentation_and_fixation_seeds(tmp_path, field):
+    source = tmp_path / "changed.fpvsconfig"
+    payload = json.loads((STUDIO_FIXTURES / "v2-completed-biosemi.fpvsconfig").read_bytes())
+    completed = payload["completed_session"]
+    run = completed["ordered_runs"][0]
+    saved = run["randomization"]
+    if field == "condition":
+        run["condition_id"] = completed["block_orders"][0][0] = "different"
+    elif field == "version":
+        saved["algorithm_version"] = completed["randomization_algorithm_version"] = 7
+    elif field == "boolean":
+        saved["fixation_count_seed"] = True
+    elif field == "missing":
+        del saved["fixation_onset_seed"]
+    elif field == "range":
+        completed["session_seed"] = completed["randomization_seeds"]["condition_order_seed"] = 2**31
+        saved["seeds"]["condition_order_seed"] = 2**31
+    else:
+        saved[field] += 1
+        if field == "stimulus_order_seed":
+            run["random_seed"] += 1
+    source.write_text(json.dumps(payload), encoding="utf-8")
+    with pytest.raises(FPVSConfigImportError, match="Studio.*(seed|randomization)"):
+        read_fpvs_config(source)
+
+
 def test_compiled_studio_cadence_uses_completed_refresh_and_reports_partial_run_coverage(tmp_path):
     source = tmp_path / "partial-cadence.fpvsconfig"
     payload = json.loads((STUDIO_FIXTURES / "v2-completed-unicorn-60-02.fpvsconfig").read_bytes())
@@ -858,7 +888,10 @@ def test_compiled_studio_cadence_uses_completed_refresh_and_reports_partial_run_
     completed["block_orders"].append([first_run["condition_id"]])
     second_run = {**first_run, "run_id": "run-without-schedule", "trigger_events": [],
                   "block_index": 1, "global_order_index": 1,
-                  "randomization": {**first_run["randomization"], "condition_presentation_index": 2}}
+                  "random_seed": 527888552,
+                  "randomization": {**first_run["randomization"], "condition_presentation_index": 2,
+                                    "stimulus_order_seed": 527888552, "fixation_count_seed": 2048369176,
+                                    "fixation_onset_seed": 626815072}}
     completed["ordered_runs"].append(second_run)
     evidence_runs = completed["acquisition_evidence"]["runs"]
     first_attempts = evidence_runs[0]["attempted_events"]
@@ -897,8 +930,8 @@ def test_completed_studio_cadence_requires_matching_planned_frames(tmp_path, iss
     elif issue == "wrong_code":
         run["trigger_events"][2]["code"] = 56
     else:
-        run["condition_id"] = "unknown"
-        payload["completed_session"]["block_orders"] = [["unknown"]]
+        # The run's schedule is intact, but its condition is absent from this setup.
+        payload["conditions"][0]["condition_id"] = "other"
     payload["display"]["preferred_refresh_hz"] = 60.0
     source.write_text(json.dumps(payload), encoding="utf-8")
 

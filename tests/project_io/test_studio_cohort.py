@@ -40,6 +40,7 @@ def write_source(tmp, source):
 
 @pytest.mark.parametrize("change", [
     None, "block", "short", "duplicate", "gap", "index", "seed", "boolean", "missing seeds",
+    "fixation", "snapshot only", "snapshot seed",
 ])
 def test_visit_reconciles_block_order_and_retained_presentation_numbers(tmp_path, change):
     source = make_source()
@@ -54,9 +55,12 @@ def test_visit_reconciles_block_order_and_retained_presentation_numbers(tmp_path
     }
     runs = visit["runs"]
     runs.append(dict(run, run_id="next"))
-    for index, entry in enumerate(runs, 3):
-        entry.update(presentation_number=index, random_seed=index + 8, randomization={
-            "condition_presentation_index": index, "stimulus_order_seed": index + 8,
+    # Studio algorithm 1 for the third and fourth presentations of "words".
+    schedules = [(1042970159, 699366658, 1009159860), (1344709433, 1535067890, 222455025)]
+    for index, (entry, (stimulus, count, onset)) in enumerate(zip(runs, schedules, strict=True), 3):
+        entry.update(presentation_number=index, random_seed=stimulus, randomization={
+            "condition_presentation_index": index, "stimulus_order_seed": stimulus,
+            "fixation_count_seed": count, "fixation_onset_seed": onset,
             "mode": "new", "algorithm_version": 1, "seeds": dict(seeds),
         })
     if change == "block":
@@ -75,10 +79,16 @@ def test_visit_reconciles_block_order_and_retained_presentation_numbers(tmp_path
         runs[1]["randomization"]["algorithm_version"] = True
     elif change == "missing seeds":
         del meta["randomization_seeds"]
+    elif change == "fixation":
+        runs[1]["randomization"]["fixation_count_seed"] += 1
+    elif change in ("snapshot only", "snapshot seed"):
+        del visit["session_randomization"]
+        if change == "snapshot seed":
+            runs[0]["randomization"]["fixation_onset_seed"] += 1
     (tmp_path / "P001.bdf").write_bytes(b"synthetic")
     row = review_study(write_source(tmp_path, source), tmp_path).rows[0]
-    assert row.status == ("exception" if change else "clear")
-    if change:
+    assert row.status == ("clear" if change in (None, "snapshot only") else "exception")
+    if row.status == "exception":
         assert "Studio" in row.problem
 
 
