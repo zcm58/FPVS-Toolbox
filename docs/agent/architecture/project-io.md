@@ -444,6 +444,12 @@ the analysis frequencies and recording decision intact. These rates describe
 the compiled frame schedule
 in display time. They do not measure panel light, BDF timing, or an EEG sample clock.
 
+For Brain Products visits that include a recorder sampling rate, review compares
+it with the selected BrainVision header. **Check rate** keeps a new mismatch
+out of bulk confirmation. Verify the file and any resampling before selecting
+it individually. The header still owns the saved sample grid. The comparison
+does not change an earlier match or the analysis target.
+
 The importer retains relevant source fields in the new project at
 `.fpvs_imports/studio/<source-sha256>.json`. The `tools.studio_import` receipt in
 `project.json` records its portable relative path, source filename/digest,

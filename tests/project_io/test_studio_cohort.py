@@ -372,6 +372,45 @@ def _write_brainvision_recording(header):
     data.write_bytes(bytes(40))
 
 
+@pytest.mark.parametrize("suffix", [".vhdr", ".bvrh"])
+@pytest.mark.parametrize("configured", [500, 1000, None])
+def test_brainvision_review_separates_studio_and_saved_sampling_rates(tmp_path, suffix, configured):
+    from tests.test_brain_products_reader import _write_bvcdf, _write_bvrf
+
+    source = make_source()
+    source["visits"] = source["visits"][:1]
+    _set_brainvision_cap(source, 0, "recorded")
+    visit, = source["visits"]
+    visit["recording"]["brainproducts_sampling_rate_hz"] = configured
+    raw = tmp_path / "eeg"
+    raw.mkdir()
+    if suffix == ".vhdr":
+        header, _ = _write_bvcdf(raw)
+        header.rename(raw / "P001.vhdr")
+    else:
+        _write_bvrf(raw)
+        for member in raw.glob("recording.*"):
+            member.rename(raw / f"P001{member.suffix}")
+    imported = write_source(tmp_path, source)
+    review = review_study(imported, raw)
+    row, = review.rows
+    name, = row.candidates
+    assert row.status == ("check_rate" if configured == 500 else "clear")
+    note = review.rate_warning(row.visit, name)
+    if configured == 500:
+        assert "500 Hz" in note and "1000 Hz" in note and name in note
+    else:
+        assert not note
+    project = commit_study_review(
+        tmp_path / "projects", imported, review, decisions={"exec-1": ("matched", name)},
+        omissions={}, versions=[visit["protocol_version_id"]], hardware="brain_products",
+    )
+    assert project.preprocessing["downsample"] == 256
+    retained = review_study(imported, raw, project)
+    assert retained.rows[0].status == "matched"
+    assert retained.rate_warning(row.visit, name) == note
+
+
 @pytest.mark.parametrize("shared", ["bdf", "brainvision"])
 def test_one_physical_signal_cannot_be_selected_twice_even_under_different_names(tmp_path, shared):
     source = make_source()

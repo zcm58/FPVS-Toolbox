@@ -99,6 +99,34 @@ def test_long_visit_details_scroll_without_displacing_the_roster_or_actions(qtbo
     assert "Words" in detail.toPlainText() and detail.verticalScrollBar().value() == 0
 
 
+def test_saved_rate_conflict_needs_a_separate_recording_choice(qtbot, tmp_path, monkeypatch):
+    from PySide6.QtWidgets import QFileDialog, QPlainTextEdit
+
+    rows = tuple(
+        ReviewRow({"visit_id": name, "participant_number": name, "participant_session_number": 1,
+                   "recording": {"selected_backend": "brainproducts_triggerbox",
+                                 "brainproducts_sampling_rate_hz": 1000}},
+                  {}, (name,), status, "new", "")
+        for name, status in (("A.vhdr", "check_rate"), ("B.vhdr", "clear"))
+    )
+    rates = {"A.vhdr": 500, "B.vhdr": 1000, "extra.vhdr": 250}
+    review = StudyReview(rows, {name: {} for name in rates}, {}, tmp_path, None, {}, sampling_rates=rates)
+    dialog = StudioCohortReview(SimpleNamespace(project_title="Study"), review)
+    qtbot.addWidget(dialog)
+    dialog.show()
+    qtbot.waitExposed(dialog)
+    dialog.bulk.click()
+    assert dialog.decisions["B.vhdr"].currentData() == ("matched", "B.vhdr")
+    choice = dialog.decisions["A.vhdr"]
+    assert choice.currentData() is None
+    assert "500 Hz" in dialog.findChild(QPlainTextEdit).toPlainText()
+    monkeypatch.setattr(QFileDialog, "getOpenFileName", lambda *_: (str(tmp_path / "extra.vhdr"), ""))
+    choice.setCurrentIndex(choice.findData("choose_file"))
+    choice.activated.emit(choice.currentIndex())
+    assert choice.currentData() == ("matched", "extra.vhdr")
+    assert "250 Hz" in dialog.feedback.text() and "1000 Hz" in dialog.feedback.text()
+
+
 def test_clear_visit_with_non_nominal_timing_stays_visible_during_review(qtbot, tmp_path):
     from PySide6.QtWidgets import QPlainTextEdit
 

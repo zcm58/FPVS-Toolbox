@@ -118,6 +118,14 @@ class StudioCohortReview(AppDialog):
             if review.prior and row.change != "unchanged":
                 information = f"{row.change} · {information}"
             difference = row.cadence_difference
+            known = dict.fromkeys((*row.candidates, row.previous.get("raw_file")))
+            rate_notes = [
+                note for name in known if name in review.files and not row.problem
+                and (row.status != "matched" or name == row.previous.get("raw_file"))
+                and (note := review.rate_warning(v, name))
+            ]
+            if rate_notes and row.status == "matched":
+                information = f"Check rate · {information}"
             timing = ""
             if difference:
                 if information == "Clear":
@@ -148,7 +156,7 @@ class StudioCohortReview(AppDialog):
             refresh = v.get("compiled_refresh_hz")
             refresh_label = f"{refresh:g} Hz" if isinstance(refresh, (float, int)) else "Refresh rate unavailable"
             self.details[index] = "\n".join(filter(None, (
-                row.problem, assignment_reason, f"{hardware} · {refresh_label}", timing,
+                row.problem, assignment_reason, f"{hardware} · {refresh_label}", timing, *rate_notes,
                 *(
                     f"{'Early stop' if marker['code'] == 58 else 'Linked restart'} "
                     f"({marker['code']}) · {'sent by Studio' if marker['status'] == 'sent' else 'send failed'}"
@@ -163,7 +171,6 @@ class StudioCohortReview(AppDialog):
             choice.addItem("Choose a recording or defer…", None)
             choice.addItem("Awaiting EEG", ("awaiting_eeg", None))
             if not row.problem:
-                known = dict.fromkeys((*row.candidates, row.previous.get("raw_file")))
                 for name in known:
                     if name in review.files:
                         choice.addItem(name, ("matched", name))
@@ -171,7 +178,7 @@ class StudioCohortReview(AppDialog):
                 choice.currentIndexChanged.connect(
                     lambda index, box=choice: self._remember_recording(box, index)
                 )
-                choice.activated.connect(lambda _, box=choice: self._choose_recording(box))
+                choice.activated.connect(lambda _, box=choice, visit=v: self._choose_recording(box, visit))
             if row.status == "excluded":
                 choice.addItem("Excluded after QC", ("excluded", None))
             self.table.setCellWidget(index, 4, choice)
@@ -182,7 +189,7 @@ class StudioCohortReview(AppDialog):
                 choice.setCurrentIndex(choice.findText(label))
             if row.status == "clear":
                 self.clear_rows[key] = row.candidates[0]
-            if row.status in {"clear", "matched", "excluded"} and not difference:
+            if row.status in {"clear", "matched", "excluded"} and not difference and not rate_notes:
                 self.full_only.append(index)
             elif first_exception is None:
                 first_exception = index
@@ -300,8 +307,10 @@ class StudioCohortReview(AppDialog):
         if choice.currentData() != "choose_file":
             self._recording_indices[choice] = index
 
-    def _choose_recording(self, choice):
+    def _choose_recording(self, choice, visit):
         if choice.currentData() != "choose_file":
+            decision, name = choice.currentData() or (None, None)
+            self.feedback.setText(self.review.rate_warning(visit, name) if decision == "matched" else "")
             return
         # The picker is an action. Keep the prior decision until its replacement is valid.
         choice.setCurrentIndex(self._recording_indices.get(choice, 0))
@@ -324,7 +333,7 @@ class StudioCohortReview(AppDialog):
         if choice.findText(name) < 0:
             choice.insertItem(choice.count() - 1, name, ("matched", name))
         choice.setCurrentIndex(choice.findText(name))
-        self.feedback.clear()
+        self.feedback.setText(self.review.rate_warning(visit, name))
 
     def _confirm_clear(self):
         for key, name in self.clear_rows.items():

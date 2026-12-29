@@ -346,6 +346,24 @@ class StudyReview:
     existing_root: Path | None = None
     signal_ids: dict = field(default_factory=dict)
     header_sha256: str = ""
+    sampling_rates: dict[str, float] = field(default_factory=dict)
+
+    def rate_warning(self, visit: Mapping, name: str) -> str:
+        return _rate_warning(visit, name, self.sampling_rates)
+
+
+def _configured_rate(visit):
+    if _hardware(visit) == "brain_products":
+        return visit["recording"].get("brainproducts_sampling_rate_hz")
+    return None
+
+
+def _rate_warning(visit, name, rates):
+    configured, saved = _configured_rate(visit), rates.get(name)
+    if configured is None or saved is None or math.isclose(configured, saved, rel_tol=1e-9):
+        return ""
+    return (f"Studio was configured for {configured:g} Hz. {name} records {saved:g} Hz. "
+            "Check the recording and any resampling before matching this visit.")
 
 
 def _review_header_digest(source: Mapping) -> str:
@@ -369,8 +387,9 @@ def _reviewed_visit_hashes(rows: tuple[ReviewRow, ...], revision: str) -> list[s
     return hashes
 
 
-def _recording_inventory(folder: Path, *, hash_names: set[str] | None = None):
-    files, unreadable, signal_ids = {}, {}, {}
+def _recording_inventory(folder: Path, visits, *, hash_names: set[str] | None = None):
+    files, unreadable, signal_ids, rates = {}, {}, {}, {}
+    check_rates = any(_configured_rate(visit) is not None for visit in visits)
     for path in sorted(folder.rglob("*")):
         if not is_eeg_recording_file(path) or not path.is_file():
             continue
@@ -387,6 +406,9 @@ def _recording_inventory(folder: Path, *, hash_names: set[str] | None = None):
             else:
                 components = companion_identity(path)
             if components:
+                if check_rates and path.suffix.lower() in {".vhdr", ".bvrh"}:
+                    from Main_App.io.brain_products import read_sampling_rate
+                    rates[name] = read_sampling_rate(path)
                 header = components["recording_sources"][0]
                 identity = [header["size"], header["mtime_ns"]]
                 signal = Path(components["recording_sources"][1]["path"])
@@ -402,7 +424,7 @@ def _recording_inventory(folder: Path, *, hash_names: set[str] | None = None):
             unreadable[name] = str(exc)
             continue
         files[name] = {"file_identity": identity, **components}
-    return files, unreadable, signal_ids
+    return files, unreadable, signal_ids, rates
 
 
 def _same_reviewed_recording(visit: Mapping, files: Mapping) -> bool:
@@ -460,12 +482,12 @@ def review_study(imported, folder: Path, existing=None, *, hardware: str | None 
         if (source["roster_sequence"] < previous["roster_sequence"] or
                 source["roster_sequence"] == previous["roster_sequence"] and source["roster_revision"] != previous["roster_revision"]):
             raise ValueError("This handoff predates or conflicts with the accepted roster. Export the latest study.")
-    files, unreadable, signal_ids = _recording_inventory(folder)
+    visits = source["visits"]
+    files, unreadable, signal_ids, rates = _recording_inventory(folder, visits)
     signal_counts = Counter(signal_ids.values())
     by_pid: dict[str, list[str]] = {}
     for name in files:
         by_pid.setdefault(_pid(infer_raw_participant_id(name)), []).append(name)
-    visits = source["visits"]
     counts = Counter(_pid(v["participant_number"]) for v in visits)
     prior_visits = previous.get("visits", {})
     matched_signals = Counter(signal_ids[v["raw_file"]] for v in prior_visits.values()
@@ -506,6 +528,9 @@ def review_study(imported, folder: Path, existing=None, *, hardware: str | None 
                     methods[method_key] = _method(setup, platform), {c["condition_id"]: c for c in setup["conditions"]}
                 (event_map, _, oddball), conditions = methods[method_key]
                 selection = _visit_selection(source, visit)
+                configured = _configured_rate(visit)
+                if configured is not None and (type(configured) is not int or configured <= 0):
+                    raise ValueError("Invalid Brain Products sampling rate in the Studio visit.")
                 for run in visit["runs"]:
                     _validate_run_evidence(
                         run, event_map[run["condition_name"].strip()], oddball, conditions[run["condition_id"]],
@@ -531,7 +556,7 @@ def review_study(imported, folder: Path, existing=None, *, hardware: str | None 
         elif prior.get("decision") == "matched" and not stable_match:
             status = "reconfirm_recording"
         elif len(candidates) == 1 and counts[pid] == 1 and signal_counts[signal_ids[candidates[0]]] == 1:
-            status = "clear"
+            status = "check_rate" if _rate_warning(visit, candidates[0], rates) else "clear"
         else:
             status = "ambiguous" if candidates else "missing"
         difference = None if reason else studio_visit_cadence_difference(source["setups"][visit["setup_id"]], visit)
@@ -541,7 +566,7 @@ def review_study(imported, folder: Path, existing=None, *, hardware: str | None 
         row.get("in_source_roster", True) or key in overlapping or _retained_recording_needs_review(row, files, same_folder))}
     return StudyReview(tuple(rows), files, omitted, folder, baseline, previous, unreadable,
                        imported.source_sha256, existing.project_root if existing is not None else None, signal_ids,
-                       _review_header_digest(source))
+                       _review_header_digest(source), rates)
 
 
 def _hardware(visit):
@@ -723,7 +748,7 @@ def commit_study_review(projects_root, imported, review, *, decisions, omissions
     present = {row.visit.get("visit_id") for row in review.rows}
     hash_names.update(visit["raw_file"] for key, visit in review.prior.get("visits", {}).items()
                       if key not in present and visit["decision"] == "matched" and omissions.get(key) != "archive")
-    files, _, signal_ids = _recording_inventory(review.folder, hash_names=hash_names)
+    files, _, signal_ids, _ = _recording_inventory(review.folder, imported.provenance["visits"], hash_names=hash_names)
     if files.keys() != review.files.keys() or any(signal_ids.get(k) != review.signal_ids.get(k) for k in hash_names) or any(
         any(review.files[name].get(k) != v for k, v in current.items()) for name, current in files.items()
     ):
