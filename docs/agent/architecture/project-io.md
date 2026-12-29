@@ -642,6 +642,10 @@ and the approved BDF file identity or BrainVision component hashes. A match
 on participant, session and path alone can refer to an older run. Keep this
 check usable offline. Bind completion to the reviewed visit and preserve
 explicit exclusions made before loading EEG when every cell was excluded.
+The batch fingerprint covers the full design. A reviewed Studio recording's
+reuse check covers its own registration, session, source and file assignments
+along with shared analysis settings. Adding a participant or another session
+does not by itself require preprocessing unchanged visits again.
 
 Studio receipts and previous workbooks use regular files under
 `.fpvs_imports/studio`. Each parent must resolve within the project.

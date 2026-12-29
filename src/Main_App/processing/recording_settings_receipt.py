@@ -66,8 +66,17 @@ def recording_settings_receipts(payload: Mapping, files: Sequence[RawFileInfo]) 
         if section == "settings":
             review = {key: local.pop(key) for key in _REVIEW_OWNERS if key in local}
         common[section] = local
-    # A different acquisition design or condition schema is deliberately included
-    # in the common identity until the per-record interpretation can be proven.
+    # Studio binds each file to a reviewed visit. Roster growth changes the
+    # batch hash, but only that visit's acquisition design governs its signal.
+    design = None
+    routes = {}
+    if "project_recording_design" in common and files and all(info.studio_order is not None for info in files):
+        design = common.pop("project_recording_design")
+        settings = common["settings"]
+        for key in _AFTER_PLAN_FIELDS:
+            if key.endswith("_by_file") and isinstance(settings.get(key), Mapping):
+                for filename, value in settings.pop(key).items():
+                    routes.setdefault(str(filename).casefold(), []).append((key, filename, value))
     shared_digest = fingerprint_digest(common)
     receipts = {}
     for info in files:
@@ -83,10 +92,19 @@ def recording_settings_receipts(payload: Mapping, files: Sequence[RawFileInfo]) 
             if decision:
                 selections[section].update(decision)
         source_path = Path(info.path)
-        path = {
-            str(source_path.resolve()).casefold(), str(source_path).casefold(),
-            source_path.name.casefold(), *recording,
-        }
+        path = {str(source_path).casefold(), source_path.name.casefold(), *recording}
+        if design is None:
+            path.add(str(source_path.resolve()).casefold())
+        else:
+            # Studio discovery already resolved the path against the approved source.
+            row = design["recordings"][info.processing_id]
+            selections["project_recording_design"] = {
+                "recording": row, "session": design["sessions"][row["session_id"]],
+                "source": design["recording_sources"][row["source_id"]],
+            }
+            for owner in path:
+                for key, filename, value in routes.get(owner, ()):
+                    selections["settings"].setdefault(key, {})[filename] = value
         owners = {"path": path, "participant": participant, "recording": recording}
         review_digests = {}
         for key, value in review.items():

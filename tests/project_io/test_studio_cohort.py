@@ -1184,6 +1184,47 @@ def test_method_gates_and_double_mixed_version_confirmation(tmp_path):
         commit_study_review(tmp_path / "projects", incompatible, review, existing=project, warnings=(True, True), **options)
 
 
+@pytest.mark.parametrize("worker_maps", [False, True])
+def test_studio_added_session_keeps_unchanged_recording_settings(tmp_path, worker_maps):
+    from Main_App.processing.processing_ledger import classify_processing_inputs
+    from Main_App.processing.recording_discovery import prepare_batch_file_infos
+
+    source = make_source()
+    source["visits"][-1].update(participant_number="001", participant_session_number=2)
+    imported = write_source(tmp_path, source)
+    raw = tmp_path / "raw"
+    raw.mkdir()
+    decisions = {}
+    for n, visit in enumerate(source["visits"]):
+        name = f"P{visit['participant_number']}_V{visit['participant_session_number']}.bdf"
+        (raw / name).write_bytes(bytes([n]))
+        decisions[visit["visit_id"]] = ("matched", name) if n < 2 else ("awaiting_eeg", None)
+    options = dict(versions=[visit["protocol_version_id"]], hardware="biosemi", omissions={}, decisions=decisions)
+
+    def settings(project, *, rename=None):
+        infos = prepare_batch_file_infos(project)
+        requested = {**project.preprocessing, "frequency_protocol": project.frequency_protocol.to_manifest()}
+        if worker_maps:
+            requested["_fpvs_recording_id_by_file"] = {
+                str(i.path): "different" if i.processing_id == rename else i.recording_id for i in infos
+            }
+        return classify_processing_inputs(project, infos, requested, project.event_map)
+
+    first = commit_study_review(tmp_path, imported, review_study(imported, raw), **options)
+    original = settings(first)
+    decisions[visit["visit_id"]] = ("matched", name)
+    expanded = commit_study_review(tmp_path, imported, review_study(imported, raw, first), existing=first, **options)
+    updated = settings(expanded)
+    assert original.fingerprint != updated.fingerprint
+    assert len(original.states) == 2 and len(updated.states) == 3
+    for key, receipt in original.recording_settings.items():
+        assert updated.recording_settings[key] == receipt
+    if worker_maps:
+        assert settings(expanded, rename=key).recording_settings[key] != receipt
+    expanded.recordings[key]["days_from_baseline"] = 7
+    assert settings(expanded).recording_settings[key] != receipt
+
+
 def test_twenty_then_twenty_one_preserves_prior_workbook_and_requires_a_new_release(tmp_path, monkeypatch):
     from Main_App.processing import artifact_freshness, roi_coverage
     from Main_App.projects.manifest_store import project_manifest_transaction
