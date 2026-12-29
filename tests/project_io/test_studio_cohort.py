@@ -329,6 +329,8 @@ def test_confirm_parses_a_shared_setup_once_per_review(tmp_path, monkeypatch, ma
 
 
 def test_recording_order_binds_preflight_and_reuse_to_each_approved_visit(tmp_path):
+    from dataclasses import replace
+
     import numpy as np
     from Main_App.io.eeg_geometry import BIOSEMI64_CHANNELS
     from Main_App.processing.analysis_spans import read_source_analysis_span_plan
@@ -381,6 +383,11 @@ def test_recording_order_binds_preflight_and_reuse_to_each_approved_visit(tmp_pa
         receipts[pid] = {"studio_visit_sha256": plan["studio_visit_sha256"]}
         assert entry_matches_studio_approval({}, infos[pid], receipts[pid])
         assert not entry_matches_studio_approval({}, infos[pid], {})
+
+    second = infos["002"]
+    restart = replace(second.studio_order, linked_restart=True)
+    missing, _ = check(project, [replace(second, studio_order=restart)])
+    assert "Studio restart (59)" in missing["002"].load_error
 
     source["visits"][0]["runs"].reverse()
     source["roster_sequence"] += 1
@@ -1527,6 +1534,8 @@ def test_reviewed_relocation_keeps_deferred_ownership_and_locks(tmp_path, locked
 
 
 def test_cohort_stop_and_linked_restart_are_separate_from_run_markers(tmp_path):
+    from Main_App.projects.studio_cohort import reviewed_visit_order
+
     source = make_source()
     first, second = source["visits"][:2]
     first.update(state="aborted", issues=["incomplete"])
@@ -1541,6 +1550,21 @@ def test_cohort_stop_and_linked_restart_are_separate_from_run_markers(tmp_path):
     review = review_study(imported, raw)
     assert review.rows[0].status == "exception" and not review.rows[1].problem
     assert review.rows[1].visit["session_markers"][0]["code"] == 59
+    row = {"condition_start_codes": [1], "evidence_sha256": digest(second),
+           "session_markers": second["session_markers"]}
+    order = reviewed_visit_order({"visits": {"second": row}}, "second")
+    plan = {"occurrences": [{"onset_sample": 10}]}
+    restart = {"code": 59, "sample": 1}
+    order.check_session_markers({**plan, "session_markers": [restart]})
+    for markers in ([], [restart, restart], [dict(restart, sample=10)], [dict(restart, sample=11)],
+                    [dict(restart, code=58)], [restart, {"code": 58, "sample": 12}]):
+        with pytest.raises(ValueError, match="Studio restart"):
+            order.check_session_markers({**plan, "session_markers": markers})
+    del row["session_markers"]
+    ordinary = reviewed_visit_order({"visits": {"second": row}}, "second")
+    ordinary.check_session_markers(plan)
+    with pytest.raises(ValueError, match="Unexpected Studio stop"):
+        ordinary.check_session_markers({**plan, "session_markers": [restart]})
     second["session_markers"][0]["status"] = "error"
     with pytest.raises(ValueError, match="session marker"):
         write_source(tmp_path, source)

@@ -1915,6 +1915,8 @@ def _scan_one_preflight_file_v2(
                 "session_label": session_label,
             },
         )
+        if order is not None:
+            order.check_session_markers(event_plan.marker_integrity_plan)
         _record_timing("events_and_plan", event_started)
         event_plan_payload = event_plan.to_payload(studio_visit_sha256=order.evidence_sha256 if order else None)
         if not event_plan.spans:

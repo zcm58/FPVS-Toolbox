@@ -405,6 +405,10 @@ identity for 59. Only a successful 59 can appear on a completed visit.
 A failed write remains unresolved. A missing marker cannot prove a clean
 finish. The Unicorn comparison includes these attempts on the correct sides
 of the run events. No UTC timestamp establishes an EEG sample or delivery.
+For a matched study visit, preflight and processing check the recording's
+session markers. A completed continuation with a recorded restart needs
+one 59 before the first condition. A completed ordinary visit must have
+neither boundary. Confirm the recording assignment on any mismatch.
 
 Keep incomplete visits separate as exceptions even when a later visit
 finishes. Run `state` covers playback. When present, `completion_status` must

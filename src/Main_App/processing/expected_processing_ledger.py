@@ -1883,6 +1883,8 @@ def build_expected_recording_condition_plan(
                     f"Check the Studio visit order for {raw_path.name} in preflight again."
                 )
             try:
+                if order is not None:
+                    order.check_session_markers(event_plan.get("marker_integrity_plan"))
                 validate_configured_condition_exclusions(
                     event_plan, settings=planning_settings or {},
                     participant_id=state.info.subject_id,

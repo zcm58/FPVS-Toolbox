@@ -727,6 +727,19 @@ class StudioVisitOrder:
     evidence_sha256: str
     codes: tuple[int, ...]
     archive: str | None = None
+    linked_restart: bool = False
+
+    def check_session_markers(self, plan: Mapping | None) -> None:
+        """A completed continuation starts a new recording with one restart."""
+        if not isinstance(plan, Mapping):
+            raise ValueError("Check the Studio recording in preflight again. Its marker plan is missing.")
+        markers = plan.get("session_markers", ())
+        if self.linked_restart:
+            if (len(markers) != 1 or markers[0]["code"] != 59 or not plan.get("occurrences")
+                    or markers[0]["sample"] >= plan["occurrences"][0]["onset_sample"]):
+                raise ValueError("Expected one Studio restart (59) before the first condition. Check the visit assignment.")
+        elif markers:
+            raise ValueError("Unexpected Studio stop or restart in a completed visit. Check the recording assignment.")
 
 
 def reviewed_visit_order(state: Mapping, key: str) -> StudioVisitOrder:
@@ -735,18 +748,24 @@ def reviewed_visit_order(state: Mapping, key: str) -> StudioVisitOrder:
     evidence = row.get("evidence_sha256")
     if not isinstance(evidence, str) or not _SHA.fullmatch(evidence):
         raise ValueError("Invalid Studio visit fingerprint. Review the study handoff again.")
+    markers = row.get("session_markers", [])
+    if not isinstance(markers, list) or (markers and (
+        len(markers) != 1 or not isinstance(markers[0], Mapping)
+        or markers[0].get("code") != 59 or markers[0].get("status") != "sent"
+    )):
+        raise ValueError("Invalid Studio session markers for a completed visit. Review the study handoff again.")
     if "condition_start_codes" in row:
         codes = row["condition_start_codes"]
         if not isinstance(codes, list) or not codes or any(type(c) is not int or c <= 0 for c in codes):
             raise ValueError("Invalid Studio condition order. Review the study handoff again.")
-        return StudioVisitOrder(evidence, tuple(codes))
+        return StudioVisitOrder(evidence, tuple(codes), linked_restart=bool(markers))
     # A retained visit may only be present in a previous roster.
     for receipt in (state, *reversed(state.get("history", ()))):
         original = receipt["visits"].get(key, {})
         source = receipt.get("source_sha256")
         if (original.get("in_source_roster", True) and original.get("evidence_sha256") == evidence
                 and isinstance(source, str) and _SHA.fullmatch(source)):
-            return StudioVisitOrder(evidence, (), source)
+            return StudioVisitOrder(evidence, (), source, linked_restart=bool(markers))
     raise ValueError("Cannot locate the approved Studio visit. Review the study handoff again.")
 
 
