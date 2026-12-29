@@ -46,6 +46,28 @@ def test_manual_version_and_reason_are_shown_without_enabling_eeg_matching(qtbot
     assert dialog.decisions["partial"].findText("Choose another EEG recording…") == -1
 
 
+def test_unreadable_recording_keeps_its_own_details_with_or_without_omissions(qtbot, tmp_path):
+    from PySide6.QtWidgets import QPlainTextEdit
+
+    visit = {"visit_id": "new", "participant_number": "002", "participant_session_number": 1}
+    row = ReviewRow(visit, {}, ("P002.bdf",), "clear", "new", "")
+    previous = {"participant_number": "001", "participant_session_number": 1,
+                "manual_version_assignment": {"version_label": "Pilot", "reason": "Earlier session"}}
+    for omitted in ({}, {"previous": previous}):
+        review = StudyReview((row,), {"P002.bdf": {}}, omitted, tmp_path, None, {},
+                             unreadable={"P003.vhdr": "Missing signal file"})
+        dialog = StudioCohortReview(SimpleNamespace(project_title="Study"), review)
+        qtbot.addWidget(dialog)
+        dialog.show()
+        qtbot.waitExposed(dialog)
+        detail = dialog.findChild(QPlainTextEdit)
+        if omitted:
+            assert "Earlier session" in detail.toPlainText()
+            dialog.table.setCurrentCell(2, 4)
+        assert detail.toPlainText() == "Missing signal file"
+        dialog.close()
+
+
 def test_long_visit_details_scroll_without_displacing_the_roster_or_actions(qtbot, tmp_path):
     from PySide6.QtWidgets import QPlainTextEdit, QPushButton
 

@@ -189,6 +189,7 @@ class StudioCohortReview(AppDialog):
         for key, entry in review.omitted.items():
             index = self._row(entry["participant_number"], entry.get("participant_session_number"),
                               _version_text(entry), "Omitted from revision")
+            self.details[index] = _assignment_reason(entry)
             choice = QComboBox(self.table)
             choice.setAccessibleName(f"Decision for omitted visit {entry.get('participant_session_number')} of {entry['participant_number']}")
             choice.addItem("Resolve discrepancy…", None)
@@ -205,7 +206,9 @@ class StudioCohortReview(AppDialog):
         for name, problem in review.unreadable.items():
             index = self._row("", "", "", "Unreadable recording")
             self.table.setItem(index, 4, QTableWidgetItem(name))
-            self.details[index] = "\n".join(filter(None, (problem, _assignment_reason(entry))))
+            self.details[index] = problem
+            if first_exception is None:
+                first_exception = index
         self.full.toggled.connect(self._show_full)
         self.full.setChecked(first_exception is None)
         self.full.setVisible(bool(self.full_only and first_exception is not None))
