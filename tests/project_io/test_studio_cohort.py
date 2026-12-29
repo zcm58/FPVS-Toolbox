@@ -188,6 +188,33 @@ def test_cohort_checks_full_fixation_log_beside_compact_markers(tmp_path, fault)
         assert "marker" in row.problem and row.status != "clear"
 
 
+def test_strict_timing_issue_requires_review_of_the_changed_visit(tmp_path):
+    source = make_source()
+    raw = tmp_path / "eeg"
+    raw.mkdir()
+    for name in ("P001.bdf", "P002.bdf"):
+        (raw / name).write_bytes(b"synthetic")
+    original = write_source(tmp_path, source)
+    options = dict(omissions={}, versions=[source["visits"][0]["protocol_version_id"]], hardware="biosemi")
+    decisions = {"exec-1": ("matched", "P001.bdf"), "exec-2": ("matched", "P002.bdf"),
+                 "exec-3": ("awaiting_eeg", None)}
+    project = commit_study_review(
+        tmp_path, original, review_study(original, raw), decisions=decisions, **options,
+    )
+    source["roster_sequence"] += 1
+    source["visits"][1]["issues"] = ["timing_qc_strict_violation"]
+    revised = write_source(tmp_path, source)
+    review = review_study(revised, raw, project)
+    first, second, _ = review.rows
+    assert first.status == "matched" and second.status == "exception"
+    assert "strict timing" in second.problem and "session_condition_history.csv" in second.problem
+    with pytest.raises(ValueError, match="compatible evidence"):
+        commit_study_review(tmp_path, revised, review, decisions=decisions, existing=project, **options)
+    decisions["exec-2"] = ("awaiting_eeg", None)
+    updated = commit_study_review(tmp_path, revised, review, decisions=decisions, existing=project, **options)
+    assert selected_recording_ids(updated.manifest) == {first.previous["recording_id"]}
+
+
 def test_manually_assigned_visit_stays_an_exception_and_retains_its_reason(tmp_path):
     from Main_App.projects.project import Project
 

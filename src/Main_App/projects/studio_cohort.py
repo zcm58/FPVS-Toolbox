@@ -630,7 +630,12 @@ def review_study(imported, folder: Path, existing=None, *, hardware: str | None 
             change = "additional visit" if visit["participant_number"] in prior_people else "new participant"
         reason = ""
         notice = ""
-        if not visit.get("setup_id") or not visit.get("participant_session_number") or visit["state"] != "completed" or visit["issues"]:
+        if "timing_qc_strict_violation" in visit["issues"]:
+            reason = (
+                "Studio flagged a strict timing violation. Review the affected run "
+                "in the session summary or session_condition_history.csv."
+            )
+        elif not visit.get("setup_id") or not visit.get("participant_session_number") or visit["state"] != "completed" or visit["issues"]:
             reason = "Incomplete or unverified as-run evidence"
         elif not re.fullmatch("[A-Za-z0-9][A-Za-z0-9_-]*", visit["participant_number"]):
             reason = "Unsupported participant identifier"

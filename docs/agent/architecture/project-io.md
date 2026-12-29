@@ -543,6 +543,12 @@ an exact match to an older Unicorn approval on the 256 Hz grid permits
 updating its automatic window. Manual cycle choices remain in force.
 Changing an existing project's cap requires an explicit decision.
 
+A visit carrying `timing_qc_strict_violation` needs review even when playback
+completed and all triggers arrived. The whole-study review identifies the issue
+and prevents a match, including reuse of an earlier match. Inspect the affected
+run in Studio's session summary or `logs/session_condition_history.csv`.
+Setup and single-session imports start unbound to any EEG recording.
+
 For both completed sessions and whole-study visits, compare any saved block
 order with the observed condition sequence. Completed session positions are
 zero-based. For an explicit Studio ordering policy, reject adjacent repeats
