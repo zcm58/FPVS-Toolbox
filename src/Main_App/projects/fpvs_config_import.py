@@ -115,7 +115,8 @@ def with_study_roster(imported: FPVSConfigImport, study: Mapping[str, Any]) -> F
 
     platform, selection = study_recording_consensus(study)
     return replace(imported, project_title=study["project_title"], provenance=dict(study),
-                   recording_selection=selection, study_recording_platform=platform)
+                   recording_selection=selection, study_recording_platform=platform,
+                   presentation_cadence={})
 
 
 def _import_setup(payload: Mapping[str, Any], config_path: Path, source_bytes: bytes) -> FPVSConfigImport:
@@ -267,6 +268,11 @@ def _create_imported_project(
         ))
     if input_folder is not None:
         project.input_folder = input_folder
+    if imported.provenance.get("format") == "fpvs-study-handoff":
+        # The first supported setup only seeds the staging project. Cohort
+        # publication records the reviewed versions and the full source roster.
+        project.save()
+        return
     _write_import_provenance(project, imported)
     project.save(updated_tool_namespaces=("studio_import",))
 

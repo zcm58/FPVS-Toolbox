@@ -226,7 +226,7 @@ def test_nonportable_project_title_keeps_its_original_display_name(tmp_path, tit
 
 
 @pytest.mark.parametrize("problem", ["failed", "transport", "duplicate_index", "missing", "frame", "wrong_plan_code",
-                                     "boolean_code", "code_map", "shortened_run", "coincident", "clock_reversal",
+                                     "boolean_code", "code_map", "shortened_run", "coincident", "clock_reversal", "late_start",
                                      "zero_frames", "negative_frames", "boolean_frames", "after_end"])
 def test_contradictory_marker_evidence_cannot_create_a_completed_project(tmp_path, problem):
     source = tmp_path / "completed.fpvsconfig"
@@ -247,6 +247,8 @@ def test_contradictory_marker_evidence_cannot_create_a_completed_project(tmp_pat
         attempts[2]["frame_index"] += 1
     elif problem == "coincident":
         attempts[1]["frame_index"] = planned[1]["frame_index"] = 0
+    elif problem == "late_start":
+        attempts[0]["frame_index"] = planned[0]["frame_index"] = 1
     elif problem == "clock_reversal":
         attempts[2]["time_s"] = attempts[1]["time_s"] / 2
     elif problem == "wrong_plan_code":

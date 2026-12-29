@@ -344,3 +344,18 @@ def test_lost_enrollment_response_reuses_the_same_secure_device_key(released):
     state = read_state(root)
     assert secret[0] not in str(state) and "synthetic-lab-code" not in str(state)
     assert state["pending"] == [] and state["enrollment"]["approval_status"] == "pending"
+
+
+def test_legacy_studio_placeholder_is_unknown_only_on_its_own(released):
+    from Main_App.reporting.electrode_exclusions import electrode_labels
+
+    root, project, cohort, execution, _ = released
+    visit = cohort["visits"][execution]
+    visit["manual_removed_electrodes"] = [" n/a "]
+    manifest, _ = export_reporting_csv(root, reporting_scope(project))
+    assert manifest["electrode_exclusions"]["recordings"][0]["studio_removed_electrodes"] is None
+    assert visit["manual_removed_electrodes"] == [" n/a "]
+    with pytest.raises(ValueError):
+        electrode_labels(["O2", "N/A"])
+    with pytest.raises(ValueError):
+        electrode_labels(["N/A"])

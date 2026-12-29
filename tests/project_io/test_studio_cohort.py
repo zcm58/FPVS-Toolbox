@@ -307,7 +307,7 @@ def test_one_physical_signal_cannot_be_selected_twice_even_under_different_names
 
 @pytest.mark.parametrize("fault", ["second condition code", "failed send", "missing attempt", "different frame",
                                    "out-of-order send", "missing index", "wrong code map", "truncated run",
-                                   "short frame count", "zero frames", "boolean frames", "invalid total",
+                                   "short frame count", "zero frames", "boolean frames", "invalid total", "late start",
                                    "marker after end", "wrong refresh", "invalid refresh", "invalid visit rate", "clean"])
 def test_each_cohort_run_must_agree_with_its_own_condition_and_recorded_sends(tmp_path, fault):
     source = make_source()
@@ -357,6 +357,8 @@ def test_each_cohort_run_must_agree_with_its_own_condition_and_recorded_sends(tm
         runs[1]["attempted_markers"].pop()
     elif fault == "different frame":
         runs[1]["attempted_markers"][1][1] += 1
+    elif fault == "late start":
+        runs[1]["planned_markers"][0][0] = runs[1]["attempted_markers"][0][1] = 1
     elif fault == "out-of-order send":
         runs[1]["attempted_markers"][2][4] = 0
     elif fault == "missing index":
@@ -804,6 +806,34 @@ def test_cohort_review_and_revised_import_keep_history_and_filter_processing(tmp
         review_study(data, raw, project)
 
 
+def test_study_receipt_does_not_claim_the_first_setups_rate_for_another_version(tmp_path):
+    from Main_App.projects.studio_archive import studio_evidence_path
+
+    source = make_source()
+    selected = deepcopy(next(iter(source["setups"].values())))
+    selected["protocol"]["base_hz"] = 7.5
+    selected_id = digest(selected)
+    source["setups"][selected_id] = selected
+    version = str(uuid4())
+    source["visits"][1].update(setup_id=selected_id, protocol_version_id=version)
+    imported = write_source(tmp_path, source)
+    raw = tmp_path / "raw"
+    raw.mkdir()
+    (raw / "P002.bdf").write_bytes(b"synthetic")
+    review = review_study(imported, raw)
+    project = commit_study_review(
+        tmp_path / "projects", imported, review, versions=[version], omissions={}, hardware="biosemi",
+        decisions={r.visit["visit_id"]: ("matched", "P002.bdf") if r.candidates else ("awaiting_eeg", None)
+                   for r in review.rows},
+    )
+    assert project.frequency_protocol.presentation_rate_hz == 7.5
+    tools = project.manifest["tools"]
+    assert "studio_import" not in tools
+    receipt = json.loads(studio_evidence_path(project.project_root, tools["studio_cohort"]["source_sha256"]).read_bytes())
+    assert receipt["handoff"] == source
+    assert "presentation_cadence" not in receipt
+
+
 def test_method_gates_and_double_mixed_version_confirmation(tmp_path):
     source = make_source()
     a = source["visits"][0]["protocol_version_id"]
@@ -1042,6 +1072,55 @@ def test_studio_managed_files_reject_linked_parents(tmp_path, parent):
     with pytest.raises(ValueError, match="must stay inside"):
         archive_reviewed_result(root, root / "not-needed.xlsx", "a" * 64, None)
     assert not list(elsewhere.iterdir())
+
+
+@pytest.mark.parametrize("locked", [False, True])
+@pytest.mark.parametrize("restore", [False, True])
+def test_reviewed_relocation_keeps_deferred_ownership_and_locks(tmp_path, locked, restore):
+    from Main_App.projects.project import Project
+    from Main_App.processing.processing_controller import prepare_batch_files
+
+    source = make_source()
+    source["visits"] = source["visits"][:2]
+    folder = tmp_path / "original"
+    folder.mkdir()
+    for n in (1, 2):
+        (folder / f"P{n:03}.bdf").write_bytes(bytes([n]))
+    imported = write_source(tmp_path, source)
+    decisions = {"exec-1": ("matched", "P001.bdf"), "exec-2": ("matched", "P002.bdf")}
+
+    def commit(folder, current=None):
+        return commit_study_review(
+            tmp_path / "projects", imported, review_study(imported, folder, current),
+            existing=current, decisions=decisions, omissions={},
+            versions=[source["visits"][0]["protocol_version_id"]], hardware="biosemi",
+        )
+
+    project = commit(folder)
+    if locked:
+        project.groups_locked = True
+        project.groups_locked_at = "2026-01-01T00:00:00Z"
+        project.save()
+    decisions["exec-2"] = ("awaiting_eeg", None)
+    project = commit(folder, project)
+    assert len(selected_recording_ids(project.manifest)) == 1
+    if restore:
+        decisions["exec-2"] = ("matched", "P002.bdf")
+    moved = folder.rename(tmp_path / "relocated")
+    project = Project.load(commit(moved, project).project_root)
+    assert project.groups_locked == locked
+    assert {Path(row["raw_file"]).parent for row in project.recordings.values()} == {moved}
+    assert set(prepare_batch_files(project)) == {moved / "P001.bdf"} | (
+        {moved / "P002.bdf"} if restore else set()
+    )
+    assert project.manifest["tools"]["studio_cohort"]["history"][-1]["raw_folder"] == str(folder)
+    if locked:
+        assert project.manifest["groups_lock_fingerprint"]
+        assert project.manifest["recordings_lock_fingerprint"]
+        broken = deepcopy(project.manifest)
+        broken["groups"]["cohort"]["label"] = "Unauthorized change"
+        with pytest.raises(ValueError, match="Locked project group"):
+            Project(project.project_root, broken)
 
 
 def test_cohort_stop_and_linked_restart_are_separate_from_run_markers(tmp_path):

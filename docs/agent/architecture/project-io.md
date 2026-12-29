@@ -367,10 +367,14 @@ execution/participant identity and ordered run/condition identity. This
 transport-neutral identity check is separate from the Unicorn code-order adapter.
 For a run with recorded marker attempts, Toolbox checks the local send status,
 transport, condition and oddball codes, marker order, frames and run length.
+The condition start must be on stream frame zero for the supported FPVS designs.
 It compares those attempts to the compiled schedule when available. Trigger
 indices can continue across conditions and callback times can be absent.
 When present, the completed frame count must be a positive integer. A run
 of N frames ends at frame N − 1. Older handoffs may omit the count.
+For a historical completed-session summary, Studio can also write an empty
+code map, zero planned events and an empty attempt list together. This records
+no send log. A retained frame schedule alone cannot confirm delivery.
 
 Studio reserves 58 (early stop) and 59 (linked restart). An optional ordered
 `session_markers` array travels with the acquisition receipt, completed-session
@@ -499,7 +503,10 @@ Cohorts with only EGI or ANT marker recordings direct the operator to the MFF
 or CNT diagnostic. In a mixed cohort, those visits can be deferred while the
 supported recordings continue through review.
 The `tools.studio_cohort` manifest namespace records the reviewed membership,
-version choice and older receipts. Canonical recording IDs identify
+version choice and older receipts. A new study keeps its complete roster and
+per-visit setup references without a separate `studio_import` receipt for
+the first available setup. That setup can belong to an unselected version.
+Canonical recording IDs identify
 processing inputs and downstream workbooks. Explicitly reviewed source
 folders can contain several visits. Filename-based registration retains its
 existing distinct group/visit-folder rules.
@@ -530,6 +537,11 @@ approvals without this identity need a fresh match. BIDS admission separately
 hashes the complete source when reading or reusing a dataset.
 If the EEG folder moves, reconfirm the files in the new folder. Toolbox
 relocates cohort-owned registrations and preserves their earlier receipts.
+A deferred registration must trace back to a matching approval in the same
+study. Moving the folder leaves it deferred. For locked projects the group
+and recording locks cover the reviewed folder change. Unrelated registrations
+still block relocation. Results exports treat a lone legacy Studio `N/A`
+electrode entry as unknown and reject it alongside named electrodes.
 An omitted visit whose file changed or disappeared must be archived or
 reintroduced for review before it can be included again.
 BrainVision approvals include file metadata and SHA-256 for the header,

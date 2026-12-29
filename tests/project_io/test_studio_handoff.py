@@ -185,6 +185,29 @@ def test_completed_identity_and_electrode_states_are_preserved_unbound(handoff, 
     assert "participants" not in result
 
 
+def test_studio_summary_without_a_marker_log_keeps_the_plan_unbound(handoff):
+    completed = _completion(handoff)
+    completed["ordered_runs"][0]["trigger_events"] = [
+        {"frame_index": 0, "code": 1, "label": "condition_start"},
+        {"frame_index": 40, "code": 55, "label": "oddball_onset"},
+    ]
+    run = completed["acquisition_evidence"]["runs"][0]
+    run.update(code_map=[], planned_event_count=0, attempted_events=[])
+    assert normalize_studio_handoff(handoff) == handoff
+
+
+@pytest.mark.parametrize("partial", [
+    {"planned_event_count": False}, {"planned_event_count": 2}, {"attempted_events": [{}]},
+    {"code_map": [{"code": 1, "label": "condition_start"}]}, {"completed_frames": 0},
+])
+def test_partial_marker_logs_are_not_historical_summaries(handoff, partial):
+    run = _completion(handoff)["acquisition_evidence"]["runs"][0]
+    run.update(code_map=[], planned_event_count=0, attempted_events=[])
+    run.update(partial)
+    with pytest.raises(ValueError, match="marker"):
+        normalize_studio_handoff(handoff)
+
+
 def test_active_three_retains_its_serial_transport(handoff):
     completed = _completion(handoff)
     handoff["recording"] = {"recording_backend": "biosemi_active_three"}

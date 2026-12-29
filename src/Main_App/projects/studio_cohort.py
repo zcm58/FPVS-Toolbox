@@ -234,6 +234,7 @@ def _validate_run_markers(run, condition_code, oddball_code, condition, compiled
                 frame, code, label = marker
             # Both sequences must use the captured role and code at each position.
             if (type(frame) is not int or frame <= last_frame or type(code) is not int
+                    or (i == 0 and frame != 0)
                     or label != ("oddball_onset" if i else "condition_start")
                     or code != (oddball_code if i else condition_code)):
                 raise ValueError(f"{problem} has a {key} entry inconsistent with the captured condition.")
@@ -540,6 +541,10 @@ def find_study_project(projects_root: Path, study_id: str, *, warnings: list[str
     return Project.load(matches[0]) if matches else None
 
 
+def _studio_recording_id(visit_id: str) -> str:
+    return "studio_" + hashlib.sha256(visit_id.encode()).hexdigest()[:20]
+
+
 def _reviewed_state(imported, review, decisions, omissions, versions, warnings, hardware):
     source = imported.provenance
     if (_review_header_digest(source) != review.header_sha256
@@ -581,8 +586,7 @@ def _reviewed_state(imported, review, decisions, omissions, versions, warnings, 
             if not path.is_relative_to(review.folder):
                 raise ValueError("An EEG file changed after review. Review the roster again.")
             used.add(name)
-            entry.update(raw_file=name, **review.files[name],
-                         recording_id="studio_" + hashlib.sha256(key.encode()).hexdigest()[:20])
+            entry.update(raw_file=name, **review.files[name], recording_id=_studio_recording_id(key))
             setup = source["setups"][visit["setup_id"]]
             method = _visit_method(source, visit, methods)
             entry["method_sha256"] = digest(method)
@@ -748,7 +752,23 @@ def _register_reviewed_visits(manifest, current, state, folder, group_assignment
 def _relocate_study_sources(current, manifest, folder, previous):
     """Rebase cohort-owned registrations after the analyst chooses the moved EEG folder."""
     old_folder = Path(previous["raw_folder"])
-    owned_ids = {visit["recording_id"] for visit in previous["visits"].values() if visit.get("recording_id")}
+    # Deferral drops the active recording_id, but the retained registration
+    # must still be attributable to a previously reviewed match. Never infer
+    # ownership from the filename or the "studio_" prefix alone.
+    owned_ids = set()
+    for receipt in (previous, *reversed(previous.get("history", ()))):
+        if receipt.get("study_id") != previous["study_id"]:
+            continue
+        for key, visit in receipt.get("visits", {}).items():
+            if visit.get("decision") != "matched":
+                continue
+            recording_id = visit.get("recording_id")
+            row = current.recordings.get(recording_id)
+            if (row and recording_id == _studio_recording_id(key)
+                    and row["visit_index"] == visit.get("participant_session_number")
+                    and Path(row["raw_file"]).name == visit.get("raw_file")):
+                owned_ids.add(recording_id)
+    expected_groups = deepcopy(current.groups)
     for source_id, source in current.recording_sources.items():
         if not source.get("reviewed_files_only") or Path(source["raw_input_folder"]) != old_folder:
             continue
@@ -763,6 +783,14 @@ def _relocate_study_sources(current, manifest, folder, previous):
         group = manifest["groups"][source["group_id"]]
         if group.get("raw_input_folder") and Path(group["raw_input_folder"]) == old_folder:
             group["raw_input_folder"] = str(folder)
+            expected_groups[source["group_id"]]["raw_input_folder"] = str(folder)
+    if current.groups_locked:
+        # Project() has verified the original graph inside the transaction.
+        # Authorize only this exact path substitution. The amended candidate
+        # must match the independently derived groups before either lock is saved.
+        from Main_App.projects.project import _group_lock_fingerprint
+
+        manifest["groups_lock_fingerprint"] = _group_lock_fingerprint(expected_groups)
 
 
 def _publish(root, imported, review, state, setup, hardware, group_assignments, selection):

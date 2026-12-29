@@ -664,15 +664,19 @@ def _validate_completed_markers(
     run: Mapping[str, Any], schedule: Any, backend: str, condition: Mapping[str, Any], oddball_code: int,
 ) -> None:
     """Check local submission evidence when the Studio run carries it."""
+    limit = studio_completed_frame_count(run.get("completed_frames"), "Studio marker evidence")
+    attempts = run.get("attempted_events")
+    count = run.get("planned_event_count")
+    # Studio serializes a historical summary with explicit empty defaults.
+    # A separate compiled schedule is not a record of sent markers.
+    if type(count) is int and count == 0 and attempts == [] and run.get("code_map") == []:
+        return
     codes = {"condition_start": condition.get("trigger_code"), "oddball_onset": oddball_code}
     declared = None
     if "code_map" in run:
         declared = validate_studio_marker_code_map(run["code_map"], codes, "Studio marker evidence")
-    limit = studio_completed_frame_count(run.get("completed_frames"), "Studio marker evidence")
     if "attempted_events" not in run and "planned_event_count" not in run:
         return  # Historical summary-only evidence.
-    attempts = run.get("attempted_events")
-    count = run.get("planned_event_count")
     if not isinstance(attempts, list) or type(count) is not int or len(attempts) != count or not attempts:
         raise ValueError("Studio marker attempts do not cover the completed run's planned events.")
     sequences, repeats = condition.get("sequence_count"), condition.get("oddball_cycle_repeats_per_sequence")
@@ -692,6 +696,8 @@ def _validate_completed_markers(
         if (type(index) is not int or index < 0 or (previous_index is not None and index != previous_index + 1)
                 or type(frame) is not int or frame <= previous_frame):
             raise ValueError("Studio marker indices or frames are out of order.")
+        if position == 0 and frame != 0:
+            raise ValueError("The Studio condition start marker must be on stream frame zero.")
         if limit is not None and frame >= limit:
             raise ValueError("A Studio marker is outside the completed run's frame range.")
         previous_index, previous_frame = index, frame
