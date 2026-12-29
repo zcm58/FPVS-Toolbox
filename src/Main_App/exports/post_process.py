@@ -1,5 +1,6 @@
 # post_process.py
 import logging
+from math import isfinite
 import os
 import hashlib
 import json
@@ -504,22 +505,64 @@ def _aggregate_occurrences(
     the historical sum and count; it can therefore compute a median or another
     qualified aggregation without changing the export orchestration.
     """
-    kwargs = {}
-    if occurrence_values is not None:
-        values = tuple(occurrence_values[metric_name])
-        if len(values) != count:
-            raise PipelineExecutionError("Occurrence aggregation inputs do not match the contributing count.")
-        kwargs = {"occurrence_values": values, "metric_name": metric_name}
-    return plan.execute("occurrence_average", _average_accumulated, accumulated, count, **kwargs)
+    shape = accumulated.shape
+    if occurrence_values is None:
+        return _pipeline_array(
+            plan.execute("occurrence_average", _average_accumulated, accumulated, count),
+            shape=shape, stage="occurrence_average",
+        )
+    values = tuple(occurrence_values[metric_name])
+    if len(values) != count:
+        raise PipelineExecutionError("Occurrence aggregation inputs do not match the contributing count.")
+    # Capture availability before a replacement can mutate its accumulator.
+    missing = None if metric_name in {"full_fft", "full_snr"} else np.isnan(accumulated)
+    result = _pipeline_array(
+        plan.execute(
+            "occurrence_average", _average_accumulated, accumulated, count,
+            occurrence_values=values, metric_name=metric_name,
+        ),
+        shape=shape, stage="occurrence_average",
+    )
+    if missing is None:
+        _require_nonnegative_spectrum(result, metric_name)
+    elif (not np.array_equal(np.isnan(result), missing) or np.isinf(result).any()
+          or (metric_name in {"fft", "snr"} and np.any(result < 0))):
+        raise PipelineExecutionError(f"Occurrence aggregation changed availability or returned invalid {metric_name} values.")
+    return result
 
 
 def _pipeline_array(value: Any, *, shape: tuple[int, ...], stage: str) -> np.ndarray:
     """Enforce the array boundary without changing valid scientific values."""
-    if not isinstance(value, np.ndarray) or value.shape != shape or value.dtype != np.dtype(np.float64):
+    if (not isinstance(value, np.ndarray) or np.ma.isMaskedArray(value)
+            or value.shape != shape or value.dtype != np.dtype(np.float64)):
         raise PipelineExecutionError(
             f"Processing step {stage!r} must return a float64 array with shape {shape}."
         )
     return value
+
+
+def _require_nonnegative_spectrum(values: np.ndarray, metric: str) -> None:
+    # Both reductions propagate NaN and avoid allocating full-size masks.
+    if values.size and not (values.min() >= 0 and values.max() < np.inf):
+        raise PipelineExecutionError(f"{metric} must contain finite nonnegative values.")
+
+
+def _validate_target_metrics(result: QC14NoiseMetricResult) -> None:
+    for name, value, status in (
+        ("amplitude", result.target_amplitude, result.target_amplitude_status),
+        ("snr", result.snr, result.snr_status),
+        ("bca", result.bca, result.bca_status),
+        ("local_z", result.local_z, result.local_z_status),
+    ):
+        if name == "amplitude" and status == "unavailable":
+            continue  # The raw bin can still be present but is never published.
+        if status == "unavailable" and value is None:
+            continue
+        if ((status != "available" and not (name == "amplitude" and status == "audit_only"))
+                or not isinstance(value, (float, np.floating, int, np.integer))
+                or isinstance(value, bool) or not isfinite(value)
+                or (name in {"amplitude", "snr"} and value < 0)):
+            raise PipelineExecutionError(f"target_metrics returned an invalid {name} value or availability.")
 
 
 def _eeg_pick_indices(data_object: Any, *, is_evoked: bool) -> np.ndarray:
@@ -1368,8 +1411,7 @@ def post_process(app: Any, condition_labels_present: List[str]) -> None:
                 )
                 if not np.array_equal(fft_frequencies, np.fft.rfftfreq(num_times, d=1.0 / sfreq)):
                     raise PipelineExecutionError("Amplitude spectrum changed the required on-bin frequency grid.")
-                if not np.isfinite(fft_amplitudes).all() or np.any(fft_amplitudes < 0):
-                    raise PipelineExecutionError("Amplitude spectrum must contain finite nonnegative amplitudes.")
+                _require_nonnegative_spectrum(fft_amplitudes, "Amplitude spectrum")
                 _log_export_timing(
                     "fft_amplitudes",
                     fft_started,
@@ -1524,6 +1566,7 @@ def post_process(app: Any, condition_labels_present: List[str]) -> None:
                     full_snr_matrix, shape=(num_channels, len(full_snr_frequencies)),
                     stage="full_snr",
                 )
+                _require_nonnegative_spectrum(full_snr_matrix, "full_snr")
 
                 num_target_freqs = len(target_frequencies)
                 metrics_fft = np.full(
@@ -1605,6 +1648,8 @@ def post_process(app: Any, condition_labels_present: List[str]) -> None:
                             raise PipelineExecutionError("A metric method cannot enable a spectrally ineligible target.")
                         if availability.target_amplitude_status != "available" and metric_result.target_amplitude_status not in {availability.target_amplitude_status, "unavailable"}:
                             raise PipelineExecutionError("A metric method cannot upgrade unavailable target-amplitude evidence.")
+                        if custom_target_metrics:
+                            _validate_target_metrics(metric_result)
                         if (
                             metric_result.target_amplitude is not None
                             and metric_result.target_amplitude_status != "unavailable"
@@ -1623,7 +1668,7 @@ def post_process(app: Any, condition_labels_present: List[str]) -> None:
                         frequency_label, candidate_bins_label = target_labels[freq_idx]
                         if custom_target_metrics:
                             # Equal bin indices from a registered method can have distinct text.
-                            candidate_bins_label = ",".join(str(value) for value in metric_result.candidate_bin_indices)
+                            candidate_bins_label = ",".join(map(str, metric_result.candidate_bin_indices))
                         spectral_metric_qc_rows.append(
                             {
                                 "Source File": source_file_name,
@@ -1760,11 +1805,9 @@ def post_process(app: Any, condition_labels_present: List[str]) -> None:
                 )
             dataframe_started = perf_counter()
             avg_metrics = {
-                key: _pipeline_array(
-                    _aggregate_occurrences(
-                        pipeline_plan, value, valid_data_count, metric_name=key,
-                        occurrence_values=occurrence_values,
-                    ), shape=value.shape, stage="occurrence_average",
+                key: _aggregate_occurrences(
+                    pipeline_plan, value, valid_data_count, metric_name=key,
+                    occurrence_values=occurrence_values,
                 )
                 for key, value in accum.items()
             }
@@ -1810,10 +1853,7 @@ def post_process(app: Any, condition_labels_present: List[str]) -> None:
                     metric_name="full_fft", occurrence_values=occurrence_values,
                 ) if full_fft_accum is not None else None
             )
-            if full_snr_avg is not None:
-                _pipeline_array(full_snr_avg, shape=full_snr_accum.shape, stage="occurrence_average")
-            if full_fft_avg is not None:
-                _pipeline_array(full_fft_avg, shape=full_fft_accum.shape, stage="occurrence_average")
+
             dataframes_to_save = {
                 "FFT Amplitude (uV)": pd.DataFrame(
                     avg_metrics["fft"],

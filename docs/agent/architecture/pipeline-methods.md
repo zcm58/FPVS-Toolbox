@@ -187,6 +187,12 @@ real alternatives such as robust aggregation within that step. The default
 method allocates no additional occurrence snapshots and retains its ordered
 sum/count reduction.
 
+Replacement methods must preserve the availability of target cells, including
+notched and tied-noise exclusions. FFT amplitudes and SNR ratios are finite
+and nonnegative wherever reported. Baseline-corrected amplitudes and local Z
+scores can be negative. FullFFT and FullSNR require complete arrays. Masked
+arrays, invalid values or mismatched availability stop publication.
+
 To add a future method:
 
 1. Implement the existing slot-specific input/output contract in its numerical

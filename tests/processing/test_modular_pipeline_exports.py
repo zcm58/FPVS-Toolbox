@@ -67,6 +67,8 @@ def test_default_spectral_helpers_preserve_expression_bytes(strided):
     ("full_snr", 2, "FullSNR", 1, 7),
     ("target_metrics", 1, "BCA (uV)", 1, 7),
     ("occurrence_average", 2, "FullFFT Amplitude (uV)", 2, 0),
+    ("occurrence_average", 2, "BCA (uV)", 2, 0),
+    ("occurrence_average", 2, "Z Score", 2, 0),
 ])
 def test_registered_spectral_method_changes_published_values(
     tmp_path, monkeypatch, stage, objects, sheet, scale, offset,
@@ -121,6 +123,9 @@ def test_registered_spectral_method_changes_published_values(
     ("spectrum", lambda *_: None),
     ("spectrum", lambda data, sf: (np.fft.rfftfreq(data.shape[1], 1 / sf) + 1, np.zeros((data.shape[0], data.shape[1] // 2 + 1)))),
     ("full_snr", lambda data, **_: data[:, :1]),
+    ("full_snr", lambda data, **kw: -np.ones_like(export_module._full_snr(data, **kw))),
+    ("full_snr", lambda data, **kw: np.full_like(export_module._full_snr(data, **kw), np.nan)),
+    ("full_snr", lambda data, **kw: np.ma.masked_all_like(export_module._full_snr(data, **kw))),
     ("target_metrics", lambda *_args, **_kwargs: None),
     ("occurrence_average", lambda data, _count: data[:, :-1]),
 ])
@@ -128,6 +133,47 @@ def test_invalid_replacement_output_blocks_publication(tmp_path, monkeypatch, st
     app = _app(tmp_path, _epochs())
     app.settings["processing_pipeline"] = _select(monkeypatch, {stage: replacement})
     with pytest.raises(PipelineExecutionError):
+        export_module.post_process(app, ["Faces"])
+    assert not list(tmp_path.rglob("*.fpvs"))
+
+
+@pytest.mark.parametrize("bad", [-1.0, np.nan, np.inf])
+@pytest.mark.parametrize("metric", ["full_fft", "full_snr", "fft", "snr"])
+def test_occurrence_method_cannot_publish_invalid_spectra(tmp_path, monkeypatch, metric, bad):
+    def aggregate(total, count, *, metric_name, **_):
+        result = total / count
+        if metric_name == metric:
+            result[np.isfinite(result)] = bad
+        return result
+
+    app = _app(tmp_path, _epochs())
+    app.settings["processing_pipeline"] = _select(monkeypatch, {"occurrence_average": aggregate})
+    with pytest.raises(PipelineExecutionError, match=metric):
+        export_module.post_process(app, ["Faces"])
+    assert not list(tmp_path.rglob("*.fpvs"))
+
+
+def test_aggregation_cannot_fill_notched_bca(tmp_path, monkeypatch):
+    def fill_missing(total, count, *, metric_name, **_):
+        return np.nan_to_num(total / count) if metric_name == "bca" else total / count
+
+    app = _app(tmp_path, _epochs())
+    app.settings.update(line_noise_filter_enabled=True, _fpvs_fft_multinotch_applied_centers_hz=[3.0])
+    app.settings["processing_pipeline"] = _select(monkeypatch, {"occurrence_average": fill_missing})
+    with pytest.raises(PipelineExecutionError, match="bca"):
+        export_module.post_process(app, ["Faces"])
+    assert not list(tmp_path.rglob("*.fpvs"))
+
+
+@pytest.mark.parametrize("change", [{"snr": -1.0}, {"snr": None}, {"snr_status": "unavailable"}, {"local_z": np.inf}])
+def test_target_replacement_cannot_publish_invalid_values(tmp_path, monkeypatch, change):
+    def replacement(*args, **kwargs):
+        result = compute_qc14_standard_metrics(*args, **kwargs)
+        return replace(result, **change) if result.snr is not None else result
+
+    app = _app(tmp_path, _epochs())
+    app.settings["processing_pipeline"] = _select(monkeypatch, {"target_metrics": replacement})
+    with pytest.raises(PipelineExecutionError, match="target_metrics"):
         export_module.post_process(app, ["Faces"])
     assert not list(tmp_path.rglob("*.fpvs"))
 
