@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
+from fractions import Fraction
 from math import ceil, floor, isfinite
 from pathlib import Path
 from types import SimpleNamespace
@@ -118,11 +119,21 @@ def _grid(raw, onset, spec, rate):
         last = first + (spec["sample_count"] - 1) * (source_rate / rate)
     except OverflowError as exc:
         raise ValueError("The requested onset-locked epoch exceeds the available recording.") from exc
-    if not isfinite(first) or not isfinite(last) or first < 0 or last > raw.n_times - 1:
+    # Rounding a decimal offset or a rate ratio can move an integral endpoint
+    # one sample across a recording edge or an acquisition gap.
+    native = Fraction(str(source_rate))
+    start = onset + spec["source_sample_offset"] + native * Fraction(str(spec["offset_seconds"]))
+    stop = start + (spec["sample_count"] - 1) * native / Fraction(str(rate))
+    if not isfinite(first) or not isfinite(last) or start < 0 or stop > raw.n_times - 1:
         raise ValueError("The requested onset-locked epoch extends beyond the available recording.")
+    # Preserve the existing interpolation arithmetic for fractional coordinates.
+    if start.denominator == 1:
+        first = float(start)
+    if stop.denominator == 1:
+        last = float(stop)
     # Include the samples needed for interpolation and the interval linking
     # the marker to the crop. A discontinuity there breaks marker alignment.
-    left, right = min(onset, floor(first)), max(onset, ceil(last))
+    left, right = min(onset, floor(start)), max(onset, ceil(stop))
     starts, stops = _annotations_starts_stops(raw, ("edge", "bad_acq_skip", "bad boundary"))
     if any(start <= right and stop > left for start, stop in zip(starts, stops)):
         raise ValueError("An acquisition discontinuity separates the onset or crosses the requested epoch.")
@@ -138,6 +149,9 @@ def _sample_epoch(raw, grid):
 
     first = grid["source_start_coordinate"] - grid["source_first_samp"]
     coords = first + np.arange(grid["N_used"]) * (grid["source_sfreq_hz"] / grid["output_rate_hz"])
+    last = grid["source_last_coordinate"]
+    if float(last).is_integer():
+        coords[-1] = last - grid["source_first_samp"]
     samples = coords.astype(np.intp)
     following = np.ceil(coords).astype(np.intp)
     lower = floor(first)

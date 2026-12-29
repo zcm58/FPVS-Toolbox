@@ -93,6 +93,29 @@ def test_explicit_banked_selection_rejects_incomplete_ambiguous_or_wrong_headers
                                                 electrode_mapping_profile=profile, source_ab_banks_only=True)
 
 
+@pytest.mark.parametrize("origin", [0, 907])
+def test_exact_decimal_onset_can_reach_sample_zero_without_allowing_a_real_overrun(origin):
+    raw = _raw([0] * 8, first_samp=origin)
+    grid = _grid(raw, 7, _spec(-.07, 0, 8), 100)
+    assert grid["source_start_coordinate"] == origin
+    signal, _ = _sample_epoch(raw, grid)
+    np.testing.assert_array_equal(signal[0], raw.get_data(picks=["Cz"])[0])
+    with pytest.raises(ValueError, match="beyond"):
+        _grid(raw, 7, _spec(float(np.nextafter(-.07, -np.inf)), 0, 8), 100)
+
+
+@pytest.mark.parametrize("origin", [0, 907])
+def test_resampling_can_land_exactly_on_the_final_native_sample(origin):
+    raw = mne.io.RawArray(np.arange(126)[None], mne.create_info(["Oz"], 250, "eeg"),
+                          first_samp=origin, verbose=False)
+    grid = _grid(raw, 0, _spec(count=31), 60)
+    assert grid["source_last_coordinate"] == origin + 125
+    signal, _ = _sample_epoch(raw, grid)
+    assert signal.shape == (1, 31) and signal[0, -1] == 125
+    with pytest.raises(ValueError, match="beyond"):
+        _grid(raw, 0, _spec(1e-17, 0, 31), 60)
+
+
 def test_native_shift_and_inclusive_last_sample_on_nonzero_origin():
     raw = _raw([0, 2, 2, 0, 0, 0, 0], first_samp=907)
     onset = _event_sample(raw, 2, "Status")

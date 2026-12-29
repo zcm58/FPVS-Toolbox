@@ -221,7 +221,9 @@ the signed offset in **native samples**. Subsequent points are spaced by
 `native_rate / output_rate` native samples. Filtering, including the configured
 low-pass, operates before resampling. The normal final average reference must
 succeed. The extractor linearly interpolates the retained EEG once, on that
-marker-relative grid. Each epoch records its native onset, first and last
+marker-relative grid. Check recording edges and gaps with exact decimal offsets
+and rate ratios. An endpoint exactly on a native sample needs no adjacent sample.
+Each epoch records its native onset, first and last
 coordinates, sample count and both rates. Downsampling requires a low-pass
 cutoff at or below the output Nyquist frequency. An acquisition gap, ambiguous
 onset or incomplete recording fails before a trial can contribute.
