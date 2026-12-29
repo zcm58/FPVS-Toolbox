@@ -34,6 +34,7 @@ from .dataset_paths import (
 )
 from .dataset_scan import (
     casefold_set,
+    clean_condition,
     is_ignored_workbook_path as is_ignored_workbook_path,
     iter_index_directories,
     workbook_candidate_score,
@@ -584,19 +585,33 @@ def load_project_dataset_index(dataset_path: str | Path) -> ProjectDatasetIndex:
         }
         manifest_view = MappingProxyType(dict(manifest))
 
-    catalog_by_folder: dict[str, str] | None = None
+    catalog_by_folder: dict[str, str] = {}
+    strict_catalog = False
     if manifest_view is not None:
         raw_protocol = manifest_view.get("frequency_protocol")
         if isinstance(raw_protocol, Mapping) and raw_protocol.get("condition_trigger_maps") is not None:
             from .condition_trigger_maps import validate_project_trigger_maps
             try:
                 maps = validate_project_trigger_maps(manifest_view)
+                strict_catalog = True
                 catalog_by_folder = {
                     condition_output_folder_name(item.label).casefold(): item.label
                     for item in maps.canonical_conditions
                 }
             except ValueError as exc:
                 raise DatasetIndexError(f"Invalid mapped condition catalog: {exc}") from exc
+        elif isinstance(manifest_view.get("event_map"), Mapping):
+            # Global maps also retain the human label when the output name
+            # omits a numeric ordering prefix or replaces a path separator.
+            for raw_label in manifest_view["event_map"]:
+                label = str(raw_label).strip()
+                folder_key = condition_output_folder_name(label).casefold()
+                if folder_key in catalog_by_folder:
+                    raise DatasetIndexError(
+                        f"Ambiguous condition folder for {label!r} and "
+                        f"{catalog_by_folder[folder_key]!r}. Check the saved condition names."
+                    )
+                catalog_by_folder[folder_key] = label
 
     alias_probe = {
         participant.participant_id: participant.group_id
@@ -671,19 +686,21 @@ def load_project_dataset_index(dataset_path: str | Path) -> ProjectDatasetIndex:
                 )
             )
             continue
+        # Resolve the literal component before interpreting older numbered
+        # folders. Shared-map projects also support uncatalogued legacy files.
+        canonical_label = catalog_by_folder.get(condition.casefold())
+        if canonical_label is None and strict_catalog:
+            diagnostics.append(DatasetDiagnostic(
+                code="condition_not_in_catalog",
+                message=f"Result folder {condition!r} is absent from the current condition catalog; ignored {path.name}.",
+                paths=(path,),
+            ))
+            continue
+        if canonical_label is None and manifest_view is not None:
+            condition = clean_condition(condition, path) or condition
+            canonical_label = catalog_by_folder.get(condition.casefold())
         filename_condition = condition
-        if catalog_by_folder is not None:
-            # The native export folder can omit a display-only numeric prefix.
-            # Match its exact output component, then expose the saved label.
-            output_folder = path.resolve(strict=False).relative_to(excel_root).parts[0]
-            canonical_label = catalog_by_folder.get(output_folder.casefold())
-            if canonical_label is None:
-                diagnostics.append(DatasetDiagnostic(
-                    code="condition_not_in_catalog",
-                    message=f"Result folder {output_folder!r} is absent from the current condition catalog; ignored {path.name}.",
-                    paths=(path,),
-                ))
-                continue
+        if canonical_label is not None:
             filename_condition = condition_output_folder_name(canonical_label)
             condition = canonical_label
         if layout == "unexpected_nested":

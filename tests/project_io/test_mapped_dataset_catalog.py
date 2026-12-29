@@ -140,3 +140,72 @@ def test_legacy_shared_map_keeps_historical_folder_discovery(tmp_path):
     assert index.conditions == ("Original condition", "Renamed condition")
     assert {row.path for row in index.workbooks} == {old, current}
     assert load_project_dataset_index(old).workbooks[0].path == old
+
+
+@pytest.mark.parametrize("suffix", [".xlsx", ".fpvs"])
+@pytest.mark.parametrize("mapped", [False, True])
+def test_exact_numeric_labels_survive_project_and_direct_scan(tmp_path, suffix, mapped):
+    excel = _project(tmp_path, mapped=mapped, label="01")
+    labels = ["01"]
+    if not mapped:
+        labels += ["50", "2D", "3D", "D", "6 Hz", "120ms", "1 - Faces", "6.0", "10%"]
+        path = tmp_path / "project.json"
+        manifest = json.loads(path.read_text(encoding="utf-8"))
+        manifest["event_map"] = {name: code for code, name in enumerate(labels, 1)}
+        path.write_text(json.dumps(manifest), encoding="utf-8")
+    expected = {
+        label: _result(excel, condition_output_folder_name(label), suffix)
+        for label in labels
+    }
+
+    index = load_project_dataset_index(tmp_path)
+
+    assert {r.condition: r.path for r in index.workbooks} == expected
+    assert not index.diagnostics
+    for label, path in expected.items():
+        assert load_project_dataset_index(path).conditions == (label,)
+
+
+@pytest.mark.parametrize("label", ["01", "2D", "1 - Faces"])
+@pytest.mark.parametrize("suffix", [".xlsx", ".fpvs"])
+def test_repeated_numeric_labels_without_source_maps(tmp_path, label, suffix):
+    excel = _project(tmp_path, mapped=False, label=label)
+    path = tmp_path / "project.json"
+    manifest = json.loads(path.read_text(encoding="utf-8"))
+    manifest["sessions"] = {"visit1": {"label": "Visit 1", "visit_index": 1}}
+    manifest["recording_sources"] = {"source": {
+        "group_id": "control", "session_id": "visit1", "raw_input_folder": "Raw/Control",
+    }}
+    manifest["recordings"] = {"P01_visit1": {
+        "participant_id": "P01", "session_id": "visit1", "source_id": "source",
+        "raw_file": "Raw/Control/P01.bdf", "visit_index": 1,
+    }}
+    path.write_text(json.dumps(manifest), encoding="utf-8")
+    result = _result(excel, condition_output_folder_name(label), suffix, identity="P01_visit1")
+
+    index = load_project_dataset_index(tmp_path)
+    index.require_recording_assignments()
+    assert [(r.condition, r.recording_id, r.path) for r in index.workbooks] == [(label, "P01_visit1", result)]
+
+
+def test_shared_map_refuses_ambiguous_output_alias(tmp_path):
+    excel = _project(tmp_path, mapped=False, label="Faces")
+    path = tmp_path / "project.json"
+    manifest = json.loads(path.read_text(encoding="utf-8"))
+    manifest["event_map"]["1 - Faces"] = 2
+    path.write_text(json.dumps(manifest), encoding="utf-8")
+    _result(excel, "Faces")
+    with pytest.raises(ValueError, match="Ambiguous condition folder"):
+        load_project_dataset_index(tmp_path)
+
+
+def test_exact_generated_numeric_folder_wins_over_legacy_alias(tmp_path):
+    excel = _project(tmp_path, mapped=False, label="1_Condition")
+    literal = _result(excel, "1_Condition")
+    historical = _result(excel, "2_Condition")
+    historical = historical.rename(historical.with_name("P01_Condition_Results.xlsx"))
+
+    index = load_project_dataset_index(tmp_path)
+    assert {row.condition: row.path for row in index.workbooks} == {
+        "1_Condition": literal, "Condition": historical,
+    }

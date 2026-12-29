@@ -324,7 +324,11 @@ def load_repeated_session_project_data(
             "The repeated-session analysis-ready workbook does not exist. Run "
             f"project post-processing first: {source}"
         )
-    audit_frame = pd.read_excel(source, sheet_name=ROI_LONG_SHEET)
+    # Preserve Excel text cells (e.g. +01, +1, NA) through identity checks.
+    # prepare_repeated_session_data converts only the declared numeric fields.
+    audit_frame = pd.read_excel(
+        source, sheet_name=ROI_LONG_SHEET, dtype=object, keep_default_na=False,
+    )
     normalized = prepare_repeated_session_data(
         _project_analysis_frame(audit_frame),
         contract,

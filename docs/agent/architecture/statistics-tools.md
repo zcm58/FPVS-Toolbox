@@ -466,6 +466,8 @@ Rules:
   `ui/repeated_session_dialog.py` loads the canonical full-audit `ROI Long`
   sheet through `io/repeated_session_project.py` in a background task and
   requires canonical participant, recording, group, session, and visit fields.
+  Preserve literal text cells such as `001` and `NA` when matching participants,
+  conditions and ROIs. Convert numeric measures and visit indices separately.
   The GUI reports manifest-level recording-pair coverage and requires explicit
   Condition x ROI outcome selection before running inference.
 - `analysis/repeated_session_contracts.py` and

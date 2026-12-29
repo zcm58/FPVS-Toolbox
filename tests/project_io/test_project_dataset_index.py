@@ -934,3 +934,18 @@ def test_project_directory_scope_rejects_siblings_outside_excel(
 
     with pytest.raises(DatasetIndexError, match="outside"):
         load_project_dataset_index(stats_root)
+
+
+def test_exact_generated_identity_precedes_a_longer_participant_prefix(tmp_path):
+    excel = _write_project(
+        tmp_path,
+        groups={"control": ("Controls", "Control")},
+        participants={"P01": "control", "P01_01": "control"},
+    )
+    paths = {
+        owner: _workbook(excel, "01", "Control", f"{owner}_01_Results.fpvs")
+        for owner in ("P01", "P01_01")
+    }
+    index = load_project_dataset_index(tmp_path)
+    assert {r.participant_id: r.path for r in index.workbooks} == paths
+    assert not index.diagnostics

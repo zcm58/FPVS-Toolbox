@@ -137,6 +137,9 @@ project schemas remain separate from this candidate evidence contract.
 
 Processed condition discovery supports native `.fpvs` manifest anchors and
 historical `.xlsx` workbooks through `Main_App.projects.dataset_index`.
+Resolve exact condition folders and generated filename suffixes before
+legacy prefixes. Numeric labels such as `01` and `6 Hz` retain their
+manifest identity, even when participant IDs overlap.
 `Main_App.projects.list_result_files` owns flat/recursive file eligibility and
 native-over-exact-legacy-sibling preference for older folder-based consumers;
 it does not change their existing cohort or filename interpretation. Native
