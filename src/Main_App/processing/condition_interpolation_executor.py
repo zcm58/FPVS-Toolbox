@@ -318,8 +318,13 @@ def _receipts_match_requests(receipts, requests, expected) -> bool:
         return False
     for receipt in receipts:
         proof = receipt.get("condition_electrode_interpolation") or {}
-        if (receipt.get("status") != "written" or receipt.get("run_id") != expected.run_id
-                or receipt.get("processing_fingerprint") != expected.processing_fingerprint
+        # Reconciliation pins a retained cell's entire original export, including
+        # its producing run. A new repair drops the pin before the worker runs.
+        pin = expected.retained_export_fingerprints.get(receipt.get("recording_id"), {}).get(receipt["condition_label"])
+        current = (receipt.get("run_id") == expected.run_id
+                   and receipt.get("processing_fingerprint") == expected.processing_fingerprint)
+        if (receipt.get("status") != "written" or not receipt.get("run_id") or not receipt.get("processing_fingerprint")
+                or not (current or (pin and receipt.get("fingerprint") == pin))
                 or proof.get("status") != "completed"
                 or proof.get("version") != CONDITION_INTERPOLATION_VERSION
                 or set(proof.get("requested_channels", [])) != set(requests[receipt["condition_label"]])

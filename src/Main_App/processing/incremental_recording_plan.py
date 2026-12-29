@@ -20,9 +20,11 @@ from Main_App.processing.expected_processing_ledger import (
 from Main_App.processing.processing_ledger import (
     ProcessingInputState,
     ProcessingPlan,
+    _excel_root,
     _state_still_matches_ledger,
     entry_matches_studio_approval,
     load_ledger,
+    output_group_folder_by_file,
     raw_file_metadata,
     record_processing_results,
     refresh_skipped_ledger_fingerprints,
@@ -81,9 +83,28 @@ class RetainedStudioBatch:
         )
         if expected.retained_export_fingerprints.keys() != selected:
             raise ValueError("The reviewed Studio cohort lacks verified processing evidence. Run Processing again.")
+        self._refresh_repair_snapshot(project, root)
         save_expected_recording_condition_plan(root, expected)
         refresh_skipped_ledger_fingerprints(project, self.plan)
         record_processing_results(project, self.plan, (), run_mode="Batch", user_choice="incremental", cancelled=False)
+
+    def _refresh_repair_snapshot(self, project, root: Path) -> None:
+        """No worker runs for this roster, so carry its verified reviews forward here."""
+        from Main_App.processing.condition_interpolation_snapshot import (
+            build_condition_interpolation_run_snapshot, persist_condition_interpolation_run_snapshot,
+        )
+        from Main_App.processing.condition_interpolation_state import condition_run_snapshot_path
+        from Main_App.projects.grouping import project_group_context
+        from Main_App.projects.studio_recording_identity import STUDIO_SOURCE_APPROVALS_KEY
+
+        if not condition_run_snapshot_path(root).is_file():
+            return
+        settings = {**self.settings, STUDIO_SOURCE_APPROVALS_KEY: self.plan.studio_source_approvals}
+        settings["_fpvs_grouped_project"] = project_group_context(project).has_group_metadata
+        if settings["_fpvs_grouped_project"]:
+            settings["_fpvs_output_group_by_file"] = output_group_folder_by_file(project, [s.info for s in self.plan.states])
+        snapshot = build_condition_interpolation_run_snapshot(settings, self.event_map, self.plan, _excel_root(project))
+        persist_condition_interpolation_run_snapshot(root, snapshot)
 
 
 def _cell_route(cell: ExpectedRecordingConditionCell) -> tuple:

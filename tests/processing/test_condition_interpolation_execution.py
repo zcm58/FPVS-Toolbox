@@ -543,6 +543,23 @@ def test_failed_repair_retries_without_rewriting_other_condition_and_adopts_norm
         state_api.require_no_pending_condition_interpolation(tmp_path)
 
 
+def test_retained_repair_needs_the_exact_original_export_and_current_electrodes():
+    plan = _Plan((), retained_export_fingerprints={"P01": {"Faces": "a" * 64}})
+    receipt = {
+        "recording_id": "P01", "condition_label": "Faces", "status": "written",
+        "run_id": "older-run", "processing_fingerprint": "older-cohort", "fingerprint": "a" * 64,
+        "condition_electrode_interpolation": {
+            "version": CONDITION_INTERPOLATION_VERSION, "status": "completed",
+            "requested_channels": ["O2"], "spans": [{"condition_label": "Faces"}],
+        },
+    }
+    requests = {"Faces": ["O2"]}
+    assert executor._receipts_match_requests([receipt], requests, plan)
+    assert not executor._receipts_match_requests([receipt], {"Faces": ["O1"]}, plan)
+    for key, value in (("recording_id", "P02"), ("fingerprint", "b" * 64), ("run_id", "")):
+        assert not executor._receipts_match_requests([{**receipt, key: value}], requests, plan)
+
+
 def test_explicit_exclusions_suspend_repairs_but_missing_inputs_do_not():
     plan = _Plan((_Recording("P01", (_Cell("Faces", "", "exclude_condition"), _Cell("Objects", ""))),))
     requests = {"Faces": ["O2"], "Objects": ["P9"], "Absent": ["P10"]}

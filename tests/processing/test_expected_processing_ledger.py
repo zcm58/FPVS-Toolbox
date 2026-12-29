@@ -1286,6 +1286,7 @@ def test_successive_incremental_additions_keep_the_origin_of_each_export(tmp_pat
 
 def test_studio_subset_reconciles_only_the_retained_visit_without_rewriting_exports(tmp_path):
     from Main_App.io.recording_sources import bdf_change_identity, recording_revision
+    from Main_App.processing import condition_interpolation_snapshot as snapshot
     from Main_App.processing.incremental_recording_plan import RetainedStudioBatch
     from Main_App.processing.processing_ledger import load_ledger
     from Main_App.processing.recording_condition_outcomes import load_recording_condition_outcomes
@@ -1323,6 +1324,10 @@ def test_studio_subset_reconciles_only_the_retained_visit_without_rewriting_expo
     retained = replace(old, info=replace(old.info, studio_order=visit))
     plan = replace(matrix, states=(retained,), studio_source_approvals=studio_source_approvals(manifest))
     batch = RetainedStudioBatch(plan, {"frequency_protocol": _protocol()}, project.event_map)
+    previous = snapshot.build_condition_interpolation_run_snapshot(
+        batch.settings, batch.event_map, matrix, tmp_path / "1 - Excel Data Files",
+    )
+    snapshot.persist_condition_interpolation_run_snapshot(tmp_path, previous)
     original = {s.expected_outputs[0]: s.expected_outputs[0].read_bytes() for s in matrix.states}
     with pytest.raises(ValueError, match="roster"):
         replace(batch, plan=matrix).prepare(project)
@@ -1337,6 +1342,11 @@ def test_studio_subset_reconciles_only_the_retained_visit_without_rewriting_expo
     assert reviewed.is_pre_review_ready and reviewed.expected_plan_run_id != both.run_id
     cell, = reviewed.cells
     assert cell.processing_id == old.processing_id and cell.export_receipt["run_id"] == first.run_id
+    updated = snapshot.load_condition_interpolation_run_snapshot(tmp_path)
+    record, = updated["records"]
+    assert record["processing_id"] == old.processing_id
+    assert record["info"]["studio_order"]["evidence_sha256"] == visit.evidence_sha256
+    assert updated["processing_fingerprint"] == plan.fingerprint
     assert all(p.read_bytes() == data for p, data in original.items())
     batch.prepare(project)
     assert load_ledger(tmp_path) == after
