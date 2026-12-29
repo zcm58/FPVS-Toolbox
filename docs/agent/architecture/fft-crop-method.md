@@ -100,10 +100,14 @@ For each onset event whose id is in `onset_ids`:
 - The result key is `(condition_id, repetition_index)`.
 
 Within each block, only rows whose event id matches the resolved oddball marker
-for that condition are treated as oddball events. The normal processing runner
-resolves this explicitly from the event stream: if a block contains at least
-two condition-specific oddball markers (`50 + condition_id`), that marker is
-used for the condition; otherwise the standard global marker `55` is used.
+for that condition are treated as oddball events. The normal runner uses the
+project's declared code or condition map and the reviewed marker plan. Base
+image and fixation markers do not determine the oddball code. The compatibility
+helper accepts an explicit code or mapping and defaults to global code `55`.
+Preflight and approval checks require finite integer event rows within the
+signed 64-bit range before sorting and comparing the sample and code pairs.
+The saved event count, event digest and occurrence records must agree with
+the current recording. Approved span boundaries are integer samples.
 
 For marker integrity plans with Studio-imported oddball provenance, 58
 (early stop) and 59 (linked restart) close any preceding block at the
@@ -118,9 +122,10 @@ protocols do not acquire these meanings from a number alone.
 The expected oddball-marker interval is `fs / f_oddball`, evaluated from the
 exact project rate and represented on the source sample grid.
 
-- An oddball marker is dropped as a duplicate when it occurs less than half the expected interval after the previous retained marker.
+- Only a repeated marker at the same sample is collapsed as a duplicate.
+- A distinct marker less than half an interval after the previous retained marker is kept and flagged for review.
 - A missing-gap warning is counted when a retained marker occurs more than 1.5 times the expected interval after the previous retained marker.
-- Per-block warning strings are exactly `dedup_dropped:{count}` and `missing_55_gaps:{count}`.
+- The crop helper emits `dedup_dropped:{count}`, `early_extra_markers:{count}` and `missing_55_gaps:{count}` for nonzero counts.
 
 ## Crop Result Behavior
 

@@ -97,7 +97,17 @@ def _normalized_events(events: np.ndarray) -> np.ndarray:
         return np.empty((0, 3), dtype=np.int64)
     if array.ndim != 2 or array.shape[1] < 3:
         raise MarkerIntegrityError("events must have shape (n_events, 3).")
-    normalized = np.asarray(array[:, :3], dtype=np.int64)
+    values = array[:, :3]
+    # Never let truncation or wraparound turn a different event into a reviewed sample/code.
+    if values.dtype.kind != "i":
+        if values.dtype.kind not in "uf" or (values.dtype.kind == "f" and (
+            not np.isfinite(values).all() or np.any(values != np.trunc(values))
+        )):
+            raise MarkerIntegrityError("Marker samples and codes must be finite integers.")
+        bounds = np.iinfo(np.int64)
+        if int(values.min()) < bounds.min or int(values.max()) > bounds.max:
+            raise MarkerIntegrityError("Marker samples and codes exceed the signed 64-bit integer range.")
+    normalized = np.asarray(values, dtype=np.int64)
     order = np.argsort(normalized[:, 0], kind="stable")
     return np.ascontiguousarray(normalized[order])
 
@@ -441,21 +451,18 @@ class ApprovedOccurrenceSpan:
         decision_payload = value.get("decision_payload")
         if decision_payload is not None and not isinstance(decision_payload, Mapping):
             raise MarkerIntegrityError("Approved span decision_payload must be an object.")
+        for field in ("condition_code", "repetition_index", "start_sample", "stop_sample"):
+            if field in ("start_sample", "stop_sample") and value.get(field) is None:
+                continue
+            if type(value.get(field)) is not int:
+                raise MarkerIntegrityError(f"Approved occurrence {field} must be an integer.")
         try:
             parsed = cls(
-                condition_code=int(value["condition_code"]),
-                repetition_index=int(value["repetition_index"]),
+                condition_code=value["condition_code"],
+                repetition_index=value["repetition_index"],
                 disposition=str(value["disposition"]),
-                start_sample=(
-                    int(value["start_sample"])
-                    if value.get("start_sample") is not None
-                    else None
-                ),
-                stop_sample=(
-                    int(value["stop_sample"])
-                    if value.get("stop_sample") is not None
-                    else None
-                ),
+                start_sample=value.get("start_sample"),
+                stop_sample=value.get("stop_sample"),
                 marker_plan_fingerprint=str(value["marker_plan_fingerprint"]),
                 decision_payload=(
                     dict(decision_payload) if decision_payload is not None else None
@@ -1303,9 +1310,10 @@ def validate_approved_event_plan(
     if int(event_plan_payload.get("first_samp", -1)) != sample_origin:
         raise MarkerIntegrityError("Preflight event plan sample origin is stale.")
     normalized = _normalized_events(events)
-    if int(marker_plan.get("event_count", -1)) != len(normalized):
+    if any(plan.get("event_count") != len(normalized) for plan in (marker_plan, event_plan_payload)):
         raise MarkerIntegrityError("Preflight marker event count is stale.")
-    if str(marker_plan.get("event_digest") or "") != _event_digest(normalized):
+    digest = _event_digest(normalized)
+    if any(plan.get("event_digest") != digest for plan in (marker_plan, event_plan_payload)):
         raise MarkerIntegrityError("Preflight marker event digest is stale.")
     if str(marker_plan.get("protocol_fingerprint") or "") != protocol.fingerprint:
         raise MarkerIntegrityError("Preflight marker plan protocol is stale.")
@@ -1323,7 +1331,8 @@ def validate_approved_event_plan(
         protocol=protocol,
         recording_id=recording_identity,
     )
-    rebuilt_fingerprint = rebuilt_plan.fingerprint
+    rebuilt_payload = rebuilt_plan.to_payload()
+    rebuilt_fingerprint = rebuilt_payload["fingerprint"]
     if planned_fingerprint != rebuilt_fingerprint:
         raise MarkerIntegrityError(
             "Preflight marker-plan evidence fingerprint is stale or invalid."
@@ -1453,6 +1462,9 @@ def validate_approved_event_plan(
                 )
         approved_by_key[approved.occurrence_key] = approved
 
+    # A saved identity alone cannot establish that all of its rows survived.
+    if marker_plan != rebuilt_payload:
+        raise MarkerIntegrityError("Preflight marker evidence differs from the current recording.")
     return tuple(
         approved_by_key[key]
         for key in occurrence_by_key

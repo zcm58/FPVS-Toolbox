@@ -5,7 +5,6 @@ from __future__ import annotations
 from collections import defaultdict
 from collections.abc import Mapping
 from dataclasses import asdict, dataclass
-import hashlib
 from typing import Any
 
 import numpy as np
@@ -126,22 +125,6 @@ class PreflightQcEventPlan:
         return attach_source_analysis_span_plan(payload)
 
 
-def _normalized_events(events: np.ndarray) -> np.ndarray:
-    array = np.asarray(events)
-    if array.size == 0:
-        return np.empty((0, 3), dtype=np.int64)
-    if array.ndim != 2 or array.shape[1] < 3:
-        raise ValueError("events must have shape (n_events, 3)")
-    normalized = np.asarray(array[:, :3], dtype=np.int64)
-    order = np.argsort(normalized[:, 0], kind="stable")
-    return np.ascontiguousarray(normalized[order])
-
-
-def _event_digest(events: np.ndarray) -> str:
-    relevant = np.ascontiguousarray(events[:, (0, 2)], dtype="<i8")
-    return hashlib.sha256(relevant.tobytes()).hexdigest()
-
-
 def plan_preflight_qc_events(
     *,
     events: np.ndarray,
@@ -185,15 +168,9 @@ def plan_preflight_qc_events(
             "A non-empty condition event map is required for preflight QC v4."
         )
 
-    normalized_events = _normalized_events(events)
     onset_ids = set(labels_by_code)
-    onset_rows = [row for row in normalized_events if int(row[2]) in onset_ids]
-    if not onset_rows:
-        raise ValueError("No configured condition onset events were found in the recording.")
-    present_onset_ids = {int(row[2]) for row in onset_rows}
-
     marker_plan = build_marker_integrity_plan(
-        events=normalized_events,
+        events=events,
         event_map=event_map,
         sampling_rate_hz=sample_rate,
         n_times=sample_count,
@@ -201,6 +178,9 @@ def plan_preflight_qc_events(
         protocol=frequency_protocol,
         recording_id=recording_id,
     )
+    present_onset_ids = {occurrence.condition_code for occurrence in marker_plan.occurrences}
+    if not present_onset_ids:
+        raise ValueError("No configured condition onset events were found in the recording.")
     _, n_step, step_error = compute_onbin_step(
         fs=sample_rate,
         f_oddball=frequency_protocol.oddball_rate_hz,
@@ -309,8 +289,8 @@ def plan_preflight_qc_events(
         sfreq=sample_rate,
         n_times=sample_count,
         first_samp=sample_origin,
-        event_count=int(len(normalized_events)),
-        event_digest=_event_digest(normalized_events),
+        event_count=marker_plan.event_count,
+        event_digest=marker_plan.event_digest,
         n_step=n_step,
         spans=tuple(planned_spans),
         condition_event_map=canonical_condition_event_map(event_map),

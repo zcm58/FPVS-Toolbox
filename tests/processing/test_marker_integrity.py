@@ -957,6 +957,53 @@ def test_runner_validation_accepts_only_current_fully_approved_preflight_plan() 
     assert (approved[0].start_sample, approved[0].stop_sample) == (10, 34)
 
 
+@pytest.mark.parametrize("column,value", [(0, 10.5), (2, 55.5), (0, np.nan), (2, np.inf), (0, 2**63)])
+def test_noninteger_marker_evidence_cannot_reuse_an_approved_plan(column, value):
+    protocol = _protocol()
+    original = _events([10, 16, 22, 28, 34])
+    options = dict(event_map={"Faces": 1}, n_times=60)
+    plan = plan_preflight_qc_events(events=original, sfreq=12, frequency_protocol=protocol, **options)
+    events = original.astype(np.uint64 if value == 2**63 else float)
+    events[1, column] = value
+    with pytest.raises(MarkerIntegrityError, match="integer"):
+        plan_preflight_qc_events(events=events, sfreq=12, frequency_protocol=protocol, **options)
+    with pytest.raises(MarkerIntegrityError, match="integer"):
+        validate_approved_event_plan(
+            event_plan_payload=plan.to_payload(), events=events, sampling_rate_hz=12, protocol=protocol, **options,
+        )
+
+
+def test_exactly_integral_event_values_preserve_marker_identity():
+    original = _events([10, 16, 22, 28, 34])
+    expected = marker_module.marker_event_digest(original)
+    for dtype in (np.float64, np.uint64, np.int32):
+        assert marker_module.marker_event_digest(original.astype(dtype)) == expected
+
+
+@pytest.mark.parametrize("change", ["missing run", "sample", "fractional start", "digest", "count"])
+def test_reviewed_marker_plan_must_still_describe_every_source_occurrence(change):
+    events = _events([10, 16, 22, 28, 34])
+    events = np.concatenate([events, events + [60, 0, 0]])
+    protocol = _protocol()
+    options = dict(events=events, event_map={"Faces": 1}, n_times=120)
+    payload = plan_preflight_qc_events(**options, sfreq=12, frequency_protocol=protocol).to_payload()
+    occurrences = payload["marker_integrity_plan"]["occurrences"]
+    if change == "missing run":
+        occurrences.pop()
+        payload["approved_occurrences"].pop()
+        payload["spans"].pop()
+    elif change == "sample":
+        occurrences[0]["retained_marker_samples"][0] += 1
+    elif change == "fractional start":
+        payload["approved_occurrences"][0]["start_sample"] += 0.5
+    elif change == "digest":
+        payload["event_digest"] = "0" * 64
+    else:
+        payload["event_count"] -= 1
+    with pytest.raises(MarkerIntegrityError):
+        validate_approved_event_plan(**options, event_plan_payload=payload, sampling_rate_hz=12, protocol=protocol)
+
+
 def test_runner_validation_rejects_changed_event_stream() -> None:
     protocol = _protocol()
     original_events = _events([10, 16, 22, 28, 34])
