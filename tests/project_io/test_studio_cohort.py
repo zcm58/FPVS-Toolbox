@@ -395,6 +395,25 @@ def test_recording_order_binds_preflight_and_reuse_to_each_approved_visit(tmp_pa
         assert not results["002"].load_error and results["002"].condition_qc["cache_status"] == "hit"
         assert entry_matches_studio_approval({}, infos["002"], receipts["002"])
 
+    # A changed Status byte can leave size, mtime and Windows creation time intact.
+    from Main_App.projects import Project
+
+    revised = Project.load(project.project_root)
+    path = infos["002"].path
+    stat = path.stat()
+    with path.open("r+b") as stream:
+        stream.seek(184)
+        header_size = int(stream.read(8))
+        first_start = header_size + (67 + 66) * 300 * 3  # Second record, Status channel.
+        stream.seek(first_start)
+        assert stream.read(1) == b"\x01"
+        stream.seek(first_start)
+        stream.write(b"\x02")
+    os.utime(path, ns=(stat.st_atime_ns, stat.st_mtime_ns))
+    renewed = commit_study_review(tmp_path, updated, review_study(updated, raw, revised), existing=revised, **options)
+    results, _ = check(renewed)
+    assert "Studio condition order differs at start 1" in results["002"].load_error
+
 
 def _unicorn_study(hz, presentations):
     source = make_source()

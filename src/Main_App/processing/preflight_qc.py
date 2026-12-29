@@ -1820,7 +1820,7 @@ def _scan_one_preflight_file_v2(
         if raw is None:
             raise RuntimeError("EEG lazy loader returned no raw data.")
         file_identity = source_stat_identity
-        admitted_sources = getattr(raw, "_studio_source_sha256_by_file", None)
+        admitted_sources = getattr(raw, "_fpvs_bids_source_sha256_by_file", None)
         if admitted_sources is not None:
             file_identity = {**source_stat_identity, "source_sha256_by_file": admitted_sources}
         _require_current_status_bound()

@@ -611,8 +611,9 @@ recordings in the background worker. Commit rechecks the inventory and reads
 the component bytes again only for matched or retained recordings. Changed bytes and historical
 approvals without content hashes require a fresh recording choice.
 The BIDS reader checks the approved hashes against the source identity it
-already calculated before reusing or publishing a dataset. Preflight binds
-its event, screening and occurrence caches to that admitted content.
+already calculated before reusing or publishing a dataset. For every BIDS
+import, including BDF, preflight binds event, screening and occurrence caches
+to that admitted content. Equal file sizes and times do not prove equal samples.
 Unreadable recordings are shown separately
 so the remaining visits can still be reviewed. Study discovery reports damaged
 sibling projects individually. A unique readable match can reopen. When no match

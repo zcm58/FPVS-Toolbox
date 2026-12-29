@@ -635,6 +635,7 @@ def read_bids_recording(recording: BidsRecording, *, preload: bool | str = False
                 os.close(os.open(preload, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0), 0o600))
                 owns_preload = True
             raw._preload_data(preload)
+        raw._fpvs_bids_source_sha256_by_file = source_hashes_by_file(recording.source_identity)
         raw._fpvs_bids_import = {"version": IMPORT_VERSION, "representation": recording.representation,
                                 "path": str(recording.header_path), "conversion_seconds": recording.conversion_seconds,
                                 "identity_seconds": recording.identity_seconds, "reused": recording.reused}

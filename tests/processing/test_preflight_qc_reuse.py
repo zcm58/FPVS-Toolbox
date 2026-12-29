@@ -128,7 +128,7 @@ def test_reapproved_studio_source_bytes_invalidate_event_signal_and_occurrence_c
     @contextmanager
     def admitted(*args, **kwargs):
         with open_raw(*args, **kwargs) as raw:
-            raw._studio_source_sha256_by_file = source_hashes.copy()
+            raw._fpvs_bids_source_sha256_by_file = source_hashes.copy()
             yield raw
 
     monkeypatch.setattr(qc.load_utils, "open_preflight_eeg_file", admitted)
