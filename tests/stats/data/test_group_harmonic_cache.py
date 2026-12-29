@@ -30,6 +30,20 @@ from Tools.Stats.data.group_harmonic_cache import (
 )
 
 
+def test_ledger_warning_uses_the_current_processing_version(tmp_path):
+    from Main_App.processing.processing_fingerprint import PROCESSING_FINGERPRINT_VERSION
+
+    ledger = tmp_path / ".fpvs_processing" / "processing_ledger.json"
+    ledger.parent.mkdir()
+    ledger.write_text(json.dumps({"entries": {
+        "P01": {"status": "completed", "processing_fingerprint_version": PROCESSING_FINGERPRINT_VERSION},
+        "P02": {"status": "completed", "processing_fingerprint_version": "processing_fingerprint_v8_fft_multinotch"},
+    }}), encoding="utf-8")
+    assert cache_mod._processing_ledger_warnings(tmp_path, ["P01"]) == ()
+    warning, = cache_mod._processing_ledger_warnings(tmp_path, ["P01", "P02"])
+    assert "P02" in warning and "P01" not in warning
+
+
 def _write_cache_workbook(path: Path, value: str = "placeholder") -> None:
     workbook = Workbook()
     workbook.active.append([value])

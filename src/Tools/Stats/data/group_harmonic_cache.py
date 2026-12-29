@@ -25,6 +25,9 @@ from Main_App.projects.frequency_protocol import (
     normalize_frequency_protocol,
 )
 from Main_App.processing.canonical_harmonics import compute_selection_fingerprint
+from Main_App.processing.processing_fingerprint import (
+    PROCESSING_FINGERPRINT_VERSION as PROCESSING_FINGERPRINT_VERSION_LABEL,
+)
 from Main_App.processing.harmonic_settings import (
     DVPolicySettings,
     GROUP_SIGNIFICANT_ELECTRODE_SCOPE_FROZEN,
@@ -47,7 +50,6 @@ REPEATED_SESSION_RECORDING_IDENTITY_VERSION = (
     "recording_participant_session_source_identity_v1"
 )
 PREPROCESSING_ORDER_VERSION_LABEL = "filter_then_optional_fft_multinotch_then_downsample_v2"
-PROCESSING_FINGERPRINT_VERSION_LABEL = "processing_fingerprint_v8_fft_multinotch"
 SPECTRAL_DOMAIN_CACHE_METHOD_VERSION = "project_protocol_spectral_eligibility_qc14_v1"
 _PROFILE_KEYS_OUTSIDE_LEGACY_PROCESSING_SIGNATURE = {
     "harmonic_selection_profile",
