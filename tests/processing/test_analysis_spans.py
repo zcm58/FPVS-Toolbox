@@ -193,6 +193,14 @@ def test_condition_exclusion_derives_a_fingerprinted_analyzed_subset() -> None:
     assert target["condition_selection"] == restricted["condition_selection"]
     assert [span["condition_label"] for span in target["spans"]] == ["Faces"]
 
+    approved, selected = copy.deepcopy(parent), copy.deepcopy(restricted)
+    target["condition_selection"]["scope"]["participant_id"] = "P02"
+    target["condition_selection"]["excluded_condition_labels"].clear()
+    assert restricted == selected
+    restricted["source_grid"]["n_times"] += 1
+    restricted["spans"][0]["source_coordinates"]["start_sample"] += 1
+    assert parent == approved
+
 
 def test_condition_exclusion_can_account_for_an_all_condition_no_output_state() -> None:
     parent = read_source_analysis_span_plan(_two_condition_event_plan())

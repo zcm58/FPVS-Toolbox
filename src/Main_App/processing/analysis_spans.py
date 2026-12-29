@@ -8,6 +8,7 @@ realizes those same time boundaries on the actual post-resample Raw grid.
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
+from copy import deepcopy
 from fractions import Fraction
 import hashlib
 import json
@@ -40,14 +41,13 @@ class AnalysisSpanPlanError(ValueError):
     """Raised when an analysis-span plan is absent, stale, or inconsistent."""
 
 
+_PLAN_ENCODER = json.JSONEncoder(
+    sort_keys=True, separators=(",", ":"), ensure_ascii=False, allow_nan=False,
+)
+
+
 def _fingerprint(value: Mapping[str, Any]) -> str:
-    encoded = json.dumps(
-        value,
-        sort_keys=True,
-        separators=(",", ":"),
-        ensure_ascii=False,
-        allow_nan=False,
-    ).encode("utf-8")
+    encoded = _PLAN_ENCODER.encode(value).encode("utf-8")
     return hashlib.sha256(encoded).hexdigest()
 
 
@@ -471,6 +471,26 @@ def restrict_source_analysis_span_plan_by_condition(
         raise AnalysisSpanPlanError("Source analysis-span plan version is not current.")
     if str(source_plan.get("fingerprint") or "") != _fingerprint(source_core):
         raise AnalysisSpanPlanError("Source analysis-span fingerprint is stale.")
+    return _select_source_conditions(source_plan, source_core, excluded_condition_labels, exclusion_scope)
+
+
+def reviewed_source_selection(
+    *, event_plan_payload: Mapping[str, Any], protocol: FrequencyProtocol,
+    recording_id: str | None, excluded_condition_labels: Sequence[object],
+    exclusion_scope: Mapping[str, Any],
+) -> dict[str, Any]:
+    """Rebuild and restrict the verified source plan without hashing it twice."""
+    plan = validate_source_analysis_span_context(
+        event_plan_payload=event_plan_payload, event_map=event_plan_payload["condition_event_map"],
+        protocol=protocol, recording_id=recording_id,
+    )
+    return _select_source_conditions(plan, _without_fingerprint(plan), excluded_condition_labels, exclusion_scope)
+
+
+def _select_source_conditions(
+    source_plan: Mapping[str, Any], source_core: Mapping[str, Any],
+    excluded_condition_labels: Sequence[object], exclusion_scope: Mapping[str, Any],
+) -> dict[str, Any]:
     if "condition_selection" in source_plan:
         raise AnalysisSpanPlanError(
             "Condition exclusions must be derived from the reviewed source plan once."
@@ -515,7 +535,7 @@ def restrict_source_analysis_span_plan_by_condition(
         field_name="source spans",
     )
     retained_spans = [
-        dict(span)
+        {**span, "source_coordinates": dict(span["source_coordinates"])}
         for span in source_spans
         if str(span.get("condition_label") or "").strip().casefold()
         not in requested_keys
@@ -541,6 +561,7 @@ def restrict_source_analysis_span_plan_by_condition(
     }
     restricted_core = {
         **source_core,
+        "source_grid": dict(source_grid),
         "spans": retained_spans,
         "unique_relative_spans": [list(span) for span in unique_spans],
         "unique_sample_count": sum(stop - start for start, stop in unique_spans),
@@ -629,6 +650,7 @@ def realize_target_analysis_span_plan(
         raise AnalysisSpanPlanError("target_n_times must be positive.")
     target_origin = _integer(target_first_samp, field_name="target_first_samp")
 
+    scale = target_rate / source_rate
     realized_spans: list[dict[str, Any]] = []
     for raw_span in _sequence_of_mappings(
         source_plan.get("spans"), field_name="source spans"
@@ -649,17 +671,15 @@ def realize_target_analysis_span_plan(
             source_count=source_count,
             target_count=target_count,
         )
-        target_duration = (
-            Fraction(source_stop_relative - source_start_relative)
-            * target_rate
-            / source_rate
+        target_duration, remainder = divmod(
+            (source_stop_relative - source_start_relative) * scale.numerator, scale.denominator,
         )
-        if target_duration <= 0 or target_duration.denominator != 1:
+        if target_duration <= 0 or remainder:
             raise AnalysisSpanPlanError(
                 "The approved analyzed duration must contain an exact whole "
                 "number of target samples."
             )
-        target_stop_relative = target_start_relative + int(target_duration)
+        target_stop_relative = target_start_relative + target_duration
         if (
             target_stop_relative <= target_start_relative
             or target_stop_relative > target_count
@@ -728,7 +748,7 @@ def realize_target_analysis_span_plan(
     }
     condition_selection = source_plan.get("condition_selection")
     if isinstance(condition_selection, Mapping):
-        plan_core["condition_selection"] = dict(condition_selection)
+        plan_core["condition_selection"] = deepcopy(dict(condition_selection))
     return {**plan_core, "fingerprint": _fingerprint(plan_core)}
 
 
@@ -867,6 +887,7 @@ __all__ = [
     "realize_target_analysis_span_plan",
     "relative_spans_from_plan",
     "restrict_source_analysis_span_plan_by_condition",
+    "reviewed_source_selection",
     "validate_realized_target_analysis_span_plan",
     "validate_target_analysis_span_markers",
     "validate_source_analysis_span_context",

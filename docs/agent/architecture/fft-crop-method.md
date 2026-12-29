@@ -149,6 +149,15 @@ does not change harmonic selection, bins or the noise estimate. Published
 [FPVS work](https://pmc.ncbi.nlm.nih.gov/articles/PMC8463833/) illustrates
 why residual leakage matters.
 
+A shift within a repetition can cancel part of the response even when its
+endpoints agree. For the same automatically approved span, export also
+compares interior marker times with uniform spacing between those endpoints.
+It reports the first offset of at least half a base cycle, measured from
+that spacing, if it exceeds one source sample. Uniform drift is handled
+separately above. This Toolbox warning flags a timing check for
+[phase-locked averaging](https://pmc.ncbi.nlm.nih.gov/articles/PMC5624891/).
+It neither measures optical timing nor changes the accepted data.
+
 A verified contiguous alternative must have the declared sample **and**
 interval counts with no flagged spacing within the span. Retaining the
 original window despite a finding requires independent evidence through

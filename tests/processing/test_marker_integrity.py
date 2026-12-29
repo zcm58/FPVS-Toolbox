@@ -660,7 +660,7 @@ def test_evoked_crop_respects_a_reviewed_contiguous_start_and_recording_scope(mo
     monkeypatch.setattr(post_process, "_load_events_for_file", lambda **kwargs: (events, 60, 0, 12.))
     source, _, starts = post_process._evoked_source_plan(app, _protocol(), scope["recording_id"])
     crop, *_ = post_process._attempt_legacy_55_onbin_crop(
-        np.arange(60)[None, :], 12., 0, 1, source, starts, -2, 1, 1, Fraction(2), 55,
+        np.arange(60)[None, :], 12., 0, 1, source, starts, -2, 1, 1, Fraction(2), 55, 3,
     )
     np.testing.assert_array_equal(crop[0], np.arange(14, 38))
     app.settings["_fpvs_recording_id"] = "another"

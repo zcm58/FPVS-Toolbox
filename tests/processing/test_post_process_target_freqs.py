@@ -316,6 +316,9 @@ def test_post_process_exports_filter_domain_and_structured_notch_hole(tmp_path) 
     ("condition", "wrong_visit", "different Studio visit"),
     ("condition", "reviewed", None),
     ("condition", "drift", None),
+    ("condition", "phase", None),
+    ("condition", "phase_and_drift", None),
+    ("condition", "small_shift", None),
     ("condition", "misaligned", "different first oddball offsets"),
     ("condition", "late", "do not cover"),
 ])
@@ -355,10 +358,13 @@ def test_evoked_export_uses_the_recorded_oddball_grid(
         *[[sample, 0, marker_code] for sample in range(64, sample_count + 65, 64)],
     ], dtype=np.int64)
     count = sample_count + 65
-    if case == "drift":
+    if case in ("drift", "phase_and_drift"):
         # Five samples of drift across 119 intervals. H5 still supports the base bin.
         events[2:, 0] += np.rint(np.arange(121) * 5 / 119).astype(int)
         count = int(events[-1, 0]) + 1
+    if case in ("phase", "phase_and_drift", "small_shift"):
+        # Half of a 10 Hz presentation cycle at 128 Hz is 6.4 samples.
+        events[32:92, 0] += 6 if case == "small_shift" else 7
     elif case == "one_short":
         events = events[:-1]
     elif case == "missing":
@@ -426,9 +432,13 @@ def test_evoked_export_uses_the_recorded_oddball_grid(
     assert crop_calls == [(marker_code, 64, (1, sample_count))]
     result, = tmp_path.rglob("*.fpvs")
     warning = "marker spacing predicts more than half a bin of drift at oddball H8"
-    assert any(warning in message for message in messages) == (case == "drift")
     neighbors = read_condition_sheet(result, sheet_name="FFT and neighbors")
-    assert (warning in str(neighbors.at[0, "warning"])) == (case == "drift")
+    for text, expected in (
+        (warning, case in ("drift", "phase_and_drift")),
+        ("oddball 31 is at least half a base cycle", case in ("phase", "phase_and_drift")),
+    ):
+        assert any(text in message for message in messages) == expected
+        assert (text in str(neighbors.at[0, "warning"])) == expected
 
 
 @pytest.mark.parametrize("identity", [None, "UNREGISTERED"])

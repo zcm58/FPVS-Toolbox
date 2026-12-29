@@ -1,4 +1,5 @@
 # post_process.py
+from bisect import bisect_right
 import logging
 from math import isfinite
 import os
@@ -15,7 +16,7 @@ from fractions import Fraction
 from pathlib import Path
 from time import perf_counter
 from config import DEFAULT_ELECTRODE_NAMES_64  # Ensure these are correct
-from typing import List, Any, Dict
+from typing import Any, Dict, List, NamedTuple, Sequence
 from Tools.Stats.analysis.full_snr import (
     compute_full_snr_from_amplitudes,
     compute_full_snr_prefix_from_amplitudes,
@@ -268,13 +269,47 @@ def _biosemi64_indices(names: list[str]) -> list[int]:
         raise SpectralEligibilityError(f"Missing BioSemi64 electrode {exc.args[0]}.") from exc
 
 
+class _MarkerTiming(NamedTuple):
+    first_order: int | None
+    repetition: int
+    phase_warning: str
+
+
+def _marker_timing(
+    samples: Sequence[int], size: int, cycles: int, every: int, repetition: int,
+    previous: _MarkerTiming | None,
+) -> _MarkerTiming | None:
+    """Keep endpoint drift and an interior timing shift as independent findings."""
+    first = first_off_grid_harmonic(samples, size, cycles)
+    phase = previous.phase_warning if previous else ""
+    if not phase:
+        # Remove uniform rate drift. Compare interior markers with the line
+        # between the same endpoints, multiplying through by interval count.
+        start = samples[0]
+        end = bisect_right(samples, start + size) - 1
+        if end > 1:
+            span = samples[end] - start
+            # At least half a base period and strictly beyond one sample of rounding.
+            limit = max(end, (span - 1) // (2 * every))
+            for index in range(1, end):
+                residual = (samples[index] - start) * end - index * span
+                if abs(residual) > limit:
+                    phase = (
+                        f"Repetition {repetition + 1} oddball {index + 1} is at least half a base "
+                        "cycle from uniform marker spacing within the FFT window. Check stimulus timing."
+                    )
+                    break
+    if previous and previous.first_order is not None and (first is None or first >= previous.first_order):
+        first, repetition = previous.first_order, previous.repetition
+    return _MarkerTiming(first, repetition, phase) if first is not None or phase else None
+
+
 def _reviewed_epoch_rows(
     settings: dict, protocol: FrequencyProtocol, sfreq: float,
-) -> tuple[dict[str, list[dict[str, Any]]], dict[str, tuple[int, int]]]:
-    """Index retained repetitions and the earliest affected order on the source grid."""
+) -> tuple[dict[str, list[dict[str, Any]]], dict[str, _MarkerTiming]]:
+    """Index retained repetitions and marker timing findings on the source grid."""
     from Main_App.processing.analysis_spans import (
-        marker_epoch_metadata, restrict_source_analysis_span_plan_by_condition,
-        validate_realized_target_analysis_span_plan, validate_source_analysis_span_context,
+        marker_epoch_metadata, reviewed_source_selection, validate_realized_target_analysis_span_plan,
     )
     from Main_App.processing.recording_job_settings import preflight_event_plan_for_file
 
@@ -283,12 +318,9 @@ def _reviewed_epoch_rows(
         evidence = preflight_event_plan_for_file(Path(settings["_fpvs_source_file_path"]), settings)
         if evidence.get("studio_visit_sha256") != settings.get("_fpvs_studio_visit_sha256"):
             raise ValueError("Marker evidence belongs to a different Studio visit.")
-        original = validate_source_analysis_span_context(
-            event_plan_payload=evidence, event_map=evidence["condition_event_map"],
-            protocol=protocol, recording_id=recording_id,
-        )
-        source = restrict_source_analysis_span_plan_by_condition(
-            original, excluded_condition_labels=settings["_fpvs_excluded_condition_labels"],
+        source = reviewed_source_selection(
+            event_plan_payload=evidence, protocol=protocol, recording_id=recording_id,
+            excluded_condition_labels=settings["_fpvs_excluded_condition_labels"],
             exclusion_scope={"participant_id": settings["_fpvs_participant_id"], "recording_id": recording_id},
         )
         if source != settings["_fpvs_source_analysis_span_plan"]:
@@ -307,7 +339,7 @@ def _reviewed_epoch_rows(
             for item in evidence["marker_integrity_plan"]["occurrences"]
         }
         rows: dict[str, list[dict[str, Any]]] = {}
-        drift: dict[str, tuple[int, int]] = {}
+        drift: dict[str, _MarkerTiming] = {}
         for span in target["spans"]:
             markers = occurrences[span["occurrence_key"]]
             label = span["condition_label"]
@@ -316,12 +348,13 @@ def _reviewed_epoch_rows(
                 n_step=step, source_plan=source, target_plan=target,
             ))
             if not markers["review_reasons"]:
-                first = first_off_grid_harmonic(
+                finding = _marker_timing(
                     markers["retained_marker_samples"], markers["expected_analyzed_samples"],
-                    markers["expected_analyzed_cycles"],
+                    markers["expected_analyzed_cycles"], protocol.oddball_every_n,
+                    span["repetition_index"], drift.get(label),
                 )
-                if first is not None and (label not in drift or first < drift[label][0]):
-                    drift[label] = first, span["repetition_index"]
+                if finding is not None:
+                    drift[label] = finding
         return rows, drift
     except (KeyError, IndexError, TypeError, ValueError, RuntimeError) as exc:
         raise SpectralEligibilityError(f"Cannot verify reviewed epoch metadata: {exc}") from exc
@@ -887,6 +920,7 @@ def _attempt_legacy_55_onbin_crop(
     nave: int,
     oddball_rate_hz: Fraction,
     oddball_marker_code: int,
+    oddball_every_n: int,
 ):
     """An Evoked average can be cropped only on its own verified sample grid."""
     if plan.sampling_rate_hz != Fraction(str(sfreq)):
@@ -901,11 +935,10 @@ def _attempt_legacy_55_onbin_crop(
         if item.oddball_marker_code != oddball_marker_code or item.occurrence_key not in approved_starts:
             raise ValueError(f"Evoked markers excluded or unapproved for {item.occurrence_key}: {item.review_reasons}.")
         if not item.requires_review:
-            first = first_off_grid_harmonic(
+            drift = _marker_timing(
                 item.retained_marker_samples, item.expected_analyzed_samples, item.expected_analyzed_cycles,
+                oddball_every_n, item.repetition_index, drift,
             )
-            if first is not None and (drift is None or first < drift[0]):
-                drift = first, item.repetition_index
     offsets = {approved_starts[item.occurrence_key] - item.onset_sample - epoch_first for item in matches}
     if len(offsets) != 1:
         raise ValueError("Evoked repetitions have different first oddball offsets. Align the original Epochs.")
@@ -1360,6 +1393,7 @@ def post_process(app: Any, condition_labels_present: List[str]) -> None:
                             epoch_first=data_object.first,
                             object_count=len(data_list), nave=data_object.nave,
                             oddball_rate_hz=frequency_protocol.oddball_rate_hz,
+                            oddball_every_n=frequency_protocol.oddball_every_n,
                             oddball_marker_code=frequency_protocol.oddball_marker_code_for_condition(
                                 condition_id, recording_id=recording_id,
                             ),
@@ -1474,8 +1508,8 @@ def post_process(app: Any, condition_labels_present: List[str]) -> None:
                 source_file_name = os.path.basename(app.data_paths[0]) if app.data_paths else pid
                 neighbors_started = perf_counter()
                 marker_warning = ""
-                if drift is not None:
-                    first, repetition = drift
+                if drift is not None and drift.first_order is not None:
+                    first, repetition = drift.first_order, drift.repetition
                     for item in object_eligibility.eligible_non_presentation_targets:
                         order = item.target.oddball_harmonic_order
                         if order >= first:
@@ -1483,8 +1517,11 @@ def post_process(app: Any, condition_labels_present: List[str]) -> None:
                                 f"Repetition {repetition + 1} marker spacing predicts more than half a bin "
                                 f"of drift at oddball H{order} and higher orders. Check stimulus timing."
                             )
-                            app.log(f"Warning: {cond_label_from_keys} | {marker_warning}")
                             break
+                if drift is not None and drift.phase_warning:
+                    marker_warning = f"{marker_warning} {drift.phase_warning}".strip()
+                if marker_warning:
+                    app.log(f"Warning: {cond_label_from_keys} | {marker_warning}")
                 fft_neighbors_rows.extend(
                     build_fft_neighbors_rows(
                         file_name=source_file_name,
