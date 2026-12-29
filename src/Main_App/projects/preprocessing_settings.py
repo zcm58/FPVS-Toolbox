@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from copy import deepcopy
+from numbers import Real
 from typing import Any, Callable, Dict, Iterable, Mapping
 from Main_App.projects.hardware import (
     HARDWARE_SETTINGS_KEYS, SUPPORTED_ELECTRODE_MONTAGES,
@@ -620,14 +621,21 @@ def _coerce_int(value: Any, *, default: int, field: str) -> int:
     if value in (None, ""):
         return int(default)
     try:
-        return int(value)
-    except (TypeError, ValueError) as exc:  # pragma: no cover - defensive guard
+        number = int(value)
+    except (TypeError, ValueError, OverflowError) as exc:
         raise ValueError(f"Invalid integer for '{field}': {value!r}") from exc
+    if not isinstance(value, str) and (isinstance(value, bool) or not isinstance(value, Real) or number != value):
+        raise ValueError(f"Invalid integer for '{field}': {value!r}")
+    return number
 
 
 def _coerce_str(value: Any, *, default: str, field: str) -> str:
     if value in (None, ""):
         return str(default)
+    if field == "group_significant_selection_electrodes" and isinstance(value, (list, tuple)):
+        if not all(isinstance(label, str) and label.strip() for label in value):
+            raise ValueError(f"Invalid electrode list for '{field}': {value!r}")
+        return ", ".join(value)
     if isinstance(value, (int, float)):
         return str(value)
     if isinstance(value, str):

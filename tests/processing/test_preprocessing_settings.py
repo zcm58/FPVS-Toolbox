@@ -147,6 +147,13 @@ def test_new_projects_explicitly_use_publication_aligned_harmonic_profile():
     assert settings["fixed_harmonic_upper_harmonic_index"] == 6
 
 
+@pytest.mark.parametrize("key", ["fixed_harmonic_upper_harmonic_index", "downsample", "max_chan_idx_keep"])
+@pytest.mark.parametrize("value", [True, 1.9, float("inf")])
+def test_integer_settings_cannot_silently_change_the_analysis(key, value):
+    with pytest.raises(ValueError, match=key):
+        normalize_preprocessing_settings({key: value})
+
+
 def test_harmonic_profile_inputs_normalize_to_manifest_safe_values():
     settings = normalize_preprocessing_settings(
         {

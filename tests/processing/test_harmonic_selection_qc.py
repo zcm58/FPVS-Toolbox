@@ -1172,6 +1172,58 @@ def test_versioned_profile_settings_are_read_from_exact_project_manifest(
     assert settings.group_significant_z_threshold == pytest.approx(1.64)
 
 
+@pytest.mark.parametrize("profile", [HARMONIC_PROFILE_LEGACY_ID, HARMONIC_PROFILE_TWO_CONSECUTIVE_FAILURES_ID])
+def test_saved_policy_cannot_override_locked_v1_thresholds(tmp_path, profile):
+    from Main_App.processing import frequency_domain_qc
+
+    project = SimpleNamespace(project_root=tmp_path)
+    raw = {
+        "harmonic_selection_profile": profile,
+        "group_significant_z_threshold": 2.0,
+        "fixed_harmonic_base_tolerance_hz": 0,
+        "fixed_harmonic_matching_tolerance_hz": 0.5,
+    }
+    (tmp_path / "project.json").write_text(json.dumps({"preprocessing": raw}), encoding="utf8")
+    policy = harmonic_selection_qc._harmonic_selection_settings(project)
+    assert policy.harmonic_selection_profile == profile
+    assert policy.group_significant_z_threshold == 1.64
+    assert policy.fixed_harmonic_base_tolerance_hz == policy.fixed_harmonic_matching_tolerance_hz == 0.01
+    assert policy == frequency_domain_qc._harmonic_selection_settings(project)
+
+
+def test_legacy_fixed_list_survives_a_saved_electrode_list(tmp_path):
+    raw = {
+        "harmonic_selection_policy": FIXED_PREDEFINED_POLICY_NAME,
+        "fixed_harmonic_frequencies_hz": "1.2, 2.4",
+        "group_significant_selection_electrodes": ["Oz", "O2"],
+    }
+    (tmp_path / "project.json").write_text(json.dumps({"preprocessing": raw}), encoding="utf8")
+    policy = harmonic_selection_qc._harmonic_selection_settings(SimpleNamespace(project_root=tmp_path))
+    assert policy.harmonic_selection_profile == HARMONIC_PROFILE_FIXED_ID
+    assert policy.fixed_harmonic_frequencies_hz == "1.2, 2.4"
+    assert policy.group_significant_selection_electrodes == ("O2", "OZ")
+
+
+def test_profile_and_electrode_aliases_follow_project_normalization(tmp_path):
+    raw = {
+        "harmonic_method_profile": HARMONIC_PROFILE_SIGNIFICANT_ONLY_ID,
+        "harmonic_selection_electrode_scope": "frozen_selection_electrodes",
+        "harmonic_selection_electrodes": ["O2", "Oz"],
+    }
+    (tmp_path / "project.json").write_text(json.dumps({"preprocessing": raw}), encoding="utf8")
+    policy = harmonic_selection_qc._harmonic_selection_settings(SimpleNamespace(project_root=tmp_path))
+    assert policy.harmonic_selection_profile == HARMONIC_PROFILE_SIGNIFICANT_ONLY_ID
+    assert policy.group_significant_electrode_scope == "frozen_selection_electrodes"
+    assert policy.group_significant_selection_electrodes == ("O2", "OZ")
+
+
+@pytest.mark.parametrize("value", ["{", "[]", '{"preprocessing":[]}', '{"preprocessing":{"low_pass":-1}}'])
+def test_broken_saved_settings_never_select_a_different_policy(tmp_path, value):
+    (tmp_path / "project.json").write_text(value, encoding="utf8")
+    with pytest.raises(ValueError):
+        harmonic_selection_qc._harmonic_selection_settings(SimpleNamespace(project_root=tmp_path))
+
+
 def test_processing_selection_atomic_manifest_failure_preserves_project(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,

@@ -374,6 +374,10 @@ Rules:
   effective notch is unavailable. Adaptive profiles skip that hole without
   counting it as a detection or failure; fixed/preregistered profiles preserve
   the declaration and fail rather than silently shrinking it.
+- Frequency review and harmonic selection use the same registered project
+  settings. Saved electrode lists and legacy field names survive normalization.
+  Invalid settings block selection. Unregistered project keys cannot override
+  the version 1 detection threshold or fixed-list tolerances.
 - The project harmonic-cache identity includes the named profile/version,
   profile parameters, canonical group assignments, frozen/all-scalp/Legacy
   electrode scope, eligible cohort, event/preprocessing signature, exact

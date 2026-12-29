@@ -2978,23 +2978,9 @@ def _find_first_bca_columns(
 
 
 def _harmonic_selection_settings(project: Any) -> Any:
-    from Main_App.processing.harmonic_settings import harmonic_policy_from_preprocessing
+    from Main_App.processing.harmonic_selection_qc import _harmonic_selection_settings as resolve_settings
 
-    raw_preprocessing: Mapping[str, object] = (
-        getattr(project, "preprocessing", {}) or {}
-    )
-    project_root = getattr(project, "project_root", None)
-    if project_root not in (None, ""):
-        manifest_path = Path(project_root).resolve(strict=False) / "project.json"
-        try:
-            manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError):
-            manifest = None
-        if isinstance(manifest, Mapping) and isinstance(
-            manifest.get("preprocessing"), Mapping
-        ):
-            raw_preprocessing = manifest["preprocessing"]
-    return harmonic_policy_from_preprocessing(raw_preprocessing, use_threshold_overrides=False)
+    return resolve_settings(project)
 
 
 def _recording_assignments_from_index(

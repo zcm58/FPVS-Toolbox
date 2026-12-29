@@ -1194,9 +1194,7 @@ def _dv_policy_payload(settings: DVPolicySettings) -> dict[str, object]:
 
 
 def _harmonic_selection_settings(project: Any) -> DVPolicySettings:
-    return harmonic_policy_from_preprocessing(
-        _persisted_preprocessing_settings(project), use_threshold_overrides=True
-    )
+    return harmonic_policy_from_preprocessing(_persisted_preprocessing_settings(project))
 
 
 def _persisted_preprocessing_settings(project: Any) -> dict[str, object]:
@@ -1207,12 +1205,15 @@ def _persisted_preprocessing_settings(project: Any) -> dict[str, object]:
         manifest_path = Path(project_root).resolve(strict=False) / "project.json"
         try:
             manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError):
-            manifest = None
-        if isinstance(manifest, Mapping):
-            preprocessing = manifest.get("preprocessing")
-            if isinstance(preprocessing, Mapping):
-                return copy.deepcopy(dict(preprocessing))
+        except FileNotFoundError:
+            manifest = {}
+        if not isinstance(manifest, Mapping):
+            raise ValueError("The project manifest must be a JSON object.")
+        if "preprocessing" in manifest:
+            preprocessing = manifest["preprocessing"]
+            if not isinstance(preprocessing, Mapping):
+                raise ValueError("The saved preprocessing settings must be a JSON object.")
+            return copy.deepcopy(dict(preprocessing))
     fallback = getattr(project, "preprocessing", {}) or {}
     return copy.deepcopy(dict(fallback)) if isinstance(fallback, Mapping) else {}
 
