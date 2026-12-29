@@ -472,7 +472,7 @@ class PostProcessingPipeline:
         project_root = Path(self._project.project_root).expanduser().resolve()
         with self._frequency_qc_stage("output_readiness", "Checking completed condition outputs..."):
             processing_ledger = load_ledger(project_root)
-            outcome_ledger = load_recording_condition_outcomes(processing_ledger)
+            outcome_ledger = load_recording_condition_outcomes(processing_ledger, require_current_plan=True)
             if outcome_ledger is None:
                 raise RecordingConditionOutcomeError(
                     "Frequency review is blocked because the current processing run "

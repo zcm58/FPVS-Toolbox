@@ -618,6 +618,12 @@ def test_release_scope_reuses_validated_sources_and_detaches_returned_coverage(t
     require_current_final_release(tmp_path, expected_decision_fingerprint="review-fingerprint")
     assert read_ledger.call_count == read_artifact.call_count == 2
 
+    ledger = read_ledger(tmp_path)
+    ledger["expected_recording_condition_plan"] = {"run_id": "next", "fingerprint": "expected-plan"}
+    save_ledger(tmp_path, ledger)
+    with pytest.raises(RoiCoverageGateError, match="current recording plan"):
+        require_current_final_release(tmp_path, expected_decision_fingerprint="review-fingerprint")
+
 
 @pytest.mark.parametrize("still_registered", [False, True])
 def test_release_scope_rejects_preprocessing_screen_change(tmp_path: Path, still_registered: bool) -> None:
@@ -727,6 +733,57 @@ def test_excluded_workbook_still_needs_its_original_receipt(tmp_path, change):
     ledger["recording_condition_outcomes"] = _outcomes(cell).to_payload()
     with pytest.raises(RecordingConditionOutcomeError, match="P01/Faces"):
         require_indexed_condition_outputs(load_project_dataset_index(tmp_path), ledger)
+
+
+@pytest.mark.parametrize("change", [
+    "missing", "swapped", "extra", "excluded", "unprocessed", "screen", "plan", "run",
+])
+def test_regional_snr_uses_only_current_recording_results(tmp_path, change):
+    from Main_App.exports.regional_snr import _check_inputs
+    from Main_App.projects import load_project_dataset_index
+
+    folder = tmp_path / "1 - Excel Data Files" / "Faces"
+    first, second = (folder / f"{pid}_Faces_Results.xlsx" for pid in ("P01", "P02"))
+    _write_source(first)
+    _write_source(second, missing_channel="Oz")
+    manifest = {"event_map": {"Faces": 1}}
+    path = tmp_path / "project.json"
+    path.write_text(json.dumps(manifest), encoding="utf8")
+    cells = (_cell(first, recording="P01"), _cell(second, recording="P02", participant="P02"))
+    ledger = {
+        "entries": {c.processing_id: {"status": "completed"} for c in cells},
+        "recording_condition_outcomes": _outcomes(*cells).to_payload(),
+        "expected_recording_condition_plan": {"run_id": "run-1", "fingerprint": "expected-plan"},
+    }
+    save_ledger(tmp_path, ledger)
+    _check_inputs(load_project_dataset_index(tmp_path))
+    if change == "excluded":
+        manifest["preprocessing"] = {"manual_excluded_participants": ["P01"]}
+        path.write_text(json.dumps(manifest), encoding="utf8")
+        index = load_project_dataset_index(tmp_path)
+        assert len(index.workbooks) == len(index.excluded_workbooks) == 1
+        _check_inputs(index)
+        return
+    if change == "missing":
+        first.rename(first.with_suffix(".offline"))
+    elif change == "swapped":
+        first.write_bytes(second.read_bytes())
+    elif change == "extra":
+        _write_source(folder / "P03_Faces_Results.xlsx")
+    elif change == "unprocessed":
+        save_ledger(tmp_path, {"entries": {}})
+        manifest["tools"] = {"studio_cohort": {"visits": {}}}
+    elif change in {"plan", "run"}:
+        from Main_App.processing.recording_condition_outcomes import load_recording_condition_outcomes
+
+        ledger["expected_recording_condition_plan"]["fingerprint" if change == "plan" else "run_id"] = "updated"
+        save_ledger(tmp_path, ledger)
+        assert load_recording_condition_outcomes(ledger) == _outcomes(*cells)
+    else:
+        manifest["experimental_qc"] = {"kurtosis_screening_enabled": False}
+    path.write_text(json.dumps(manifest), encoding="utf8")
+    with pytest.raises((ValueError, RuntimeError), match="Processing|processing"):
+        _check_inputs(load_project_dataset_index(tmp_path))
 
 
 @pytest.mark.parametrize("key,value,expected", [

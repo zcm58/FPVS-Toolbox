@@ -174,6 +174,11 @@ Preprocessing exclusions apply to the exact participant, recording or
 condition across frequency review, harmonic selection and final ROI coverage.
 An excluded result retains its workbook and source evidence. Every contributing
 QC-20 outcome must still match its indexed file, participant and trigger code.
+For a Studio cohort, the indexed observations must match its reviewed visits.
+Each active workbook needs a contributing outcome in projects that use QC-20.
+When a processing plan is present, frequency review, indexed analysis and final release require
+outcomes from that run and plan fingerprint. Incremental processing can still
+inspect prior receipts to decide which recordings need new work.
 Changing an exclusion after release requires reviewed post-processing again.
 
 Every standard Summed-BCA consumer must use the exact canonical included BCA
@@ -806,5 +811,7 @@ an intervening metadata write.
 Individual ranking can use local SNR or local Z with sample standard deviation. Users can omit adjacent ranking bins and discard the largest remaining competitor. Group summaries always use regional SNR. Native exports validate every requested target, noise and ranking bin against the realized passband and notches. Historical spreadsheets without usable filter provenance carry that limitation in each response.
 
 FullFFT sample counts and rates must agree with the saved Spectral Eligibility table. The mean of identical retained noise bins is their common value. This keeps a matching target at exactly SNR 1 for the signed-rank test without rounding nearby responses. Flat noise cannot support local Z.
+
+For processed recordings the report checks the reviewed cohort, outstanding repairs, preprocessing settings and each source against its processing receipt. Explicit exclusions reduce the reported sample size. Missing or replaced results and additional unreviewed files block export. Historical workbook-only projects remain readable.
 
 The export saves participant responses, group statistics and method settings under `Regional SNR` in the active project. Trial-mapped projects require a completed processing receipt with matching saved settings, native results and digests. Missing electrodes, incomplete windows, zero noise and ambiguous input spectra stop the export before publication. Historical FullFFT labels must describe a uniform grid from zero within four-decimal rounding, so a missing column cannot shift the neighboring bins.

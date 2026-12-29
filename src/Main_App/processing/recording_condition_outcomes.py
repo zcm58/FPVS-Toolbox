@@ -17,6 +17,7 @@ from Main_App.processing.expected_processing_ledger import (
     EXPECTED_CELL_ACTION_EXCLUDE_RECORDING,
     EXPECTED_CELL_ACTION_PROCESS,
     EXPECTED_PLANNING_STATE_PLANNED,
+    EXPECTED_RECORDING_CONDITION_PLAN_LEDGER_KEY,
     ExpectedRecordingConditionPlan,
 )
 
@@ -784,18 +785,25 @@ def require_pre_review_readiness(
 
 def require_indexed_condition_outputs(
     index: ProjectDatasetIndex, ledger: Mapping[str, Any],
-) -> None:
+) -> RecordingConditionOutcomeLedger | None:
     """Reconcile every contributed condition against the project-wide index.
 
     A legacy project may predate QC-20. A later explicit exclusion still
     accounts for a workbook and must never revive it as an active observation.
     """
-    outcomes = load_recording_condition_outcomes(ledger)
+    from Main_App.processing.raw_registration_state import require_registered_raw_processing_complete
+
+    outcomes = load_recording_condition_outcomes(ledger, require_current_plan=True)
+    manifest = index.manifest or {}
+    require_registered_raw_processing_complete(
+        index.project_root, manifest=manifest, ledger=ledger, outcome_ledger=outcomes,
+    )
     if outcomes is None:
-        return
+        if "studio_cohort" in (manifest.get("tools") or {}):
+            raise RecordingConditionOutcomeError("Run Batch Processing for the current Studio cohort.")
+        return None
     from Main_App.projects.condition_trigger_maps import comparable_event_map, validate_project_trigger_maps
 
-    manifest = index.manifest or {}
     maps = validate_project_trigger_maps(manifest)
     event_map = comparable_event_map(manifest.get("event_map", {}))
     resolved_maps = {}
@@ -811,7 +819,7 @@ def require_indexed_condition_outputs(
             if cell.processing_id not in resolved_maps:
                 resolved_maps[cell.processing_id] = maps.resolve(cell.processing_id).event_map
             event_map = resolved_maps[cell.processing_id]
-        row = indexed.get((cell.processing_id.casefold(), cell.condition_label))
+        row = indexed.pop((cell.processing_id.casefold(), cell.condition_label), None)
         receipt = cell.export_receipt or {}
         entry = entries.get(cell.processing_id) or {}
         if (
@@ -827,14 +835,32 @@ def require_indexed_condition_outputs(
                 "is missing or has changed identity. Check the condition names, "
                 "trigger codes and result paths, then refresh Processing."
             )
+    if indexed:
+        for row in index.workbooks:
+            owner = row.recording_id or row.participant_id
+            if (owner.casefold(), row.condition) in indexed:
+                raise RecordingConditionOutcomeError(
+                    f"Unexpected result for {owner}/{row.condition}. Check the result folder and refresh Processing."
+                )
+    return outcomes
 
 
 def load_recording_condition_outcomes(
     ledger: Mapping[str, Any],
+    *,
+    require_current_plan: bool = False,
 ) -> RecordingConditionOutcomeLedger | None:
-    """Load the current QC-20 result from an already-read processing ledger."""
+    """Read QC-20 outcomes, retaining earlier receipts for incremental processing only."""
 
     raw = ledger.get(RECORDING_CONDITION_OUTCOME_LEDGER_KEY)
+    if require_current_plan and EXPECTED_RECORDING_CONDITION_PLAN_LEDGER_KEY in ledger:
+        plan = ledger[EXPECTED_RECORDING_CONDITION_PLAN_LEDGER_KEY]
+        if (not isinstance(plan, Mapping) or not isinstance(raw, Mapping)
+                or raw.get("expected_plan_run_id") != plan.get("run_id")
+                or raw.get("expected_plan_fingerprint") != plan.get("fingerprint")):
+            raise RecordingConditionOutcomeError(
+                "Finish Processing for the current recording plan before using these results."
+            )
     if raw is None:
         return None
     if not isinstance(raw, Mapping):

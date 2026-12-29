@@ -171,7 +171,7 @@ def test_frequency_review_requires_current_recording_condition_outcomes() -> Non
     qc_source = ast.unparse(qc_method)
 
     assert "load_ledger(project_root)" in qc_source
-    assert "load_recording_condition_outcomes" in qc_source
+    assert "load_recording_condition_outcomes(processing_ledger, require_current_plan=True)" in qc_source
     assert "require_pre_review_readiness(outcome_ledger)" in qc_source
     assert qc_source.index("require_pre_review_readiness(outcome_ledger)") < qc_source.index(
         "self._dataset_index = load_project_dataset_index(project_root)"

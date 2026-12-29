@@ -1,6 +1,7 @@
 """Summarize fixed regional frequency responses from ordinary project FullFFT results."""
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import asdict, dataclass
 from fractions import Fraction
 from hashlib import file_digest
@@ -141,6 +142,8 @@ def _responses(path, regions, noise):
     support = _check_frequency_support(path, metadata, freq[bins])
     frame = read_spectral_sheet_selected_columns(path, required_columns=["Electrode", *(columns[i+1] for i in bins)],
         included_electrodes_upper={e.upper() for r in regions for e in r.electrodes})
+    # The grid was checked above. Avoid copying it into every regional slice.
+    frame.attrs.pop("spectral_metadata", None)
     frame = frame.set_index("Electrode")
     frame.index = frame.index.str.upper()
     measured = []
@@ -184,16 +187,46 @@ def _responses(path, regions, noise):
     return measured, metadata.get("pipeline_preset")
 
 
+def _check_recording_outputs(index):
+    from Main_App.io.result_manifest import result_artifact_identity
+    from Main_App.processing.condition_interpolation_state import require_no_pending_condition_interpolation
+    from Main_App.processing.ledger_store import load_ledger
+    from Main_App.processing.processing_ledger import require_current_preprocessing_qc_settings
+    from Main_App.processing.recording_condition_outcomes import (
+        CELL_PARTIALLY_RETAINED, CELL_READY, require_indexed_condition_outputs, require_pre_review_readiness,
+    )
+
+    root = index.project_root
+    ledger = load_ledger(root)
+    outcomes = require_indexed_condition_outputs(index, ledger)
+    require_no_pending_condition_interpolation(root)
+    require_current_preprocessing_qc_settings(
+        root, ledger=ledger, required_processing_ids={r.recording_id or r.participant_id for r in index.workbooks},
+    )
+    if outcomes is None:
+        return  # Historical workbook-only project.
+    require_pre_review_readiness(outcomes)
+    written = {
+        (cell.processing_id.casefold(), cell.condition_label): (cell.export_receipt or {}).get("workbook_write")
+        for cell in outcomes.cells if cell.status in {CELL_READY, CELL_PARTIALLY_RETAINED}
+    }
+    for record in index.workbooks:
+        write = written.get(((record.recording_id or record.participant_id).casefold(), record.condition))
+        if (not isinstance(write, Mapping) or not write.get("artifact")
+                or write["artifact"] != result_artifact_identity(record.path)):
+            raise ValueError(f"{record.path.name} differs from the processed recording. Refresh Processing.")
+
+
 def _check_inputs(index):
     from Main_App.processing.pipeline_settings_freshness import (
-        RECEIPT_KEY, REASON, pipeline_settings_identity, require_current_pipeline_settings,
+        RECEIPT_KEY, REASON, pipeline_settings_identity,
     )
     for diagnostic in index.diagnostics:
         if diagnostic.code in {"duplicate_participant_condition_workbook", "duplicate_recording_condition_workbook"}:
             raise ValueError(diagnostic.message)
     roster = (index.manifest or {}).get("tools", {}).get("trial_recordings")
     if roster is None:
-        require_current_pipeline_settings(index.project_root, manifest=index.manifest)
+        _check_recording_outputs(index)
         return
     receipt_path = index.excel_root / "trial_recording_run.json"
     if not receipt_path.is_file():

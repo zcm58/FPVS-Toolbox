@@ -368,7 +368,7 @@ def test_base_post_processing_steps_reuse_one_dataset_index(
     monkeypatch.setattr(
         recording_condition_outcomes,
         "load_recording_condition_outcomes",
-        lambda ledger: sentinel_outcomes,
+        lambda ledger, *, require_current_plan: sentinel_outcomes if require_current_plan else None,
     )
     monkeypatch.setattr(
         recording_condition_outcomes,

@@ -303,7 +303,7 @@ def test_same_size_bdf_rewrite_with_restored_mtime_blocks_waveform_replay(tmp_pa
         source_matches(record)
 
 
-@pytest.mark.parametrize("mismatch", ["missing", "elsewhere", "wrong_label", "listed_missing", "changed_trigger"])
+@pytest.mark.parametrize("mismatch", ["missing", "elsewhere", "wrong_label", "listed_missing", "changed_trigger", "extra"])
 def test_ready_cell_must_match_current_path_before_review_or_waveform(tmp_path, mismatch):
     from types import SimpleNamespace
     from Main_App.processing.harmonic_selection_qc import resolve_processing_harmonic_selection_inputs
@@ -315,10 +315,10 @@ def test_ready_cell_must_match_current_path_before_review_or_waveform(tmp_path, 
     faces = excel / "Faces" / "Control" / "P001_Faces_Results.xlsx"
     other = _workbook(excel, "01", "Control", "P001_01_Results.xlsx")
     ledger = load_ledger(tmp_path)
-    ledger["recording_condition_outcomes"] = _outcomes(
-        _cell(faces, recording="P001", participant="P001"),
-        _cell(other, recording="P001", participant="P001", condition="1" if mismatch == "wrong_label" else "01"),
-    ).to_payload()
+    cells = [_cell(faces, recording="P001", participant="P001")]
+    if mismatch != "extra":
+        cells.append(_cell(other, recording="P001", participant="P001", condition="1" if mismatch == "wrong_label" else "01"))
+    ledger["recording_condition_outcomes"] = _outcomes(*cells).to_payload()
     if mismatch == "listed_missing":
         ledger["entries"]["P001"]["missing_condition_labels"] = ["01"]
     elif mismatch == "changed_trigger":

@@ -2073,6 +2073,7 @@ def require_current_final_release(
         validation_scope_active,
     )
     from Main_App.processing.recording_condition_outcomes import (
+        RecordingConditionOutcomeError,
         load_recording_condition_outcomes,
     )
     from Main_App.processing.raw_registration_state import (
@@ -2097,7 +2098,10 @@ def require_current_final_release(
         ) if scoped else ()
     )
     ledger = load_ledger(root)
-    outcomes = load_recording_condition_outcomes(ledger)
+    try:
+        outcomes = load_recording_condition_outcomes(ledger, require_current_plan=True)
+    except RecordingConditionOutcomeError as exc:
+        raise RoiCoverageGateError(str(exc)) from exc
     if outcomes is None:
         raise RoiCoverageGateError(
             "QC-20 final release requires a current recording-condition output ledger."
