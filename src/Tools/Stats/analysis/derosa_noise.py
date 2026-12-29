@@ -6,7 +6,7 @@ import numpy as np
 from Main_App.processing.trimmed_spectral_baseline import (
     DEROSA_OFFSETS, DEROSA_TARGET_METRICS_METHOD, trimmed_neighbor_mean,
 )
-from Tools.Stats.analysis.noise_utils import target_metrics_from_noise, unavailable_target_metrics
+from Tools.Stats.analysis.noise_utils import retained_noise_sd, target_metrics_from_noise, unavailable_target_metrics
 
 
 def compute_derosa_target_metrics(
@@ -37,7 +37,7 @@ def compute_derosa_target_metrics(
             mean = float(trimmed_neighbor_mean(values, [target])[0])
             return target_metrics_from_noise(
                 target, candidates, retained, value, target_amplitude_status, reasons,
-                mean, float(np.std(values[list(retained)], ddof=0)), 0.,
+                mean, retained_noise_sd(values[list(retained)]), 0.,
                 method_version=DEROSA_TARGET_METRICS_METHOD,
             )
         reasons.append("nonfinite_noise_support")

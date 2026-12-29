@@ -91,6 +91,10 @@ summation order. The optional `fft_amplitude_undoubled_v1` spectrum returns
 |FFT|/N. Eligibility fingerprints include the baseline and normalization so
 that a cohort cannot mix amplitudes from different scales.
 
+For Baker and De Rosa target metrics, identical retained bins have zero
+population SD and no local Z. Test for equality after each method's trimming
+step. Preserve the registered mean, BCA, SNR and retained bin identities.
+
 The registry order describes fixed slots and their phases. Review and admission
 are separate execution paths; optional review is not falsely reported as a
 mandatory numerical operation. The Raw preprocessing owner preserves its locked

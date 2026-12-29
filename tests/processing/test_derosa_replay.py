@@ -46,6 +46,20 @@ def test_single_precision_matches_archived_operation_order():
     np.testing.assert_array_equal(actual, expected)
 
 
+@pytest.mark.parametrize("trim_extremes", [False, True])
+def test_constant_retained_de_rosa_noise_has_no_local_z(trim_extremes):
+    from Tools.Stats.analysis.derosa_noise import compute_derosa_target_metrics
+
+    values = np.full(40, 0.1)
+    values[16] = 1.
+    if trim_extremes:
+        values[5], values[27] = 0., 2.
+    result = compute_derosa_target_metrics(values, target_idx=16)
+    assert len(result.retained_bin_indices) == (18 if trim_extremes else 19)
+    assert result.noise_population_sd == 0. and result.local_z is None
+    assert result.bca == pytest.approx(0.9) and result.snr == pytest.approx(10.)
+
+
 def test_registered_target_metric_bounds_ties_and_zero_noise():
     from Tools.Stats.analysis.derosa_noise import compute_derosa_target_metrics
 

@@ -37,6 +37,10 @@ python -m Main_App.validation mazancieux_2026 ARCHIVE_FOLDER TOOLBOX_PROJECT --p
 
 The default mean and FFT above use `float64_repetition_mean_v1` and `fft_amplitude_v1`. Headless tests separately follow saved Baker and De Rosa choices into ordinary condition exports and check the Barnes filter on a recording with a discontinuity. [Baker export test](../../../tests/processing/test_baker_target_metrics.py) · [De Rosa export and normalization tests](../../../tests/processing/test_derosa_replay.py) · [Barnes filter test](../../../tests/processing/test_barnes_published_methods.py)
 
+The Barnes article replay requires finite target and neighboring amplitudes.
+If removing the largest neighbor leaves constant noise for any electrode,
+local Z is undefined and the replay stops before ranking the response.
+
 The Barnes Guided setup run covers raw recording admission, processing, project spectra and regional SNR. The other four archive comparisons cover the entry points and stages listed above. Guided ICA fitting, automatic cohort harmonic selection and other combinations of settings need their own validation. [Project method definitions](../architecture/pipeline-methods.md)
 
 ## Interpreting agreement

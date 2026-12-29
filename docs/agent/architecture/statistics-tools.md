@@ -360,7 +360,7 @@ Rules:
   condition spectrum and eligible candidate, compute
   `(target_amplitude - noise_mean) / noise_std`. Use +/-10 FFT bins around the
   target, exclude target-1, target, and target+1, require at least four finite
-  noise bins, drop one finite minimum and maximum when more than two remain,
+  noise bins, drop distinct minimum and maximum bins even when all values tie,
   and calculate the population SD (`ddof=0`). Detection is strict `z > 1.64`.
   Never switch to workbook `Z Score` sheets, SNR, nearest-bin matching,
   inclusive `>=`, sample SD, or a different noise rule without an explicitly

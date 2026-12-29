@@ -39,6 +39,7 @@ from Tools.Stats.analysis.dv_policy_settings import (
     GROUP_SIGNIFICANT_SUMMATION_TWO_CONSECUTIVE_FAILURES,
     LOCKED_ODDBALL_FREQUENCY_HZ,
 )
+from Tools.Stats.analysis.noise_utils import retained_noise_sd
 from Tools.Stats.analysis.harmonic_selection_domain import (
     GROUP_SIGNIFICANT_BASE_TOLERANCE_HZ,
     GROUP_SIGNIFICANT_FREQUENCY_DECIMALS as GROUP_SIGNIFICANT_FREQUENCY_DECIMALS,
@@ -3106,10 +3107,12 @@ def _compute_noise_stats_for_planned_bin(
         noise_vals = np.asarray([value for _idx, value in used_pairs], dtype=float)
         max_idx = int(noise_vals.argmax())
         min_idx = int(noise_vals.argmin())
+        if max_idx == min_idx:
+            max_idx = len(used_pairs) - 1
         used_pairs = [
             pair
             for pair_index, pair in enumerate(used_pairs)
-            if pair_index not in {max_idx, min_idx}
+            if pair_index != max_idx and pair_index != min_idx
         ]
     if not used_pairs:
         return GroupSignificantNoiseStats(
@@ -3121,7 +3124,7 @@ def _compute_noise_stats_for_planned_bin(
     used_values = np.asarray([value for _idx, value in used_pairs], dtype=float)
     return GroupSignificantNoiseStats(
         mean_uv=float(used_values.mean()),
-        std_uv=float(used_values.std(ddof=0)),
+        std_uv=retained_noise_sd(used_values),
         candidate_bin_indices=tuple(idx for idx, _value in finite_pairs),
         used_bin_indices=tuple(idx for idx, _value in used_pairs),
     )

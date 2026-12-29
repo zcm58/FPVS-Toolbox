@@ -8,7 +8,7 @@ import numpy as np
 
 from Main_App.processing.baker_noise_domain import BAKER_TARGET_METRICS_METHOD, baker_candidate_bins
 from Tools.Stats.analysis.noise_utils import (
-    QC14NoiseMetricResult, target_metrics_from_noise, unavailable_target_metrics,
+    QC14NoiseMetricResult, retained_noise_sd, target_metrics_from_noise, unavailable_target_metrics,
 )
 
 
@@ -51,7 +51,7 @@ def compute_baker_target_metrics(
                 samples = values[retained]
                 return target_metrics_from_noise(
                     target, candidates, tuple(retained), target_value, target_amplitude_status,
-                    reasons, float(samples.mean()), float(samples.std(ddof=0)), 0.0,
+                    reasons, float(samples.mean()), retained_noise_sd(samples), 0.0,
                     method_version=BAKER_TARGET_METRICS_METHOD,
                 )
             reasons.append("no_retained_noise_bins")

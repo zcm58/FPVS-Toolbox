@@ -279,6 +279,16 @@ def test_two_failure_profile_skips_canonical_eligibility_hole(
     assert selection.spectral_eligibility_fingerprint == "eligibility-fixture"
 
 
+def test_equal_noise_removes_two_distinct_extrema() -> None:
+    result = group_policy._compute_noise_stats_for_planned_bin(
+        dict.fromkeys(range(21), 0.1), 10, window_size=10,
+        min_bins=4, require_complete_window=True,
+    )
+    assert len(result.candidate_bin_indices) == 18
+    assert len(set(result.used_bin_indices)) == 16
+    assert result.mean_uv == 0.1 and result.std_uv == 0.
+
+
 def test_two_failure_profile_rejects_undefined_z_instead_of_counting_failure(
     tmp_path: Path,
 ) -> None:

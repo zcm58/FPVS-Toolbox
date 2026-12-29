@@ -8,7 +8,7 @@ import pytest
 from Main_App.processing.fft_hann_filter import bandpass_mask, filter_segment
 from Main_App.processing.pipeline_plan import default_pipeline_config, resolve_pipeline_plan
 from Main_App.processing.temporal_filters import FFT_HANN_METHOD, filter_edge_version
-from Main_App.validation.barnes import SCALP, _article_rank_z, _input_trials, _letswave_spectrum, _summaries
+from Main_App.validation.barnes import SCALP, _article_rank_z, _input_trials, _letswave_spectrum, _paper_metrics, _summaries
 
 
 def test_opt_in_fft_filter_uses_the_same_kernel_and_respects_discontinuities():
@@ -61,6 +61,18 @@ def test_barnes_rejects_incomplete_or_duplicate_trials(tmp_path):
     (tmp_path / "copy/p02_trial01_facesScram.bdf").touch()
     with pytest.raises(ValueError, match="Duplicate"):
         _input_trials(tmp_path, [2])
+
+
+@pytest.mark.parametrize("bad_bin", [None, 12, 22])
+def test_article_rejects_flat_retained_noise_and_nonfinite_bins(bad_bin):
+    data = np.random.default_rng(56).uniform(0.1, 1., (2, 45))
+    if bad_bin is None:
+        data[0] = 0.1
+        data[0, 12] = 2.  # Removing the largest bin leaves identical neighbors.
+    else:
+        data[0, bad_bin] = np.nan
+    with pytest.raises(ValueError, match="local noise"):
+        _paper_metrics(data, 22)
 
 
 def test_barnes_article_rank_skips_adjacent_and_removes_only_one_flank():

@@ -179,6 +179,9 @@ half the default amplitude scale. The paper's ROI analysis uses the first
 four oddball and first four base harmonics. The study replay uses these
 fixed lists and the authors’ deposited amplitude spectra. [Study](https://doi.org/10.1016/j.cortex.2022.01.005) · [Archive](https://osf.io/tcrq8/)
 
+Both methods leave local Z unavailable when all retained noise bins are equal.
+The noise standard deviation is zero. BCA and SNR keep their usual rules.
+
 Ordinary project processing checks each target and its actual noise bins
 against the project protocol, filters and notches. Inspect **Spectral
 Eligibility** and **Spectral Metric QC** for the exact candidate and retained

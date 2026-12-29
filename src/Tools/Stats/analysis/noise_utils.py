@@ -227,6 +227,15 @@ def compute_qc14_standard_metrics_for_channels(
     )
 
 
+def retained_noise_sd(samples: np.ndarray) -> float:
+    """Population SD of nonempty finite bins, exact for a constant window."""
+    # Rounding the arithmetic mean can leave a nonzero residual even when
+    # every retained bin is identical. Do not mask genuine small differences.
+    if samples[0] == samples[-1] and (samples == samples[0]).all():
+        return 0.0
+    return float(samples.std(ddof=0))
+
+
 def target_metrics_from_noise(
     target: int,
     candidates: tuple[int, ...],

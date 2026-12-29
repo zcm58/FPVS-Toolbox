@@ -66,9 +66,11 @@ def _trial(path):
 def _paper_metrics(data, index):
     """Article text: ten neighbors on each side after skipping adjacent bins; remove the single largest."""
     neighbors = np.concatenate((data[:, index - 11:index - 1], data[:, index + 2:index + 12]), axis=1)
+    if not np.isfinite(neighbors).all() or not np.isfinite(data[:, index]).all():
+        raise ValueError("The article's local noise calculation requires finite amplitudes.")
     retained = np.sort(neighbors, axis=1)[:, :-1]
     mean, sd = retained.mean(axis=1), retained.std(axis=1, ddof=1)
-    if np.any(mean <= 0) or np.any(sd <= 0):
+    if np.any(retained[:, 0] == retained[:, -1]) or np.any(mean <= 0) or np.any(sd <= 0):
         raise ValueError("The article's local noise is unavailable.")
     return [(data[:, index] / mean).mean(), ((data[:, index] - mean) / sd).mean()]
 

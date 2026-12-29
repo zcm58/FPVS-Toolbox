@@ -62,6 +62,18 @@ def test_unavailable_and_missing_bins_keep_their_place():
         compute_baker_target_metrics(values, target_idx=20, candidate_bin_indices=(19, 21))
 
 
+def test_baker_local_z_distinguishes_constant_and_nearly_constant_retained_bins():
+    values = np.full(40, 0.1)
+    values[6], values[16], values[26] = 2., 1., 2.
+    result = compute_baker_target_metrics(values, target_idx=16)
+    assert len(result.retained_bin_indices) == 20
+    assert result.noise_population_sd == 0. and result.local_z is None
+    assert "effectively_zero_noise_population_sd" in result.reason_codes
+    assert result.bca == pytest.approx(0.9) and result.snr == pytest.approx(10.)
+    values[7] = np.nextafter(0.1, 1.)
+    assert compute_baker_target_metrics(values, target_idx=16).local_z is not None
+
+
 def test_wider_candidate_domain_checks_real_filter_evidence_and_round_trips():
     # At 1.2 Hz and a 1/120-Hz grid, 1.3 Hz is 12 bins to the right.
     kwargs = dict(protocol=_protocol(), sampling_rate_hz=256, analyzed_samples=30720,
