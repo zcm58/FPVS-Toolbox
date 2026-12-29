@@ -667,6 +667,8 @@ When a revision removes a visit, Batch Processing can verify and retain
 every remaining recording without launching EEG workers. The background
 task reconciles a new condition matrix before group analysis. Release
 requires the exact active roster, including when reading cached results.
+Resuming an already reconciled batch checks the visit and source approvals
+against the saved worker evidence without reopening the EEG files.
 
 Studio receipts and previous workbooks use regular files under
 `.fpvs_imports/studio`. Each parent must resolve within the project.

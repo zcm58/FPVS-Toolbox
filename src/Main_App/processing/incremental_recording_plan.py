@@ -44,19 +44,29 @@ class RetainedStudioBatch:
     event_map: Mapping
 
     def prepare(self, project) -> None:
-        from Main_App.projects.studio_cohort import selected_recording_ids
+        from Main_App.projects.studio_cohort import selected_recording_visits
+        from Main_App.projects.studio_recording_identity import studio_source_approvals
 
         root = Path(project.project_root)
         manifest = json.loads((root / "project.json").read_bytes())
-        selected = selected_recording_ids(manifest)
-        cohort = manifest["tools"]["studio_cohort"]
-        if (not selected or self.plan.run_files or selected != {s.processing_id for s in self.plan.states}
-                or cohort != project.manifest["tools"]["studio_cohort"]):
+        visits = selected_recording_visits(manifest) or {}
+        cohort = manifest.get("tools", {}).get("studio_cohort")
+        selected = visits.keys()
+        if (not selected or self.plan.run_files or len(self.plan.states) != len(selected)
+                or cohort != project.manifest["tools"]["studio_cohort"]
+                or self.plan.studio_source_approvals != studio_source_approvals(manifest)
+                or selected != {s.processing_id for s in self.plan.states}
+                or any(
+                    s.info.studio_order is None
+                    or s.info.studio_order.evidence_sha256 != cohort["visits"][visits[s.processing_id]].get("evidence_sha256")
+                    for s in self.plan.states
+                )):
             raise ValueError("The Studio roster changed. Check the current Batch Processing inputs again.")
         ledger = load_ledger(root)
         prior = load_recording_condition_outcomes(ledger)
         if (prior is not None and prior.expected_plan_run_id != cohort.get("previous_processing_run")
                 and {c.processing_id for c in prior.cells} == selected):
+            require_retained_studio_sources(self.plan, ledger, self.plan.studio_source_approvals, set())
             return
         for state in self.plan.states:
             if not _state_still_matches_ledger(
@@ -219,7 +229,7 @@ def require_retained_studio_sources(processing_plan, prior_ledger, approvals, ru
     for state in processing_plan.states:
         if not approvals and state.info.studio_order is None:
             continue
-        if state.info.path.resolve(strict=False) in run_paths:
+        if run_paths and state.info.path.resolve(strict=False) in run_paths:
             continue
         entry = entries.get(state.processing_id) if isinstance(entries, Mapping) else None
         if not entry_matches_studio_approval(approvals, state.info, entry if isinstance(entry, Mapping) else {}):

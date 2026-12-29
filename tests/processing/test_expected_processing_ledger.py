@@ -1340,6 +1340,24 @@ def test_studio_subset_reconciles_only_the_retained_visit_without_rewriting_expo
     assert all(p.read_bytes() == data for p, data in original.items())
     batch.prepare(project)
     assert load_ledger(tmp_path) == after
+    old.info.path.rename(tmp_path / "unmounted.bdf")
+    batch.prepare(project)
+    for key in ("source_revision", "studio_visit_sha256"):
+        changed = load_ledger(tmp_path)
+        del changed["entries"][old.processing_id][key]
+        save_ledger(tmp_path, changed)
+        with pytest.raises(ValueError, match="approved Studio source"):
+            batch.prepare(project)
+        assert load_ledger(tmp_path) == changed
+        save_ledger(tmp_path, after)
+    for key, value in (("evidence_sha256", "b" * 64), ("file_identity", [1, 1])):
+        previous = cohort["visits"]["one"][key]
+        cohort["visits"]["one"][key] = value
+        path.write_text(json.dumps(manifest), encoding="utf-8")
+        with pytest.raises(ValueError, match="roster"):
+            batch.prepare(project)
+        cohort["visits"]["one"][key] = previous
+    assert all(p.read_bytes() == data for p, data in original.items())
 
 
 def test_new_explicit_condition_exclusion_cannot_reuse_previous_written_cell(tmp_path):
