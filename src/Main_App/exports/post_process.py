@@ -357,12 +357,18 @@ def _validate_target_epoch_metadata(
         raise SpectralEligibilityError("Invalid target epoch grid or metadata dimensions.")
     if expected is not None and len(expected) != n_epochs:
         raise SpectralEligibilityError("Epoch count disagrees with the reviewed repetitions.")
-    approved = any(key in rows for key in (
-        "approved_span_fingerprint", "marker_plan_fingerprint", "marker_disposition",
-        "target_start_sample", "source_start_sample", "occurrence_key",
-    ))
+    columns = set(rows.columns)
+    if not columns.isdisjoint({
+        "trial_source", "trial_sha256", "trial_scalp_banks", "trial_repetition", "trial_onset_code",
+    }):
+        raise SpectralEligibilityError("Periodic epochs cannot carry single-onset trial identities.")
+    approved = not columns.isdisjoint({
+        "approved_span_fingerprint", "marker_plan_fingerprint", "marker_disposition", "occurrence_key",
+        "target_start_sample", "target_stop_sample", "source_start_sample", "source_stop_sample",
+        "marker_raw_count", "marker_retained_count", "marker_duplicate_count",
+    })
     mode = "project_marker_plan_target_grid_v2" if approved else "55_onbin"
-    identified = "oddball_id" in rows or "occurrence_key" in rows or "repetition_index" in rows
+    identified = not columns.isdisjoint({"oddball_id", "occurrence_key", "repetition_index"})
     if identified:
         if (events is None or events.shape != (n_epochs, 3)
                 or not np.issubdtype(events.dtype, np.integer) or protocol is None):
@@ -1690,10 +1696,11 @@ def post_process(app: Any, condition_labels_present: List[str]) -> None:
                     accum["bca"] += metrics_bca
                     full_snr_accum += full_snr_matrix
                     full_fft_accum += fft_amplitudes
+                try:
+                    retained_occurrences.extend(_retained_occurrence_receipts(data_object, data_idx + 1))
+                except (KeyError, TypeError, ValueError, OverflowError) as exc:
+                    raise SpectralEligibilityError(f"Invalid retained occurrence metadata: {exc}") from exc
                 valid_data_count += 1
-                retained_occurrences.extend(
-                    _retained_occurrence_receipts(data_object, data_idx + 1)
-                )
             except Exception as e:
                 app.log(
                     f"!!! Error post-processing data object {data_idx + 1}: {e}\n{traceback.format_exc()}"

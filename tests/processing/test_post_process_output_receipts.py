@@ -489,6 +489,8 @@ def test_inconsistent_metadata_cannot_be_hidden_by_another_valid_repetition(fiel
     ("first55_samp", None), ("first55_samp", .5), ("last55_samp", 2399),
     ("N_step", 1), ("N_step", 200.25), ("N_step", True), ("N_step", None),
     ("N_used", 2401), ("N_mod_step", 1), ("fallback_reason", "truncated"),
+    ("source_stop_sample", "unknown"), ("target_stop_sample", 2400.5),
+    ("marker_raw_count", 3), ("marker_duplicate_count", -1),
 ])
 def test_legacy_crops_require_whole_cycles_in_every_repetition(key, value):
     from Main_App.exports.post_process import _validate_target_epoch_metadata
@@ -502,6 +504,25 @@ def test_legacy_crops_require_whole_cycles_in_every_repetition(key, value):
     )
     with pytest.raises(SpectralEligibilityError):
         _validate_target_epoch_metadata(pd.DataFrame([row, {**row, key: value}]), *args)
+
+
+@pytest.mark.parametrize("field", ["trial_source", "trial_repetition", "receipt_error"])
+def test_periodic_export_requires_complete_occurrence_records(tmp_path, monkeypatch, field):
+    from Main_App.processing.spectral_eligibility import SpectralEligibilityError
+
+    epochs = _epochs()
+    if field == "receipt_error":
+        def fail(*_):
+            raise ValueError("Cannot read occurrence metadata.")
+
+        monkeypatch.setattr("Main_App.exports.post_process._retained_occurrence_receipts", fail)
+    else:
+        epochs.metadata[field] = "another.bdf" if field == "trial_source" else 1
+    app = _app(tmp_path, epochs)
+    with pytest.raises(SpectralEligibilityError, match="trial|occurrence"):
+        post_process(app, ["Faces"])
+    assert not list(tmp_path.rglob("*.fpvs"))
+    assert app.export_receipts[0]["status"] == "blocked"
 
 
 def test_incomplete_input_list_cannot_publish_a_partial_average(tmp_path):

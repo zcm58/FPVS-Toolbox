@@ -225,8 +225,17 @@ Missing boundary markers cannot be repaired by snapping to another event.
 The source and observed target origins remain separate, so nonzero
 `first_samp` is not accidentally applied twice. Existing source timestamps are
 preserved; the lower-rate grid still has the timing quantization present in v3.
+For example, with zero-based grids covering the same whole seconds, MNE
+assigns an isolated marker at sample 1,900 (300 Hz) to sample 1,622 (256 Hz).
+Rounding the source time to the nearest target sample gives 1,621. Keep the
+[native event time](https://mne.tools/1.9/generated/mne.io.Raw.html#mne.io.Raw.resample)
+for timing comparisons.
 Timing-version changes invalidate processed caches and incremental completion
 records before the corrected windows can be reused downstream.
+
+Periodic epochs and single-onset trial files have distinct recording identities.
+An export with mixed identities, an incomplete marker span or a failed
+occurrence record stops before writing the condition results.
 
 Normal condition workbooks report the realized grid in `FFT Metadata` and the
 exact protocol/grid/filter identity in `Spectral Eligibility`. `FFT Bin Width
