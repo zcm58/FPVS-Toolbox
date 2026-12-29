@@ -40,7 +40,8 @@ def write_source(tmp, source):
 
 @pytest.mark.parametrize("change", [
     None, "block", "short", "duplicate", "gap", "index", "seed", "boolean", "missing seeds",
-    "fixation", "snapshot only", "snapshot seed",
+    "fixation", "snapshot only", "snapshot seed", "snapshot order", "snapshot mode",
+    "snapshot invalid", "mixed saved", "saved new", "aggregate", "invalid stimulus", "missing mode",
 ])
 def test_visit_reconciles_block_order_and_retained_presentation_numbers(tmp_path, change):
     source = make_source()
@@ -81,13 +82,35 @@ def test_visit_reconciles_block_order_and_retained_presentation_numbers(tmp_path
         del meta["randomization_seeds"]
     elif change == "fixation":
         runs[1]["randomization"]["fixation_count_seed"] += 1
-    elif change in ("snapshot only", "snapshot seed"):
+    elif change in ("mixed saved", "saved new", "aggregate", "invalid stimulus", "missing mode"):
+        meta["ordering_policy"] = "saved_randomized_blocks"
+        modes = {"condition_order": "fixed", "stimulus": "sequential", "fixation": "new"}
+        if change == "saved new":
+            modes["condition_order"] = "new"
+        elif change == "aggregate":
+            modes["fixation"] = "fixed"
+        elif change == "invalid stimulus":
+            modes["stimulus"] = "unknown"
+        elif change == "missing mode":
+            del modes["stimulus"]
+        meta["randomization_modes"] = modes
+        for run in runs:
+            run["randomization"]["modes"] = dict(modes)
+    elif change and change.startswith("snapshot"):
         del visit["session_randomization"]
         if change == "snapshot seed":
             runs[0]["randomization"]["fixation_onset_seed"] += 1
+        elif change == "snapshot order":
+            # Changing the order root leaves the stimulus and fixation seeds valid.
+            runs[1]["randomization"]["seeds"]["condition_order_seed"] += 1
+        elif change == "snapshot mode":
+            runs[1]["randomization"]["mode"] = "fixed"
+        elif change == "snapshot invalid":
+            for run in runs:
+                run["randomization"]["mode"] = "sequential"
     (tmp_path / "P001.bdf").write_bytes(b"synthetic")
     row = review_study(write_source(tmp_path, source), tmp_path).rows[0]
-    assert row.status == ("clear" if change in (None, "snapshot only") else "exception")
+    assert row.status == ("clear" if change in (None, "snapshot only", "mixed saved") else "exception")
     if row.status == "exception":
         assert "Studio" in row.problem
 

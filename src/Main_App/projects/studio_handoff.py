@@ -629,6 +629,22 @@ def _check_studio_schedule_seeds(run: Mapping, saved: Mapping, index: int) -> No
             raise ValueError(f"Studio {domain} seed conflicts with {condition} presentation {index}.")
 
 
+def _condition_order_mode(mode, modes) -> str:
+    """Studio permits a fixed order alongside new stimulus or fixation schedules."""
+    if mode not in ("fixed", "new"):
+        raise ValueError("Invalid Studio randomization mode.")
+    if modes is None:
+        return mode
+    modes = _object(modes, "Studio randomization modes")
+    if (modes.keys() != {"condition_order", "stimulus", "fixation"}
+            or modes["condition_order"] not in ("fixed", "new")
+            or modes["stimulus"] not in ("fixed", "new", "sequential")
+            or modes["fixation"] not in ("fixed", "new")
+            or (mode == "new") != ("new" in modes.values())):
+        raise ValueError("Studio per-category randomization conflicts with the overall mode.")
+    return modes["condition_order"]
+
+
 def validate_studio_run_order(
     runs: list, summary: Mapping, *, check_positions: bool = False,
 ) -> None:
@@ -653,15 +669,21 @@ def validate_studio_run_order(
                 position += 1
 
     seeds = summary.get("randomization_seeds")
-    if any(summary.get("randomization_" + key) is not None for key in ("seeds", "mode", "modes", "algorithm_version")):
+    mode, modes = summary.get("randomization_mode"), summary.get("randomization_modes")
+    version = summary.get("randomization_algorithm_version")
+    shared = None
+    order_mode = None
+    if seeds is not None or mode is not None or modes is not None or version is not None:
         seeds = _object(seeds, "Studio randomization seeds")
         if (not {"condition_order_seed", "stimulus_seed", "fixation_seed"} <= seeds.keys()
                 or type(summary.get("session_seed")) is not int or summary["session_seed"] != seeds["condition_order_seed"]
-                or type(summary.get("randomization_algorithm_version")) is not int
-                or summary["randomization_algorithm_version"] != 1
-                or summary.get("randomization_mode") not in ("fixed", "new")
+                or type(version) is not int or version != 1
                 or any(type(value) is not int or not 0 <= value < 2**31 for value in seeds.values())):
             raise ValueError("Studio session randomization or its seeds are inconsistent.")
+        order_mode = _condition_order_mode(mode, modes)
+        shared = seeds, mode, modes, version
+    if summary.get("ordering_policy") in ("saved_no_adjacent", "saved_randomized_blocks") and order_mode != "fixed":
+        raise ValueError("Studio saved condition ordering requires a fixed condition order.")
     last = {}
     for entry in runs:
         run = _object(entry, "Studio completed run")
@@ -673,10 +695,13 @@ def validate_studio_run_order(
             if number is not None and number != index:
                 raise ValueError("Studio presentation number conflicts with the randomized run.")
             number = index
-            if seeds is not None and any(
-                randomization.get(key) != summary.get("randomization_" + key)
-                for key in ("seeds", "mode", "modes", "algorithm_version")
-            ):
+            policy = (randomization.get("seeds"), randomization.get("mode"),
+                      randomization.get("modes"), randomization.get("algorithm_version"))
+            if shared is None:
+                # A prelaunch snapshot may retain the run policies without the session summary.
+                _condition_order_mode(policy[1], policy[2])
+                shared = policy
+            elif policy != shared:
                 raise ValueError("Studio run randomization conflicts with the saved session seeds.")
             _check_studio_schedule_seeds(run, randomization, index)
         if number is not None:
