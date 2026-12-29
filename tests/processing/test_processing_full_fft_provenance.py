@@ -517,6 +517,45 @@ def test_completion_timestamp_refresh_does_not_invalidate_full_fft(
     assert manifest_path.read_bytes() == before
 
 
+def test_unfinished_plan_blocks_old_geometry_and_spectra_even_with_a_saved_index(tmp_path):
+    from Main_App.processing.expected_processing_ledger import EXPECTED_RECORDING_CONDITION_PLAN_LEDGER_KEY
+    from Main_App.processing.ledger_store import load_ledger, save_ledger
+
+    root = _managed_full_fft_project(tmp_path)
+    write_project_full_fft_provenance(root, base_frequency_hz=6., oddball_frequency_hz=1.2)
+    index = full_fft_provenance.load_project_dataset_index(root)
+    before = (root / "project.json").read_bytes()
+    ledger = load_ledger(root)
+    ledger[EXPECTED_RECORDING_CONDITION_PLAN_LEDGER_KEY] = {"run_id": "next", "fingerprint": "new"}
+    save_ledger(root, ledger)
+    for check in (require_current_project_pre_review_geometry, require_current_project_workbook_geometry,
+                  require_current_project_full_fft_provenance):
+        with pytest.raises(FullFftProvenanceStaleError, match="current recording plan"):
+            check(root, dataset_index=index)
+    with pytest.raises(FullFftProvenanceStaleError, match="current recording plan"):
+        write_project_full_fft_provenance(root, base_frequency_hz=6., oddball_frequency_hz=1.2)
+    assert (root / "project.json").read_bytes() == before
+
+
+def test_full_fft_rechecks_processing_while_reading_headers(tmp_path, monkeypatch):
+    from Main_App.processing.ledger_store import load_ledger, save_ledger
+
+    root = _managed_full_fft_project(tmp_path)
+    before = (root / "project.json").read_bytes()
+    read_header = full_fft_provenance._read_full_fft_header
+
+    def changed(path):
+        ledger = load_ledger(root)
+        ledger["entries"]["P2"]["processing_fingerprint"] = "reprocessed"
+        save_ledger(root, ledger)
+        return read_header(path)
+
+    monkeypatch.setattr(full_fft_provenance, "_read_full_fft_header", changed)
+    with pytest.raises(FullFftProvenanceStaleError, match="changed while provenance"):
+        write_project_full_fft_provenance(root, base_frequency_hz=6., oddball_frequency_hz=1.2)
+    assert (root / "project.json").read_bytes() == before
+
+
 @pytest.mark.parametrize("reuse_index", [False, True])
 def test_current_protocol_read_uses_only_a_fresh_index_manifest(tmp_path, monkeypatch, reuse_index):
     root = _managed_full_fft_project(tmp_path)

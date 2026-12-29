@@ -561,7 +561,7 @@ def test_disabled_screen_preserves_explicit_exclusions_and_reenable_reviews_agai
     assert enabled["reconfirmation_findings"]
 
 
-def test_review_evidence_is_versioned_complete_and_current(tmp_path) -> None:
+def test_review_evidence_is_versioned_complete_and_current(tmp_path, monkeypatch) -> None:
     project = _make_project(tmp_path)
     report = run_frequency_domain_qc_review(project)
 
@@ -586,12 +586,23 @@ def test_review_evidence_is_versioned_complete_and_current(tmp_path) -> None:
     assert evidence["evidence_fingerprint"] == state["last_review"][
         "evidence_fingerprint"
     ]
+    reads = []
+    read_manifest = frequency_qc._read_manifest
+
+    def counted_read(path):
+        reads.append(path)
+        return read_manifest(path)
+
+    monkeypatch.setattr(frequency_qc, "_read_manifest", counted_read)
     assert resolve_frequency_qc_coverage_decisions(
         project.project_root
     ).review_complete
+    assert reads == [project.project_root / "project.json"]
+    reads.clear()
     assert load_current_frequency_qc_review_evidence(
         project.project_root
     ) == evidence
+    assert reads == [project.project_root / "project.json"]
 
 
 @pytest.mark.parametrize(

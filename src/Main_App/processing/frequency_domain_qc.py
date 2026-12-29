@@ -1475,7 +1475,15 @@ def resolve_frequency_qc_coverage_decisions(
     """Return current explicit QC-17 decisions for final ROI/release gates."""
 
     root = Path(project_root).resolve() if project_root not in (None, "") else None
-    state = load_frequency_domain_qc_state(project_root)
+    return _resolve_frequency_review(root)[0]
+
+
+def _resolve_frequency_review(
+    root: Path | None,
+) -> tuple[FrequencyDomainCoverageDecisions, dict[str, object] | None]:
+    """Bind decisions, evidence and screening settings to one manifest read."""
+    manifest = _read_manifest(root / "project.json") if root is not None else {}
+    state = _metadata_from_manifest(manifest)
     decisions_valid, decision_rows = _review_decision_state_rows_are_hash_valid(
         state
     )
@@ -1534,7 +1542,7 @@ def resolve_frequency_qc_coverage_decisions(
             identity_scope=identity_scope,
         )
     evidence = (
-        _validated_review_evidence_from_state(root, state)
+        _validated_review_evidence_from_state(root, state, manifest=manifest)
         if root is not None
         else None
     )
@@ -1580,7 +1588,7 @@ def resolve_frequency_qc_coverage_decisions(
             exclusions.excluded_electrodes_by_recording_condition
         ),
         reviewed_decisions=decisions,
-    )
+    ), evidence
 
 
 def filter_frequency_domain_subjects(
@@ -3277,7 +3285,10 @@ def _load_independent_qc_context(project_root: Path, *, identity_only: bool = Fa
     try:
         candidate_key = live_key()
         if Path(candidate_key[1]).stat().st_size <= _INDEPENDENT_QC_LEDGER_MAX_BYTES:
-            cached = context.cached_validation("independent_qc_ledger", candidate_key)
+            # Identity checks need no detached copies of the full evidence maps.
+            cached = context.CACHE_MISS if identity_only else context.cached_validation(
+                "independent_qc_ledger", candidate_key,
+            )
             if cached is context.CACHE_MISS:
                 files = context.capture_validation_files([candidate_key[1]], hash_contents=True)
                 if all(identity is not None for _, identity in files):
@@ -3335,12 +3346,13 @@ def _load_independent_qc_context(project_root: Path, *, identity_only: bool = Fa
     result = requested_fields(value)
     try:
         if value.source_identity.get("status") == "current" and live_key() == key:
-            if _independent_qc_context_fits_cache(value):
+            full_fits = _independent_qc_context_fits_cache(value)
+            if full_fits:
                 context.remember_validation(
                     "independent_qc_ledger", key, (files, value), files=files,
                     max_namespace_entries=1,
                 )
-            elif identity_only and _independent_qc_context_fits_cache(result):
+            if full_fits or (identity_only and _independent_qc_context_fits_cache(result)):
                 # Only the digest of the exact bytes decoded above can select
                 # this projection. Hits check those bytes again after detaching.
                 context.remember_validation(
@@ -3770,6 +3782,8 @@ def _source_workbooks_are_current(
 def _validated_review_evidence_from_state(
     project_root: Path,
     state: Mapping[str, object],
+    *,
+    manifest: Mapping[str, object] | None = None,
 ) -> dict[str, object] | None:
     raw = state.get("review_evidence")
     if not isinstance(raw, Mapping):
@@ -3782,9 +3796,9 @@ def _validated_review_evidence_from_state(
         or _hash_payload(payload) != recorded
     ):
         return None
-    current_screening = normalize_experimental_qc_settings(
-        _read_manifest(project_root / "project.json").get("experimental_qc")
-    ).summed_bca_screening
+    if manifest is None:
+        manifest = _read_manifest(project_root / "project.json")
+    current_screening = normalize_experimental_qc_settings(manifest.get("experimental_qc")).summed_bca_screening
     if payload.get("screening_settings") != current_screening.to_manifest():
         return None
     if payload.get("roi_definition_fingerprint") or payload.get("cohort_fingerprint"):
@@ -3838,18 +3852,11 @@ def load_current_frequency_qc_review_evidence(
     """Load fingerprint-current saved QC-17 evidence or fail closed."""
 
     root = Path(project_root).resolve()
-    decisions = resolve_frequency_qc_coverage_decisions(root)
-    if not decisions.review_complete:
+    decisions, evidence = _resolve_frequency_review(root)
+    if not decisions.review_complete or evidence is None:
         raise RuntimeError(
             "Saved experimental summed-BCA decisions are missing, stale, or "
             "tampered. Run post-processing and complete QC-17 review again."
-        )
-    state = load_frequency_domain_qc_state(root)
-    evidence = _validated_review_evidence_from_state(root, state)
-    if evidence is None:
-        raise RuntimeError(
-            "Saved experimental summed-BCA evidence is missing, stale, or tampered. "
-            "Run post-processing and complete QC-17 review again."
         )
     return evidence
 

@@ -9,7 +9,7 @@ harmonic-selection state and does not depend on a Summed-BCA cache.
 from __future__ import annotations
 
 from collections.abc import Iterable, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 import hashlib
 import json
@@ -302,17 +302,25 @@ def _manual_excluded_recordings(index: ProjectDatasetIndex) -> set[str]:
 
 
 def _completed_ledger_state(
-    project_root: Path,
-    *,
-    repeated_session: bool = False,
-    required_processing_ids: Iterable[str] = (),
+    index: ProjectDatasetIndex,
 ) -> tuple[set[str], tuple[dict[str, object], ...], bool]:
+    from Main_App.processing.raw_registration_state import RawRegistrationPendingError
+    from Main_App.processing.recording_condition_outcomes import (
+        require_indexed_condition_outputs, require_pre_review_readiness,
+    )
+
+    project_root = index.project_root
+    repeated_session = index.is_repeated_session
     ledger = load_ledger(project_root)
     try:
+        outcomes = require_indexed_condition_outputs(index, ledger)
+        if outcomes is not None:
+            require_pre_review_readiness(outcomes)
         require_current_preprocessing_qc_settings(
-            project_root, ledger=ledger, required_processing_ids=required_processing_ids,
+            project_root, ledger=ledger, manifest=index.manifest,
+            required_processing_ids=(r.recording_id or r.participant_id for r in index.workbooks),
         )
-    except ValueError as exc:
+    except (RawRegistrationPendingError, ValueError) as exc:
         raise FullFftProvenanceStaleError(str(exc)) from exc
     entries = ledger.get("entries") if isinstance(ledger, Mapping) else None
     if not isinstance(entries, Mapping):
@@ -512,7 +520,7 @@ def _source_snapshot(
     )
 
     try:
-        require_registered_raw_processing_complete(project_root)
+        manifest = require_registered_raw_processing_complete(project_root)
     except RawRegistrationPendingError as exc:
         raise FullFftProvenanceStaleError(str(exc)) from exc
     if index.project_root.resolve(strict=False) != project_root:
@@ -524,14 +532,9 @@ def _source_snapshot(
             "FullFFT provenance requires a managed project.json manifest."
         )
 
+    index = replace(index, manifest=manifest)
     repeated_session = index.is_repeated_session
-    completed, processing_rows, ledger_filter_applied = _completed_ledger_state(
-        project_root,
-        repeated_session=repeated_session,
-        required_processing_ids=(
-            str(record.recording_id or record.participant_id) for record in index.workbooks
-        ),
-    )
+    completed, processing_rows, ledger_filter_applied = _completed_ledger_state(index)
     manual_excluded = _manual_excluded_participants(index)
     manual_excluded_recordings = _manual_excluded_recordings(index)
     frequency_qc_state = load_frequency_domain_qc_state(project_root)
@@ -962,13 +965,10 @@ def require_current_project_pre_review_geometry(
             "project_root must be an existing managed project containing project.json."
         )
     index = _load_dataset_index(root, dataset_index)
+    if dataset_index is not None:
+        index = replace(index, manifest=_read_manifest(root))
     repeated_session = index.is_repeated_session
-    completed, processing_rows, ledger_filter_applied = _completed_ledger_state(
-        root, repeated_session=repeated_session,
-        required_processing_ids=(
-            str(record.recording_id or record.participant_id) for record in index.workbooks
-        ),
-    )
+    completed, processing_rows, ledger_filter_applied = _completed_ledger_state(index)
     manual_participants = _manual_excluded_participants(index)
     manual_recordings = _manual_excluded_recordings(index)
     reviewed = resolve_frequency_qc_coverage_decisions(root)
@@ -1235,9 +1235,9 @@ def write_project_full_fft_provenance(
     )
     # Detect ordinary source edits that occurred during the header scan.
     after_headers = _source_snapshot(root, index)
-    if after_headers.source_fingerprint != snapshot.source_fingerprint:
+    if after_headers != snapshot:
         raise FullFftProvenanceStaleError(
-            "A FullFFT workbook changed while provenance was being built. "
+            "A FullFFT workbook or its reviewed inputs changed while provenance was being built. "
             "Rerun post-processing after workbook writes have finished."
         )
     from Main_App.processing.recorded_cohort_geometry import RECORDED_COHORT_GEOMETRY_VERSION

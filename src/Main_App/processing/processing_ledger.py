@@ -972,6 +972,7 @@ def _stored_signal_problem(settings: Mapping, entry: Mapping) -> str:
 def require_current_preprocessing_qc_settings(
     project_root: str | Path, ledger: Mapping[str, Any] | None = None,
     *, required_processing_ids: Iterable[str] | None = None,
+    manifest: Mapping[str, Any] | None = None,
 ) -> None:
     """Reject downstream reuse after a preprocessing screen changes.
 
@@ -982,8 +983,9 @@ def require_current_preprocessing_qc_settings(
     """
     root = Path(project_root)
     required_processing_ids = tuple(required_processing_ids or ())
-    manifest_path = root / "project.json"
-    manifest = json.loads(manifest_path.read_text(encoding="utf-8")) if manifest_path.exists() else {}
+    if manifest is None:
+        manifest_path = root / "project.json"
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8")) if manifest_path.exists() else {}
     if not isinstance(manifest, Mapping):
         raise PreprocessingQcSettingsChangedError("Project settings are invalid. Check project.json before continuing.")
     from Main_App.processing.pipeline_settings_freshness import require_current_pipeline_settings

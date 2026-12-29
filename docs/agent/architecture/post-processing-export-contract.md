@@ -277,7 +277,8 @@ from `exports.analysis_ready_schema`.
 
 The independent frequency-QC context reuses only successful `current` evidence
 derived from the processing ledger. A scope retains at most one full context
-and one source identity for reviews whose full context exceeds the limit.
+and one source identity. Checking a saved decision copies only the identity,
+even when the scope also holds the complete review evidence.
 Each has an 8 MiB Python-container admission cap and a 32 MiB ledger-read cap.
 Only the saved-review identity comparison may consume the smaller entry.
 Canonical project and live ledger paths plus content SHA-256 identify reuse;
@@ -334,6 +335,10 @@ record and requires post-processing to rebuild it.
 
 Every active FullFFT workbook must match one completed processing-ledger entry
 with the project geometry identity and the expected retained channel count.
+Pre-review geometry and neutral FullFFT also check each planned recording and
+condition against the current processing run. A new batch cannot reuse the
+previous run's outcomes. Publication rechecks the cohort, processing evidence
+and source files after reading the headers.
 Missing pre-QC-15 geometry, `standard_1005` legacy identity, an unknown
 coordinate definition, or mixed retained/geometry fingerprints blocks creation
 or reuse of neutral FullFFT provenance. Geometry staleness requires EEG

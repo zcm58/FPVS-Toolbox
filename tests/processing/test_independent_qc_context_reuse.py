@@ -181,6 +181,13 @@ def test_small_context_can_serve_full_qc_after_an_identity_check(ledger_project,
         assert result.source_identity == expected.source_identity
         assert result.cells == {} and result.processing_entries == {}
         assert qc._load_independent_qc_context(ledger_project) == expected
+        original_copy = context.deepcopy
+
+        def check_projection(value):
+            assert value == expected.source_identity
+            return original_copy(value)
+
+        monkeypatch.setattr(context, "deepcopy", check_projection)
         assert qc._load_independent_qc_context(ledger_project, identity_only=True) == result
     assert len(calls) == 1
 
