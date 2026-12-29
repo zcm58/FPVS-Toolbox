@@ -9,11 +9,7 @@ from typing import TYPE_CHECKING, Any
 
 from .dataset_paths import DatasetIndexError
 from .grouping import ParticipantInfo
-from .preprocessing_settings import (
-    normalize_manual_excluded_participant_conditions,
-    normalize_manual_excluded_recording_conditions,
-    normalize_manual_excluded_recordings,
-)
+from .preprocessing_settings import normalize_preprocessing_exclusions
 from .recordings import RecordingInfo, RecordingSourceInfo, SessionInfo
 
 if TYPE_CHECKING:
@@ -52,6 +48,7 @@ def matched_cohort(
 
 @dataclass(frozen=True, slots=True)
 class WorkbookExclusions:
+    participants: set[str]
     participant_conditions: set[tuple[str, str]]
     recordings: set[str]
     recording_conditions: set[tuple[str, str]]
@@ -59,56 +56,39 @@ class WorkbookExclusions:
     @classmethod
     def from_manifest(cls, manifest: Mapping[str, Any] | None, project_root: Path) -> WorkbookExclusions:
         preprocessing = (manifest or {}).get("preprocessing")
-        if not isinstance(preprocessing, Mapping):
-            return cls(set(), set(), set())
-        aliases = (
-            "manual_excluded_participant_conditions",
-            "excluded_participant_conditions",
-            "participant_condition_exclusions",
-        )
-        key = next((alias for alias in aliases if alias in preprocessing), aliases[0])
         try:
-            participants = normalize_manual_excluded_participant_conditions(preprocessing.get(key))
-        except ValueError as exc:
-            raise DatasetIndexError(
-                f"Invalid project.json preprocessing setting '{key}' for {project_root}: {exc}"
-            ) from exc
-        try:
-            recordings = normalize_manual_excluded_recordings(preprocessing.get("manual_excluded_recordings"))
-            conditions = normalize_manual_excluded_recording_conditions(
-                preprocessing.get("manual_excluded_recording_conditions")
+            exclusions = normalize_preprocessing_exclusions(
+                preprocessing if isinstance(preprocessing, Mapping) else {}
             )
         except ValueError as exc:
-            raise DatasetIndexError(
-                f"Invalid recording-scoped preprocessing exclusion in project.json for {project_root}: {exc}"
-            ) from exc
+            raise DatasetIndexError(f"Invalid project.json preprocessing for {project_root}: {exc}") from exc
+        participants = exclusions["manual_excluded_participant_conditions"]
+        conditions = exclusions["manual_excluded_recording_conditions"]
         return cls(
+            {pid.casefold() for pid in exclusions["manual_excluded_participants"]},
             {(pid.casefold(), name.casefold()) for pid, names in participants.items() for name in names},
-            {recording.casefold() for recording in recordings},
+            {rid.casefold() for rid in exclusions["manual_excluded_recordings"]},
             {(rid.casefold(), name.casefold()) for rid, names in conditions.items() for name in names},
         )
 
     def reason(self, record: WorkbookRecord) -> tuple[str, str] | None:
-        condition = record.condition.casefold()
-        recording = record.recording_id.casefold() if record.recording_id is not None else None
-        if (record.participant_id.casefold(), condition) in self.participant_conditions:
-            return (
-                "excluded_participant_condition",
-                f"Excluded {record.participant_id} / {record.condition} from "
-                "downstream workbook analyses by project QC decision.",
-            )
-        if recording is None:
+        return self.reason_for(record.participant_id, record.recording_id, record.condition)
+
+    def reason_for(
+        self, participant_id: str, recording_id: str | None, label: str,
+    ) -> tuple[str, str] | None:
+        condition = label.casefold()
+        participant = participant_id.casefold()
+        identity = recording_id or participant_id
+        recording = identity.casefold()
+        if participant in self.participants:
+            code, reason = "excluded_participant", f"participant {participant_id}"
+        elif (participant, condition) in self.participant_conditions:
+            code, reason = "excluded_participant_condition", f"{participant_id} / {label}"
+        elif recording in self.recordings:
+            code, reason = "excluded_recording", f"recording {identity}"
+        elif (recording, condition) in self.recording_conditions:
+            code, reason = "excluded_recording_condition", f"{identity} / {label}"
+        else:
             return None
-        if recording in self.recordings:
-            return (
-                "excluded_recording",
-                f"Excluded recording {record.recording_id} from downstream "
-                "workbook analyses by project QC decision.",
-            )
-        if (recording, condition) in self.recording_conditions:
-            return (
-                "excluded_recording_condition",
-                f"Excluded {record.recording_id} / {record.condition} from "
-                "downstream workbook analyses by project QC decision.",
-            )
-        return None
+        return code, f"Excluded {reason} from downstream workbook analyses by project QC decision."

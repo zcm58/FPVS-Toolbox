@@ -170,6 +170,12 @@ coverage, pooling-cell Ns and weights, method ID/version, and source-workbook
 fingerprints. A deterministic `selection_fingerprint` hashes those scientific
 inputs while excluding transient cache timestamps and workflow state.
 
+Preprocessing exclusions apply to the exact participant, recording or
+condition across frequency review, harmonic selection and final ROI coverage.
+An excluded result retains its workbook and source evidence. Every contributing
+QC-20 outcome must still match its indexed file, participant and trigger code.
+Changing an exclusion after release requires reviewed post-processing again.
+
 Every standard Summed-BCA consumer must use the exact canonical included BCA
 columns. A report, map, Stats-ready export, or full-audit export must not infer
 significance again, fill through a different cutoff, or choose a condition-,
@@ -764,7 +770,7 @@ That same worker run may also reuse one immutable `ProjectDatasetIndex` across
 frequency-domain QC, harmonic selection, and Stats-ready export. These phases
 may update tool metadata and downstream outputs, but they must not mutate the
 processed input workbook tree, participant/group assignments, configured Excel
-root, or manual participant-condition preprocessing exclusions covered by the
+root, or manual participant, recording and condition exclusions covered by the
 snapshot. Standalone entry points still load a fresh index, supplied indices
 must match the resolved project root, Stats-ready diagnostics retain their
 existing order, and consumers must not read the reused manifest snapshot after

@@ -118,6 +118,8 @@ class ProcessingHarmonicSelectionInputs:
     participant_group_ids: dict[str, str] = field(default_factory=dict)
     declared_group_ids: tuple[str, ...] = ()
     spectral_eligibility_method_version: str = SPECTRAL_ELIGIBILITY_METHOD_VERSION
+    preprocessing_excluded_cells: frozenset[tuple[str, str]] = frozenset()
+    conditions_removed_by_preprocessing: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
         oddball = float(self.oddball_frequency_hz)
@@ -286,6 +288,7 @@ def run_processing_harmonic_selection_qc(
             nonlocal calculation_request
             calculation_request = request
 
+        omitted = getattr(inputs, "preprocessing_excluded_cells", frozenset())
         expected_scalp_channels_by_subject_condition = {
             (cell.recording_id, cell.condition_label): tuple(
                 cell.source_evidence.expected_scalp_channels
@@ -293,6 +296,7 @@ def run_processing_harmonic_selection_qc(
             for cell in release_coverage.cells
             if cell.source_evidence is not None
             and not cell.downstream_cell_excluded
+            and (cell.recording_id.casefold(), cell.condition_label.casefold()) not in omitted
         }
         selection = build_group_significant_harmonic_selection(
             subjects=subjects,
@@ -1009,6 +1013,19 @@ def _processing_harmonic_selection_inputs(
     )
     conditions = list(dataset_index.conditions)
     repeated_session = dataset_index.is_repeated_session
+    # Only explicit omissions in the canonical index can remove expected
+    # sources. A workbook simply missing on disk must still fail admission.
+    excluded_records = getattr(dataset_index, "excluded_workbooks", ())
+    omitted = frozenset(
+        (str(row.recording_id if repeated_session else row.participant_id).casefold(),
+         str(row.condition).casefold())
+        for row in excluded_records
+    )
+    removed_conditions = sorted({str(row.condition) for row in excluded_records} - set(conditions))
+    if removed_conditions and log_func is not None:
+        log_func("Preprocessing exclusions removed all observations for "
+                 + ", ".join(removed_conditions) + ". Harmonic selection uses only "
+                 + ", ".join(conditions) + ".")
     if repeated_session:
         subjects = list(dataset_index.recording_ids)
         subject_data = dataset_index.recording_data(require_group_assignment=True)
@@ -1029,6 +1046,7 @@ def _processing_harmonic_selection_inputs(
         declared_session_ids = ()
     subjects, subject_data = _filter_to_completed_subjects(
         project_root=project_root,
+        dataset_index=dataset_index,
         subjects=subjects,
         subject_data=subject_data,
     )
@@ -1036,16 +1054,8 @@ def _processing_harmonic_selection_inputs(
     subject_data = _filter_subject_data(subject_data, ordered_conditions)
     subjects = [subject for subject in subjects if subject_data.get(subject)]
     if repeated_session:
-        subjects = _filter_manual_participant_exclusions_from_recordings(
-            project,
-            subjects,
-            recording_assignments=recording_assignments,
-        )
-        subject_data = {
-            recording_id: dict(subject_data.get(recording_id, {}))
-            for recording_id in subjects
-            if subject_data.get(recording_id)
-        }
+        # The canonical index already accounts for omitted participants across
+        # all visits and retains each excluded workbook in the evidence above.
         subjects, subject_data, frequency_excluded = (
             filter_frequency_domain_recordings(
                 project_root,
@@ -1108,6 +1118,8 @@ def _processing_harmonic_selection_inputs(
     )
     return ProcessingHarmonicSelectionInputs(
         project_root=project_root,
+        preprocessing_excluded_cells=omitted,
+        conditions_removed_by_preprocessing=tuple(removed_conditions),
         subjects=tuple(subjects),
         conditions=tuple(ordered_conditions),
         subject_data=subject_data,
@@ -1256,36 +1268,10 @@ def _recording_assignments_from_index(
     return assignments
 
 
-def _filter_manual_participant_exclusions_from_recordings(
-    project: Any,
-    recording_ids: list[str],
-    *,
-    recording_assignments: Mapping[str, Mapping[str, object]],
-) -> list[str]:
-    from Main_App.projects.preprocessing_settings import (
-        normalize_manual_excluded_participants,
-    )
-
-    preprocessing = _persisted_preprocessing_settings(project)
-    excluded = {
-        str(participant_id).casefold()
-        for participant_id in normalize_manual_excluded_participants(
-            preprocessing.get("manual_excluded_participants", [])
-        )
-    }
-    return [
-        recording_id
-        for recording_id in recording_ids
-        if str(
-            recording_assignments.get(recording_id, {}).get("participant_id") or ""
-        ).casefold()
-        not in excluded
-    ]
-
-
 def _filter_to_completed_subjects(
     *,
     project_root: Path,
+    dataset_index: ProjectDatasetIndex | None = None,
     subjects: list[str],
     subject_data: dict[str, dict[str, str]],
 ) -> tuple[list[str], dict[str, dict[str, str]]]:
@@ -1298,6 +1284,9 @@ def _filter_to_completed_subjects(
             extra={"project_root": str(project_root)},
         )
         return subjects, subject_data
+    if dataset_index is not None:
+        from Main_App.processing.recording_condition_outcomes import require_indexed_condition_outputs
+        require_indexed_condition_outputs(dataset_index, ledger)
     entries = ledger.get("entries") if isinstance(ledger, Mapping) else None
     if not isinstance(entries, Mapping):
         return subjects, subject_data

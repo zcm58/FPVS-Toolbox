@@ -17,7 +17,9 @@ from Main_App.processing.recording_condition_outcomes import (
     CELL_EXCLUDED,
     CELL_READY,
     RecordingConditionCellOutcome,
+    RecordingConditionOutcomeError,
     RecordingConditionOutcomeLedger,
+    require_indexed_condition_outputs,
 )
 from Main_App.processing.roi_coverage import (
     ROI_COVERAGE_STAGE_FINAL,
@@ -693,3 +695,73 @@ def test_project_final_release_rejects_changed_decision_payload_with_same_finger
 
     with pytest.raises(RoiCoverageGateError, match="decision evidence changed"):
         require_project_final_release(tmp_path)
+
+
+@pytest.mark.parametrize("change", ["missing", "condition", "path", "participant", "status"])
+def test_excluded_workbook_still_needs_its_original_receipt(tmp_path, change):
+    from Main_App.projects import load_project_dataset_index
+
+    source = tmp_path / "1 - Excel Data Files" / "Faces" / "P01_Faces_Results.xlsx"
+    _write_source(source)
+    manifest = {"event_map": {"Faces": 1}, "preprocessing": {"manual_excluded_participants": ["P01"]}}
+    (tmp_path / "project.json").write_text(json.dumps(manifest), encoding="utf8")
+    cell = _cell(source, recording="P01")
+    ledger = {
+        "entries": {"P01": {"status": "completed"}},
+        "recording_condition_outcomes": _outcomes(cell).to_payload(),
+    }
+    index = load_project_dataset_index(tmp_path)
+    assert not index.workbooks and len(index.excluded_workbooks) == 1
+    require_indexed_condition_outputs(index, ledger)
+
+    if change == "missing":
+        source.rename(source.with_suffix(".offline"))
+    elif change == "condition":
+        cell = replace(cell, condition_code=9)
+    elif change == "path":
+        cell = replace(cell, export_receipt={**cell.export_receipt, "path": str(tmp_path / "other.xlsx")})
+    elif change == "participant":
+        cell = replace(cell, participant_id="P02")
+    else:
+        ledger["entries"]["P01"]["status"] = "failed"
+    ledger["recording_condition_outcomes"] = _outcomes(cell).to_payload()
+    with pytest.raises(RecordingConditionOutcomeError, match="P01/Faces"):
+        require_indexed_condition_outputs(load_project_dataset_index(tmp_path), ledger)
+
+
+@pytest.mark.parametrize("key,value,expected", [
+    ("manual_excluded_recording_conditions", {"P01__visit_1": ["Faces"]}, [True, False]),
+    ("manual_excluded_participant_conditions", {"P01": ["faces"]}, [True, True]),
+    ("manual_excluded_participants", ["P01"], [True, True]),
+    ("manual_excluded_recordings", ["P01__visit_2"], [False, True]),
+    ("manually_excluded_participants", ["p01"], [True, True]),
+    ("excluded_recordings", ["p01__visit_2"], [False, True]),
+    ("recording_condition_exclusions", {"P01__visit_1": ["faces"]}, [True, False]),
+    ("participant_condition_exclusions", {"p01": ["Faces"]}, [True, True]),
+])
+def test_late_preprocessing_exclusions_reach_release_and_round_trip(tmp_path, key, value, expected):
+    sources = [tmp_path / f"Faces{index}.xlsx" for index in (1, 2)]
+    for path in sources:
+        _write_source(path)
+    outcomes = _outcomes(_cell(sources[0]), _cell(sources[1], recording="P01__visit_2"))
+    pre = build_pre_review_roi_coverage(
+        tmp_path, outcome_ledger=outcomes,
+        processing_ledger=_processing_ledger("P01__visit_1", "P01__visit_2"),
+        roi_snapshot=_snapshot(), persist=False,
+    )
+    (tmp_path / "project.json").write_text(json.dumps({"preprocessing": {key: value}}), encoding="utf8")
+    decisions = _real_decisions()
+    coverage = build_final_roi_coverage(
+        tmp_path, outcome_ledger=outcomes, frequency_decisions=decisions,
+        pre_review_coverage=pre, persist=False,
+    )
+    assert [cell.downstream_cell_excluded for cell in coverage.cells] == expected
+    assert not any(cell.downstream_cell_excluded for cell in pre.cells)
+    for cell, omitted in zip(coverage.cells, expected, strict=True):
+        assert bool(cell.whole_scalp_normalization.used_channels) != omitted
+        assert cell.source_evidence is not None
+        assert all(bool(roi.used_channels) != omitted for roi in cell.roi_memberships)
+    restored = type(coverage).from_payload(coverage.to_payload())
+    require_final_release_readiness(
+        outcomes, restored, expected_decision_fingerprint=decisions.decision_fingerprint,
+    )
