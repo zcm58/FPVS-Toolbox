@@ -137,6 +137,41 @@ def test_mobile_bids_rejects_observed_invalid_telemetry(tmp_path, channel, value
     assert not list((tmp_path / ".fpvs_cache" / "bids-import").glob("*/import.json"))
 
 
+@pytest.mark.parametrize("minimum,unit", [(0, ""), (-8388608, ""), (0, "-")])
+@pytest.mark.parametrize("difference", [0, 1, 8388607])
+def test_mobile_checks_calibrated_valid_flag_without_rounding(tmp_path, minimum, unit, difference):
+    data = {"CNT": [list(range(250))], "VALID": [[8388607] * 249 + [8388607 - difference]],
+            "DT": [[4] * 250], "Status": [[55, 55] + [0] * 248]}
+    source = _fixture(tmp_path / "input.bdf", unit="uV", signal_values=data,
+                      signal_units={"CNT": "", "VALID": unit, "DT": ""},
+                      physical_ranges={"VALID": (0, 1)}, digital_ranges={"VALID": (minimum, 8388607)})
+    settings = _project_settings(tmp_path)
+    if difference:
+        with pytest.raises(ValueError, match="VALID"):
+            prepare_bids_recording(source, project_root=tmp_path, settings=settings)
+        assert not list((tmp_path / ".fpvs_cache" / "bids-import").glob("*/import.json"))
+        return
+    first = prepare_bids_recording(source, project_root=tmp_path, settings=settings)
+    cached = prepare_bids_recording(source, project_root=tmp_path, settings=settings)
+    assert cached.reused and first.manifest_path == cached.manifest_path
+    with read_bids_recording(cached) as raw:
+        assert raw._fpvs_mobile_import["telemetry"]["valid"]["status"] == "binary_flag_checked"
+        assert canonical_recording_events(raw).tolist() == [[0, 0, 55], [1, 0, 55]]
+
+
+def test_legacy_mobile_import_cannot_skip_valid_review(tmp_path):
+    source = _fixture(tmp_path / "input.bdf")
+    settings = _project_settings(tmp_path)
+    first = prepare_bids_recording(source, project_root=tmp_path, settings=settings)
+    receipt = json.loads(first.manifest_path.read_bytes())
+    receipt["recording"]["mobile_import"]["telemetry_policy"] = "old_policy"
+    first.manifest_path.write_text(json.dumps(receipt), encoding="utf-8")
+    with pytest.raises(ValueError, match="telemetry"):
+        read_bids_recording(first)
+    fresh = prepare_bids_recording(source, project_root=tmp_path, settings=settings)
+    assert not fresh.reused and fresh.manifest_path != first.manifest_path
+
+
 def test_mobile_cache_requires_preserved_source_even_if_file_and_receipt_row_are_missing(tmp_path):
     source = _fixture(tmp_path / "input.bdf")
     settings = _project_settings(tmp_path)

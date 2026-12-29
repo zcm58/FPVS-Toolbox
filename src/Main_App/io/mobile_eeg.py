@@ -9,6 +9,8 @@ import numpy as np
 
 from Main_App.io.unicorn_raw import open_unicorn_recording_raw
 
+TELEMETRY_POLICY = "identity_counts_and_binary_valid_v2; other_calibrations_and_wireless_loss_unverified"
+
 
 def unicorn_event_options(settings: Mapping) -> dict:
     """Require explicit annotation interpretation; never invent marker numbers."""
@@ -55,15 +57,25 @@ def open_mobile_import_source(path, settings, *, project_root):
             if not np.isfinite(values).all():
                 raise ValueError(f"Unicorn {name.upper()} contains nonfinite samples.")
             signal = headers[name]
-            identity_counts = signal.identity_scaling and not signal.physical_dimension
+            unitless = signal.physical_dimension in {"", "-"}
+            identity_counts = unitless and signal.identity_scaling
+            binary_flag = (name == "valid" and unitless
+                           and (signal.physical_minimum, signal.physical_maximum) == (0, 1))
+            status = "identity_counts_checked" if identity_counts else "calibration_semantics_unverified"
+            if name == "valid" and (identity_counts or binary_flag):
+                # Recorder encodes true at the digital maximum on a 0–1 scale.
+                # Allow only floating point error below half a single digital step.
+                tolerance = 0.0 if identity_counts else 0.5 / (signal.digital_maximum - signal.digital_minimum)
+                if not np.all(np.abs(values - 1) <= tolerance):
+                    raise ValueError("Unicorn VALID contains invalid samples; no filling or reconstruction is allowed.")
+                if not identity_counts:
+                    status = "binary_flag_checked"
             telemetry[name] = {
-                "status": "identity_counts_checked" if identity_counts else "calibration_semantics_unverified",
+                "status": status,
                 "physical_dimension": signal.physical_dimension,
                 "physical_range": [str(signal.physical_minimum), str(signal.physical_maximum)],
                 "digital_range": [signal.digital_minimum, signal.digital_maximum],
             }
-            if identity_counts and name == "valid" and not np.all(values == 1):
-                raise ValueError("Unicorn VALID contains invalid samples; no filling or reconstruction is allowed.")
             if identity_counts and name == "cnt" and (np.any(values != np.floor(values)) or np.any(np.diff(values) != 1)):
                 raise ValueError("Unicorn counter is not continuous; gaps, repeats and unqualified rollover require review.")
         raw._fpvs_canonical_events = events
@@ -75,7 +87,7 @@ def open_mobile_import_source(path, settings, *, project_root):
             "source_format": inspection.source.header.variant,
             "physical_timing": "unknown_uncalibrated",
             "hardware_amplitude_calibration": "unverified",
-            "telemetry_policy": "check_identity_unitless_counts; other_calibrations_and_wireless_loss_unverified",
+            "telemetry_policy": TELEMETRY_POLICY,
             "telemetry": telemetry,
         }
         yield raw

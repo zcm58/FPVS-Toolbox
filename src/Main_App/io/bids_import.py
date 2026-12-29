@@ -306,6 +306,14 @@ def _verified_outputs(folder: Path, rows: list, required: set[str]) -> bool:
     return not remaining
 
 
+def _require_mobile_telemetry(metadata: Mapping) -> None:
+    from Main_App.io.mobile_eeg import TELEMETRY_POLICY
+
+    mobile = metadata.get("mobile_import")
+    if not isinstance(mobile, dict) or mobile.get("telemetry_policy") != TELEMETRY_POLICY:
+        raise ValueError("Unicorn telemetry validation has changed. Re-import the original recording.")
+
+
 def _valid_publication(folder: Path, identity: tuple[dict, ...], key: str, *, mobile: bool = False) -> dict | None:
     try:
         receipt = folder / "import.json"
@@ -318,7 +326,8 @@ def _valid_publication(folder: Path, identity: tuple[dict, ...], key: str, *, mo
                 or not {"subject_info", "digitization", "bvrf_header", "bvrf_marker_rows"}.issubset(manifest["recording"])):
             return None
         metadata = manifest["recording"]
-        if "mobile_import" in metadata or any(name.startswith("canonical_events") for name in metadata):
+        if mobile or "mobile_import" in metadata or any(name.startswith("canonical_events") for name in metadata):
+            _require_mobile_telemetry(metadata)
             probe = SimpleNamespace(
                 info={"sfreq": metadata["sfreq"]}, n_times=metadata["n_times"],
                 first_samp=metadata["canonical_events_first_samp"],
@@ -547,6 +556,7 @@ def read_bids_recording(recording: BidsRecording, *, preload: bool | str = False
             if not _native_bdf_checked(manifest):
                 validate_bdf_record_extent(recording.header_path, recording.header_path.stat().st_size)
             if "mobile_import" in metadata or "canonical_events" in metadata:
+                _require_mobile_telemetry(metadata)
                 params["stim_channel"] = [
                     name for name, kind in zip(metadata["channel_names"], metadata["channel_types"], strict=True)
                     if kind == "stim"

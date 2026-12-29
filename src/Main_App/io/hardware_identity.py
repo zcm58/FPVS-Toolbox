@@ -39,7 +39,7 @@ def recorded_settings_identity(settings: Mapping) -> dict[str, object]:
 
         contract = resolve_acquisition_contract({"acquisition_profile": unicorn_acquisition_profile(settings)})
         payload = {
-            "hardware_platform": platform, "policy_version": "unicorn_native_eeg_v1",
+            "hardware_platform": platform, "policy_version": "unicorn_native_eeg_v2_validity",
             "montage_id": contract.montage.id, "reference_policy": contract.reference_policy,
             "acquisition_contract": json.loads(json.dumps(contract.identity)),
             "acquisition_contract_fingerprint": contract.fingerprint,

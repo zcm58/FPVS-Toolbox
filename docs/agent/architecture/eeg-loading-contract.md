@@ -491,10 +491,15 @@ retain traceback locations while releasing incomplete MNE construction frames
 that can otherwise keep Windows mappings open. Redirected/replaced directories
 are never recursively removed. `io.mobile_eeg.open_mobile_import_source` uses
 this context during production Unicorn BIDS preparation. Nonfinite telemetry
-fails. Identity-scaled unitless telemetry additionally requires VALID=1 and
-consecutive integer CNT samples; other calibration/units and absent telemetry
-remain explicitly unverified and unchanged. No rounding, inferred rollover or
-wireless-loss reconstruction is permitted. It freezes canonical sample-wise events and
+fails. Unitless flags (blank or `-`) must encode VALID=1, either directly
+as an identity count or as the digital maximum of a physical 0–1 range.
+Reject even a one-count shortfall. Compare against the
+[Recorder validation channel](https://github.com/unicorn-bi/Unicorn-Recorder-Hybrid-Black)
+using the same convention as Studio's marker diagnostic. Rebuild older
+imports from source before processing. An identity-scaled unitless CNT
+must have consecutive integer samples. Other calibrations and absent
+telemetry remain unverified. No inferred counter rollover or wireless-loss
+reconstruction is permitted. The import freezes canonical sample-wise events and
 provenance before the temporary reader is released. BIDS reuse reconstructs
 those facts, not temporary filenames. The shared processing contract requires
 native 250 Hz, eight channels, and no resampling or interpolation. The generic
