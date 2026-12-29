@@ -76,6 +76,12 @@ non-integer sampling rates when `abs(fs - round(fs)) >= 1e-6`. Active callers
 pass the exact project rate; the function's `6/5` default exists only for
 legacy/direct compatibility.
 
+The BioSemi loader checks fractional readings against the
+[BDF header](https://www.biosemi.com/faq/file_format.htm). For example, 42
+samples per 0.07 s record gives exactly 600 Hz. The loader corrects a
+one-float rounding error only when the header proves an integer rate.
+The recorded samples and trigger positions stay unchanged.
+
 For integer sampling rates, the required FFT-compatible sample step is:
 
 ```text

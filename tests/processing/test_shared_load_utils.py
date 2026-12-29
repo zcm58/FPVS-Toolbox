@@ -190,6 +190,49 @@ def test_sampling_rate_header_is_exact_and_reads_no_signal_samples(
     assert load_utils.read_bdf_sampling_rate_hz is shared_load_utils.read_bdf_sampling_rate_hz
 
 
+@pytest.mark.parametrize(("duration", "samples", "rate"), [
+    ("0.07", 42, 600.0), ("0.7", 175, 250.0), ("0.3", 100, 100 / 0.3),
+])
+def test_native_bdf_clock_matches_integer_header_without_resampling(tmp_path, duration, samples, rate):
+    path = tmp_path / "decimal.bdf"
+    labels = (*BIOSEMI64_CHANNELS, "EXG1", "EXG2", "Status")
+    _write_sampling_bdf(path, labels=labels, samples=(samples,) * len(labels), duration=duration)
+    app = _app([], tmp_path)
+    settings = {"project_root": str(tmp_path)}
+
+    def check(raw):
+        assert raw.info["sfreq"] == rate
+        assert raw.info["lowpass"] == rate / 2
+        assert raw.n_times == samples
+
+    with load_utils.open_bdf_resource_header(
+        app, str(path), ref_pair=("EXG1", "EXG2"), stim_channel="Status",
+        first_n_channels=None, acquisition_settings=settings,
+    ) as header:
+        check(header)
+    with load_utils.open_preflight_eeg_file(
+        app, str(path), acquisition_settings=settings, raise_on_error=True,
+    ) as lazy:
+        check(lazy)
+    with load_utils.load_eeg_file(
+        app, str(path), preload_in_memory=True, acquisition_settings=settings, raise_on_error=True,
+    ) as loaded:
+        check(loaded)
+
+
+def test_bdf_rate_roundoff_check_keeps_filter_and_rejects_a_different_clock(tmp_path):
+    path = tmp_path / "decimal.bdf"
+    _write_sampling_bdf(path, samples=(42,) * 3, duration="0.07")
+    info = mne.create_info(["Status"], 42 / 0.07, "stim")
+    with info._unlock():
+        info["lowpass"] = 50.0
+    load_utils._restore_bdf_integer_clock(SimpleNamespace(info=info), str(path), "Status")
+    assert (info["sfreq"], info["lowpass"]) == (600, 50)
+    other = SimpleNamespace(info=mne.create_info(["Status"], 599.99999, "stim"))
+    with pytest.raises(ValueError, match="disagrees"):
+        load_utils._restore_bdf_integer_clock(other, str(path), "Status")
+
+
 def test_sampling_rate_header_ignores_annotation_rates_and_matches_custom_stim(tmp_path):
     path = tmp_path / "annotations.bdf"
     _write_sampling_bdf(
@@ -226,6 +269,8 @@ def test_sampling_rate_header_requires_one_configured_stim_channel(tmp_path, lab
         (252, 256, b"0   ", "channel count"),
         (236, 244, b"-2      ", "data record count"),
         (244, 252, b"0       ", "positive decimal"),
+        (244, 252, b"1e400   ", "positive decimal"),
+        (244, 252, b"1e-400  ", "positive decimal"),
         (244, 252, b"NaN     ", "positive decimal"),
         (244, 252, b"1/2     ", "positive decimal"),
         (244, 252, b"1_0     ", "positive decimal"),

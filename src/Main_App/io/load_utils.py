@@ -8,6 +8,7 @@ contract unless a future task explicitly changes the processing pipeline.
 from __future__ import annotations
 
 import logging
+import math
 import os
 import re
 import warnings
@@ -162,16 +163,16 @@ def read_bdf_sampling_rate_hz(
         try:
             if not re.fullmatch(r"[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?", duration_text):
                 raise ValueError("Record duration must be decimal.")
+            if not 0 < float(duration_text) < math.inf:
+                raise ValueError("Unrepresentable record duration.")
             duration = Fraction(duration_text)
         except (ValueError, ZeroDivisionError) as exc:
             raise ValueError("BDF record duration must be a positive decimal.") from exc
-        if duration <= 0:
-            raise ValueError("BDF record duration must be a positive decimal.")
         signals = stream.read(channels * 256)
         if len(signals) != channels * 256:
             raise ValueError("BDF signal header is truncated.")
 
-    data_rates: list[Fraction] = []
+    sample_counts: set[int] = set()
     stimulus_matches = 0
     for index in range(channels):
         label = _text(signals[index * 16 : (index + 1) * 16], "channel label")
@@ -181,13 +182,32 @@ def read_bdf_sampling_rate_hz(
             raise ValueError("BDF channel labels and positive sample counts are required.")
         if label.casefold() in {"edf annotations", "bdf annotations"}:
             continue
-        data_rates.append(Fraction(samples, 1) / duration)
+        sample_counts.add(samples)
         stimulus_matches += label.casefold() == stim_channel.strip().casefold()
     if stimulus_matches != 1:
         raise ValueError(f"BDF must contain exactly one {stim_channel!r} stimulus channel.")
-    if len(set(data_rates)) != 1:
+    if len(sample_counts) != 1:
         raise ValueError("BDF data and stimulus channels must share one sampling rate.")
-    return data_rates[0]
+    return sample_counts.pop() / duration
+
+
+def _restore_bdf_integer_clock(raw: mne.io.BaseRaw, filepath: str, stim_channel: str) -> None:
+    """Preserve whole-cycle grids lost to a rounded BDF record duration."""
+    reported = float(raw.info["sfreq"])
+    if reported.is_integer():
+        return
+    header = read_bdf_sampling_rate_hz(filepath, stim_channel=stim_channel)
+    if header.denominator != 1:
+        return
+    # For example, MNE reads 42 samples / 0.07 s as 599.9999999999999 Hz.
+    # Correct only the adjacent float verified by the exact header ratio.
+    rate = float(header)
+    if reported != math.nextafter(rate, reported):
+        raise ValueError("The BDF reader sampling rate disagrees with the recording header.")
+    with raw.info._unlock():
+        raw.info["sfreq"] = rate
+        if raw.info["lowpass"] == reported / 2:
+            raw.info["lowpass"] = rate / 2
 
 
 def is_bdf_recording_not_started(filepath: str | Path) -> bool:
@@ -568,6 +588,7 @@ def open_bdf_resource_header(
         include=geometry.included_source_names(first_n_channels), verbose=False,
     )
     try:
+        _restore_bdf_integer_clock(raw, filepath, stim_channel)
         try:
             _apply_preflight_channel_and_montage_contract(
                 app, raw, base=Path(filepath).name, ref_pair=ref_pair,
@@ -675,6 +696,7 @@ def _open_biosemi64_raw(
                 )
                 logger.debug("[%s STAGE] file=%s stage=read_raw_bdf_done channels=%d", label, base, len(raw.ch_names))
         _emit_reader_warnings(app, filepath, caught)
+        _restore_bdf_integer_clock(raw, filepath, stim_name)
         if not lazy:
             logger.debug("[LOADER STAGE] file=%s stage=load_data_start", base)
             raw.load_data()
