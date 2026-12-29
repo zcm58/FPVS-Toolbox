@@ -34,6 +34,7 @@ from Main_App.io.acquisition_metadata import (
     attach_recording_contract,
     configured_channel_limit,
     event_detection_kwargs,
+    validate_native_trigger_edges,
     resolve_recording_contract,
     source_load_kwargs,
     validate_loaded_geometry,
@@ -1412,6 +1413,7 @@ def _scan_kurtosis_review_serial(
 
             events_started = perf_counter()
             events, event_source = _find_raw_events(raw, stim_channel=stim_channel)
+            validate_native_trigger_edges(file_settings, events, event_plan.get("marker_integrity_plan"))
             validated_plan = validate_source_analysis_span_plan(
                 event_plan_payload=event_plan,
                 events=events,

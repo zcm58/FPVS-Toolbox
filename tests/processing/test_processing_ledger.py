@@ -2738,6 +2738,8 @@ def test_incremental_recording_needs_correct_grid_and_final_reference(tmp_path, 
     ("reference_requested", 1, "initial reference"),
     ("ref_applied", False, "initial reference"),
     ("fir_applied", False, "FIR"),
+    ("studio_trigger_edges", None, "Studio trigger"),
+    ("studio_trigger_edges", "unknown", "Studio trigger"),
     ("interpolated_channels", biosemi64_geometry_identity()["retained_scalp_channels"][:-2], "donor"),
     ("condition_electrode_interpolation", {"spans": [
         {"interpolated_channels": biosemi64_geometry_identity()["retained_scalp_channels"][:-1]},
@@ -2746,6 +2748,11 @@ def test_incremental_recording_needs_correct_grid_and_final_reference(tmp_path, 
 def test_incomplete_recording_evidence_blocks_reuse_and_release(tmp_path, field, value, message):
     settings = _settings()
     project, info = _project_with_raw(tmp_path, preprocessing=settings)
+    if field == "studio_trigger_edges":
+        project.update_frequency_protocol(FrequencyProtocol.from_recurrence(
+            6, 5, oddball_marker_code=55, oddball_marker_code_source="fpvs_studio_import",
+        ))
+        project.save()
     plan = classify_processing_inputs(project, [info], settings, project.event_map)
     _write_expected_outputs(plan)
     audit = {
@@ -2754,6 +2761,8 @@ def test_incomplete_recording_evidence_blocks_reuse_and_release(tmp_path, field,
         "fir_applied": True, "average_reference_applied": True,
         "reference_requested": True, "ref_applied": True,
     }
+    if field == "studio_trigger_edges":
+        audit[field] = "native_byte_v1"
     record_processing_results(
         project, plan, [{"status": "ok", "file": str(info.path), "audit": audit,
                          "geometry": biosemi64_geometry_identity()}],

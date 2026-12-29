@@ -8,10 +8,12 @@ from __future__ import annotations
 
 import hashlib
 import json
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from copy import deepcopy
 from dataclasses import dataclass, replace
 from typing import Any
+
+import numpy as np
 
 from Main_App.io.recording_contract import RecordingContract
 from Main_App.processing.reference import apply_recorded_reference as apply_recorded_reference
@@ -40,6 +42,7 @@ ACQUISITION_POLICY_ATTRIBUTE = "_fpvs_resolved_acquisition_policy"
 
 ResolvedAcquisitionPolicy = RecordingContract
 RECORDING_CONTRACT_ATTRIBUTE = "_fpvs_recording_contract"
+STUDIO_TRIGGER_EDGES_VERSION = "native_byte_v1"
 
 
 def _resolve_policy(settings: Mapping[str, Any]) -> RecordingContract:
@@ -142,6 +145,39 @@ def event_detection_kwargs(
         (geometry and geometry.get("geometry_version") == RECORDED_GEOMETRY_VERSION)
         or hasattr(raw, "_fpvs_brain_products_events")
     ) else {}
+
+
+def validate_native_trigger_edges(
+    settings: Mapping[str, Any], events: np.ndarray,
+    marker_plan: Mapping[str, Any] | Callable[[], Mapping[str, Any]] | None,
+) -> None:
+    """Require an observed change of the Studio byte on the native Status grid."""
+    if not uses_studio_trigger_bytes(settings) or not len(events):
+        return
+    events = np.asarray(events)
+    previous = events[:, 1]
+    if not np.any(previous > 255):
+        return
+    # Keep all 16 inputs. A change on inputs 9–16 alone cannot start a Studio
+    # pulse. Check before resampling, which may remove a genuine idle sample.
+    held = np.flatnonzero((previous > 255) & ((previous & 255) == events[:, 2]))
+    if not held.size:
+        return
+    if callable(marker_plan):
+        marker_plan = marker_plan()
+    if not isinstance(marker_plan, Mapping):
+        raise ValueError("A Studio marker plan is required to check held trigger codes.")
+    codes = set(marker_plan.get("studio_boundary_codes", ()))
+    codes.update(row["code"] for row in marker_plan.get("session_markers", ()))
+    for occurrence in marker_plan["occurrences"]:
+        codes.update((occurrence["condition_code"], occurrence["oddball_marker_code"]))
+    for index in held:
+        sample, prior, code = events[index]
+        if code in codes:
+            raise ValueError(
+                f"Ambiguous Studio onset at sample {sample}. Status changed from {prior} to {code} "
+                f"while the Studio byte stayed at {code}. Check inputs 9–16 and the original markers."
+            )
 
 
 def prepare_working_triggers(raw: Any, *, stim_channel: str) -> None:
@@ -288,18 +324,28 @@ def configured_channel_limit(settings: Mapping[str, Any]) -> int | None:
     return limit
 
 
-def resolve_recording_contract(
-    settings: Mapping[str, Any], raw: Any = None,
-) -> RecordingContract:
-    """Resolve all acquisition choices into generic immutable processing inputs."""
+def uses_studio_trigger_bytes(
+    settings: Mapping[str, Any], *, policy: RecordingContract | None = None,
+) -> bool:
+    """Use the same native edge rule for source reads and cache identity."""
     from Main_App.projects.frequency_protocol import ODDBALL_MARKER_SOURCE_FPVS_STUDIO_IMPORT
 
-    policy = _resolve_policy(settings)
     protocol = settings.get("frequency_protocol")
     marker_source = (
         protocol.get("oddball_marker_code_source") if isinstance(protocol, Mapping)
         else getattr(protocol, "oddball_marker_code_source", None)
     )
+    if marker_source != ODDBALL_MARKER_SOURCE_FPVS_STUDIO_IMPORT and not settings.get("_fpvs_studio_visit_sha256"):
+        return False
+    policy = policy or _resolve_policy(settings)
+    return policy.event_encoding == "edge" and not policy.marker_impulses
+
+
+def resolve_recording_contract(
+    settings: Mapping[str, Any], raw: Any = None,
+) -> RecordingContract:
+    """Resolve all acquisition choices into generic immutable processing inputs."""
+    policy = _resolve_policy(settings)
     recorded = policy.recorded_channel_geometry
     refs = tuple(policy.initial_reference_channels) if recorded else (
         str(settings.get("ref_channel1") or settings.get("ref_chan1") or settings.get("ref_ch1") or "EXG1"),
@@ -310,11 +356,7 @@ def resolve_recording_contract(
         policy,
         # Each Studio byte marks an event. A sampled low interval may disappear
         # between two pulses, especially after downsampling.
-        include_code_changes=(
-            policy.event_encoding == "edge" and not policy.marker_impulses
-            and (marker_source == ODDBALL_MARKER_SOURCE_FPVS_STUDIO_IMPORT
-                 or bool(settings.get("_fpvs_studio_visit_sha256")))
-        ),
+        include_code_changes=uses_studio_trigger_bytes(settings, policy=policy),
         montage_id=str(settings.get("electrode_montage") or policy.montage_id or ("recorded" if recorded else "biosemi64")),
         mapping_profile=str(settings.get("electrode_mapping_profile") or ("recorded_labels" if recorded else "anatomical_labels")),
         # Historical scientific fingerprints used these defaults for every

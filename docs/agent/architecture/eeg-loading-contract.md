@@ -733,6 +733,18 @@ defaults and the separate BrainVision and Unicorn event rules. Cache the
 event detection options with the source and restore the recording contract
 after FIF reload. A failed Studio trigger read must stop the review.
 
+On the native BioSemi grid, verify each relevant [Studio byte](https://www.biosemi.com/faq/USB%20Trigger%20interface%20cable.htm)
+against the preceding [16 inputs](https://www.biosemi.com/faq/trigger_signals.htm).
+For example, 1079 → 55 clears input 11 while inputs 1–8 still encode 55.
+Stop on that ambiguous onset in fresh and cached reviews and when recovering
+the original events for an Evoked export. Preserve the full words. A genuine
+transition such as 101 → 55 remains valid. Recheck
+older recordings with auxiliary inputs in preflight before using prior crops.
+Prior processed Studio byte recordings lack the native predecessor check.
+Require one fresh pass before reusing either a cached signal or a completed
+result. Store `studio_trigger_edges` with the recording's signal evidence.
+Manually mapped and impulse-marker recordings keep their existing checks.
+
 For BDF+C, use the native annotation clock in every record before a
 reader can discard or compress a discontinuity. A fractional initial offset
 is valid. Each next record must start one record duration later. Treat

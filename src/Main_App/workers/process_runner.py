@@ -46,8 +46,11 @@ from Main_App.processing.pipeline_plan import (
     resolve_pipeline_plan,
 )
 from Main_App.io.acquisition_metadata import (
+    STUDIO_TRIGGER_EDGES_VERSION,
+    uses_studio_trigger_bytes,
     attach_processed_geometry as _attach_processed_geometry,
     event_detection_kwargs,
+    validate_native_trigger_edges,
     resolve_recording_contract,
     source_load_kwargs,
 )
@@ -791,6 +794,7 @@ def _run_full_pipeline_for_file(
                 mne_module=mne,
                 stim_channel=stim,
             )
+            validate_native_trigger_edges(settings, source_events, event_plan_payload.get("marker_integrity_plan"))
             source_analysis_span_plan = validate_source_analysis_span_plan(
                 event_plan_payload=event_plan_payload,
                 events=source_events,
@@ -1617,6 +1621,8 @@ def _run_full_pipeline_for_file(
             n_rejected=n_rejected,
         )
         audit_after["geometry"] = geometry_identity
+        if uses_studio_trigger_bytes(settings):
+            audit_after["studio_trigger_edges"] = STUDIO_TRIGGER_EDGES_VERSION
         audit_after["fir_applied"] = settings.get("_fpvs_fir_applied") is True
         audit_after["retained_scalp_channels"] = list(
             geometry_identity["retained_scalp_channels"]

@@ -55,6 +55,19 @@ def _cache_case(tmp_path, *, high_pass=0.1, low_pass=50.0, sfreq=256.0, method=N
     return raw, kwargs, key, fif_path, meta_path
 
 
+def test_studio_byte_check_cannot_reuse_an_unchecked_biosemi_cache(tmp_path):
+    raw, kwargs, _, _, _ = _cache_case(tmp_path)
+    settings = kwargs["settings"]
+    settings["_fpvs_studio_visit_sha256"] = "visit"
+    cached, _, _, status = process_runner._load_preprocessed_cache(**kwargs)
+    assert cached is None and status.startswith("miss")
+    del settings["_fpvs_studio_visit_sha256"]
+    cached, _, _, status = process_runner._load_preprocessed_cache(**kwargs)
+    assert status == "hit"
+    np.testing.assert_array_equal(cached.get_data(), raw.get_data())
+    cached.close()
+
+
 def test_cached_interpolation_cannot_leave_one_donor(tmp_path):
     _, kwargs, _, _, meta = _cache_case(tmp_path)
     payload = json.loads(meta.read_bytes())

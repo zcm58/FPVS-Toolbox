@@ -30,6 +30,7 @@ from Main_App.io import load_utils
 from Main_App.io.acquisition_metadata import (
     configured_channel_limit,
     event_detection_kwargs,
+    validate_native_trigger_edges,
     resolve_recording_contract,
     review_geometry_identity,
     source_load_kwargs,
@@ -1919,6 +1920,7 @@ def _scan_one_preflight_file_v2(
                 "session_label": session_label,
             },
         )
+        validate_native_trigger_edges(acquisition_settings, events, event_plan.marker_integrity_plan)
         if order is not None:
             order.check_session_markers(event_plan.marker_integrity_plan)
         _record_timing("events_and_plan", event_started)

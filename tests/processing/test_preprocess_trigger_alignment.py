@@ -229,6 +229,22 @@ def test_studio_status_byte_changes_survive_native_and_downsampled_review(gap, e
     assert events[:, [0, 2]].tolist() == [[37, 101], [39, 11], [78, 55]]
 
 
+def test_studio_only_checks_held_bytes_used_by_the_reviewed_plan():
+    from Main_App.io.acquisition_metadata import validate_native_trigger_edges
+
+    settings = {"_fpvs_studio_visit_sha256": "visit"}
+    plan = {
+        "occurrences": [{"condition_code": 1, "oddball_marker_code": 55}],
+        "studio_boundary_codes": [11],
+        "session_markers": [{"code": 59}],
+    }
+    valid = np.array([[10, 1079, 1], [20, 1024, 55], [30, 1031, 7], [40, 0, 59]])
+    validate_native_trigger_edges(settings, valid, plan)
+    for code in (1, 11, 55, 59):
+        with pytest.raises(ValueError, match=f"sample 50.*{1024 + code} to {code}"):
+            validate_native_trigger_edges(settings, np.array([[50, 1024 + code, code]]), plan)
+
+
 def test_saved_studio_raw_retains_adjacent_starts_on_reload(tmp_path):
     from Main_App.io.acquisition_metadata import restore_processed_geometry
     from Main_App.workers.process_runner import _find_raw_events

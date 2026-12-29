@@ -11,11 +11,13 @@ from typing import Any, Dict, Mapping, Optional, Tuple
 import numpy as np
 
 from Main_App.io.acquisition_metadata import (
+    STUDIO_TRIGGER_EDGES_VERSION,
     attach_processed_geometry,
     cache_acquisition_identity,
     configured_channel_limit,
     geometry_identity_for_channels,
     restore_processed_geometry,
+    uses_studio_trigger_bytes,
 )
 from Main_App.io.atomic_write import atomic_write
 from Main_App.io.buffered_fif import save_raw_fif
@@ -295,6 +297,9 @@ def preprocessed_cache_payload(
     acquisition_identity = cache_acquisition_identity(settings)
     if acquisition_identity is not None:
         relevant_settings["acquisition"] = acquisition_identity
+    if uses_studio_trigger_bytes(settings):
+        # Old processed FIFs lack the native predecessor of each Studio byte.
+        relevant_settings["studio_trigger_edges"] = STUDIO_TRIGGER_EDGES_VERSION
     approved = studio_source_approval(settings.get(STUDIO_SOURCE_APPROVALS_KEY), file_path)
     return {
         **companion_identity(file_path),

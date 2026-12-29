@@ -132,6 +132,38 @@ def test_studio_code_transitions_invalidate_only_old_event_detection(scan_fixtur
     assert len(event_reads) == 2
 
 
+@pytest.mark.parametrize("index", [0, 1])
+def test_studio_held_byte_is_not_a_new_onset_even_on_cache_hit(scan_fixture, monkeypatch, index):
+    from Main_App.io.acquisition_metadata import attach_recording_contract
+
+    scan, reads, event_reads, paths, events = scan_fixture
+    sample, _, code = events[index]
+    events[index, 1] = 1024 + code
+    original = qc.load_utils.open_preflight_eeg_file
+
+    @contextmanager
+    def open_raw(*args, **kwargs):
+        with original(*args, **kwargs) as raw:
+            attach_recording_contract(raw, kwargs["acquisition_settings"])
+            yield raw
+
+    monkeypatch.setattr(qc.load_utils, "open_preflight_eeg_file", open_raw)
+    settings = _settings()
+    settings["frequency_protocol"] = FrequencyProtocol.from_recurrence(
+        6, 5, oddball_marker_code=55, oddball_marker_code_source="fpvs_studio_import",
+        expected_analyzed_oddball_cycles=3, expected_analyzed_oddball_cycles_source=EXPECTED_CYCLES_SOURCE_MANUAL,
+    )
+    for _ in range(2):
+        result, = qc.scan_preprocessing_qc(
+            [RawFileInfo(paths[0], "P1", "control", recording_id="P1-r1")], settings,
+            project_root=paths[0].parent, event_map={"Faces": 1, "Objects": 2},
+        ).results
+        assert f"sample {sample}" in (result.load_error or "")
+        assert f"{1024 + code} to {code}" in result.load_error
+    assert not reads and len(event_reads) == 1
+    assert scan().results[0].load_error is None  # Manual 16-bit interpretation.
+
+
 def test_reapproved_studio_source_bytes_invalidate_event_signal_and_occurrence_caches(scan_fixture, monkeypatch):
     scan, reads, event_reads, paths, _events = scan_fixture
     open_raw = qc.load_utils.open_preflight_eeg_file

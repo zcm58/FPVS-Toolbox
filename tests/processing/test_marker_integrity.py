@@ -632,6 +632,26 @@ def test_contiguous_candidates_exclude_only_spans_that_cross_bad_intervals() -> 
     )
 
 
+def test_evoked_export_only_rejects_a_held_trigger_for_studio(monkeypatch):
+    from types import SimpleNamespace
+    from Main_App.exports import post_process
+
+    events = _events([6, 12, 18, 24, 30])
+    events[1, 1] = 1079
+    monkeypatch.setattr(post_process, "_load_events_for_file", lambda **kwargs: (events, 60, 0, 12.))
+    app = SimpleNamespace(data_paths=["P01.bdf"], settings={"event_id_map": {"Faces": 1}})
+    _, _, starts = post_process._evoked_source_plan(app, _protocol(), "P01")
+    assert list(starts.values()) == [6]
+
+    studio = replace(_protocol(), oddball_marker_code_source="fpvs_studio_import")
+    app.settings["analysis"] = {"frequency_protocol": studio.to_manifest()}
+    with pytest.raises(ValueError, match="sample 6.*1079 to 55"):
+        post_process._evoked_source_plan(app, studio, "P01")
+    events[1, 1] = 101
+    _, _, starts = post_process._evoked_source_plan(app, studio, "P01")
+    assert list(starts.values()) == [6]
+
+
 def test_evoked_crop_respects_a_reviewed_contiguous_start_and_recording_scope(monkeypatch):
     from types import SimpleNamespace
     from Main_App.exports import post_process

@@ -930,7 +930,7 @@ def _preprocessing_qc_required_entries(
 
 def _stored_signal_problem(settings: Mapping, entry: Mapping) -> str:
     from math import isfinite
-    from Main_App.io.acquisition_metadata import resolve_recording_contract
+    from Main_App.io.acquisition_metadata import STUDIO_TRIGGER_EDGES_VERSION, resolve_recording_contract
     from Main_App.processing.onset_epochs import uses_acquired_reference
     from Main_App.processing.temporal_filters import fir_requested, validate_recording_filter
 
@@ -961,7 +961,12 @@ def _stored_signal_problem(settings: Mapping, entry: Mapping) -> str:
         return "The saved sampling rates are missing or invalid. Run Processing again."
     if entry.get("average_reference_applied") is not True:
         return "The saved result lacks a verified final average reference. Run Processing again."
-    initial = not uses_acquired_reference(settings) and bool(resolve_recording_contract(settings).initial_reference_channels)
+    if entry.get("studio_visit_sha256"):
+        settings = {**settings, "_fpvs_studio_visit_sha256": entry["studio_visit_sha256"]}
+    contract = resolve_recording_contract(settings)
+    if contract.include_code_changes and entry.get("studio_trigger_edges") != STUDIO_TRIGGER_EDGES_VERSION:
+        return "The saved result lacks the native Studio trigger check. Run Processing again."
+    initial = not uses_acquired_reference(settings) and bool(contract.initial_reference_channels)
     if entry.get("reference_requested") is not initial or entry.get("ref_applied") is not initial:
         return "The saved result lacks the selected initial reference. Run Processing again."
     if entry.get("fir_applied") is not fir_requested(settings):
@@ -1001,10 +1006,11 @@ def require_current_preprocessing_qc_settings(
     legacy_snapshot = None
     snapshot_path = root / PROCESSING_STATE_DIR / "condition_interpolation_run.json"
     mismatches = []
+    signal_settings = {**(manifest.get("preprocessing") or {}), "frequency_protocol": manifest.get("frequency_protocol")}
     for identity, entry in _preprocessing_qc_required_entries(
         root, manifest, entries, required_processing_ids,
     ):
-        if entry.get("status") == "completed" and (problem := _stored_signal_problem(manifest.get("preprocessing") or {}, entry)):
+        if entry.get("status") == "completed" and (problem := _stored_signal_problem(signal_settings, entry)):
             raise PreprocessingQcSettingsChangedError(f"{identity}: {problem}")
         stored = entry.get("preprocessing_qc_settings")
         if stored is None:
@@ -1076,6 +1082,9 @@ def classify_processing_inputs(
     from Main_App.projects.condition_trigger_maps import project_conditions
     _check_cancelled(cancel_event)
     raw_protocol = settings.get("frequency_protocol")
+    signal_settings = settings if raw_protocol is not None else {
+        **settings, "frequency_protocol": getattr(project, "frequency_protocol", None),
+    }
     mapped = raw_protocol is not None and normalize_frequency_protocol(raw_protocol).condition_trigger_maps is not None
     condition_labels = (tuple(item.label for item in project_conditions(project))
                         if mapped else tuple(str(label) for label in event_map.keys()))
@@ -1149,7 +1158,7 @@ def classify_processing_inputs(
             continue
 
         entry_status = str(entry.get("status") or "incomplete")
-        if entry_status == "completed" and (problem := _stored_signal_problem(settings, entry)):
+        if entry_status == "completed" and (problem := _stored_signal_problem(signal_settings, entry)):
             states.append(ProcessingInputState(
                 info=info, participant_id=participant_id, status="changed_settings",
                 reason=problem, expected_outputs=expected_outputs,
@@ -2170,7 +2179,7 @@ def record_processing_results(
             **raw_meta,
             **_worker_source_evidence(result),
             **{key: audit[key] for key in (
-                "fir_applied", "average_reference_applied", "reference_requested", "ref_applied",
+                "fir_applied", "average_reference_applied", "reference_requested", "ref_applied", "studio_trigger_edges",
             ) if key in audit},
             "native_sampling_rate_hz": (audit.get("source_analysis_span_plan") or {}).get("source_grid", {}).get("sfreq_hz"),
             "analysis_sampling_rate_hz": (audit.get("realized_analysis_span_plan") or {}).get("target_grid", {}).get("sfreq_hz"),

@@ -36,7 +36,9 @@ from Main_App.processing.pipeline_plan import (
     pipeline_fingerprint_payload,
     resolve_pipeline_plan,
 )
-from Main_App.io.acquisition_metadata import event_detection_kwargs, resolve_recording_contract
+from Main_App.io.acquisition_metadata import (
+    event_detection_kwargs, resolve_recording_contract, validate_native_trigger_edges,
+)
 from Main_App.io.pipeline_events import canonical_recording_events
 from Main_App.io.spectral_data import frequency_column_names
 from Main_App.processing.fft_multinotch import (
@@ -905,6 +907,9 @@ def _evoked_source_plan(
             item.occurrence_key: item.proposed_start_sample for item in plan.occurrences
             if not item.requires_review and item.proposed_start_sample is not None
         }
+    # Older run snapshots carry the validated protocol under analysis.
+    settings["frequency_protocol"] = protocol
+    validate_native_trigger_edges(settings, events, plan.to_payload)
     return plan, event_map, starts
 
 
