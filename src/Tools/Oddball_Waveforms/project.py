@@ -15,6 +15,7 @@ from Main_App.processing.condition_interpolation_state import require_no_pending
 from Main_App.processing.ledger_store import load_ledger
 from Main_App.processing.oddball_recording import RecordingSelection
 from Main_App.processing.processing_ledger import raw_file_metadata
+from Main_App.processing.recording_condition_outcomes import require_indexed_condition_outputs
 from Main_App.processing.recording_job_settings import recording_job_settings
 from Main_App.projects import load_project_dataset_index, load_project_manifest_for_dataset_path
 
@@ -38,7 +39,9 @@ def inventory(root):
             "Current reviewed waveform inputs are unavailable. Open Processing, reprocess the affected recordings, then reload."
         ) from exc
     index = load_project_dataset_index(root)
-    ledger = load_ledger(root)["entries"]
+    processing_ledger = load_ledger(root)
+    require_indexed_condition_outputs(index, processing_ledger)
+    ledger = processing_ledger["entries"]
     if len({r["processing_id"] for r in snapshot["records"]}) != len(snapshot["records"]):
         raise ValueError("Duplicate recording identity in reviewed processing inputs.")
     records = {r["processing_id"]: r for r in snapshot["records"]}
@@ -114,6 +117,20 @@ def prepare(root, selected, regions, options, cancelled, progress):
                 prepare_waveform_recording, root, path, settings, snapshot["event_map"], request
             ).result()
             source_matches(record)
+            # Missing sensors and rejected occurrences are explicit outcomes.
+            # A mislabeled or absent condition must never silently shrink a plot.
+            expected = {(label, roi) for label in conditions for roi in regions}
+            accounted = {(run.condition, run.roi) for run in result["traces"]}
+            for omission in result["omitted"]:
+                if omission.get("reason") == "excluded occurrence":
+                    accounted.update((omission["condition"], roi) for roi in regions)
+                else:
+                    accounted.add((omission["condition"], omission["region"]))
+            if expected != accounted:
+                raise ValueError(
+                    f"{owner}: waveform results disagree with the selected conditions "
+                    f"and regions {sorted(expected ^ accounted)}. Refresh Processing."
+                )
             runs.extend(result["traces"])
             omitted.extend(result["omitted"])
     if cancelled.is_set():
