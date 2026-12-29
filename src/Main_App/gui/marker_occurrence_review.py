@@ -18,6 +18,7 @@ from Main_App.processing.marker_integrity import (
     MARKER_REVIEW_DECISION_SCHEMA_VERSION,
     MARKER_REVIEWER_IDENTITY_STATUS_NOT_COLLECTED,
     MARKER_REVIEWER_STATE_EXPLICIT_GUI,
+    marker_integer,
 )
 
 
@@ -76,7 +77,7 @@ def _is_sequence(value: object) -> bool:
 
 def _required_int(payload: Mapping[str, Any], key: str) -> int:
     try:
-        return int(payload[key])
+        return marker_integer(payload[key], key)
     except (KeyError, TypeError, ValueError) as exc:
         raise MarkerOccurrenceReviewError(
             f"Marker-review occurrence has no valid {key}."
@@ -104,15 +105,7 @@ def _required_sha256(payload: Mapping[str, Any], key: str) -> str:
 
 
 def _optional_int(payload: Mapping[str, Any], key: str) -> int | None:
-    value = payload.get(key)
-    if value is None:
-        return None
-    try:
-        return int(value)
-    except (TypeError, ValueError) as exc:
-        raise MarkerOccurrenceReviewError(
-            f"Marker-review occurrence has no valid {key}."
-        ) from exc
+    return None if payload.get(key) is None else _required_int(payload, key)
 
 
 def _fraction(value: object, *, field_name: str) -> Fraction:
@@ -132,7 +125,7 @@ def _sample_values(payload: Mapping[str, Any], key: str) -> tuple[int, ...]:
             f"Marker-review occurrence has no valid {key}."
         )
     try:
-        return tuple(int(value) for value in raw_values)
+        return tuple(marker_integer(value, key) for value in raw_values)
     except (TypeError, ValueError) as exc:
         raise MarkerOccurrenceReviewError(
             f"Marker-review occurrence has no valid {key}."
@@ -152,7 +145,7 @@ def _candidate_spans(payload: Mapping[str, Any]) -> tuple[tuple[int, int], ...]:
                 "Marker-review occurrence contains a malformed candidate span."
             )
         try:
-            start, stop = (int(raw_span[0]), int(raw_span[1]))
+            start, stop = (marker_integer(value, "candidate sample") for value in raw_span)
         except (TypeError, ValueError) as exc:
             raise MarkerOccurrenceReviewError(
                 "Marker-review occurrence contains a malformed candidate span."
@@ -193,8 +186,10 @@ def _interval_summary(
             field_name="phase_residual_cycles",
         )
         maximum_residual = max(maximum_residual, abs(residual))
-        is_gap = bool(raw_interval.get("missing_marker_gap"))
-        is_extra = bool(raw_interval.get("early_or_extra_marker"))
+        is_gap = raw_interval.get("missing_marker_gap")
+        is_extra = raw_interval.get("early_or_extra_marker")
+        if type(is_gap) is not bool or type(is_extra) is not bool:
+            raise MarkerOccurrenceReviewError("Marker interval findings must be boolean.")
         missing = _required_int(raw_interval, "estimated_missing_markers")
         missing_gap_count += int(is_gap)
         early_or_extra_count += int(is_extra)
@@ -421,9 +416,11 @@ def build_marker_review_decision(
             raise MarkerOccurrenceReviewError(
                 "Choose one verified contiguous span supplied by the marker check."
             )
+        if not _is_sequence(selected_span) or len(selected_span) != 2:
+            raise MarkerOccurrenceReviewError("The selected contiguous span is malformed.")
         try:
-            span = (int(selected_span[0]), int(selected_span[1]))
-        except (IndexError, TypeError, ValueError) as exc:
+            span = (marker_integer(selected_span[0], "start sample"), marker_integer(selected_span[1], "stop sample"))
+        except ValueError as exc:
             raise MarkerOccurrenceReviewError(
                 "The selected contiguous span is malformed."
             ) from exc

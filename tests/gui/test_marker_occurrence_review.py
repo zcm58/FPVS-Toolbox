@@ -189,6 +189,31 @@ def _review_item(tmp_path: Path):
     )[0]
 
 
+@pytest.mark.parametrize("key, value", [
+    ("condition_code", True),
+    ("expected_analyzed_cycles", 4.99),
+    ("raw_marker_samples", [10.1, 36]),
+    ("retained_marker_samples", [10, float("inf")]),
+    ("proposed_stop_sample", 34.75),
+    ("contiguous_candidate_spans", [[12.5, 36.5]]),
+    ("missing_marker_gap", "False"),
+    ("early_or_extra_marker", 1),
+])
+def test_review_fails_on_lossy_marker_evidence(tmp_path, key, value):
+    result = _result(tmp_path / "sample.bdf")
+    occurrence = result.condition_qc["event_plan"]["unresolved_occurrences"][0]
+    owner = occurrence["intervals"][0] if key in occurrence["intervals"][0] else occurrence
+    owner[key] = value
+    with pytest.raises(MarkerOccurrenceReviewError):
+        collect_marker_occurrence_reviews(SimpleNamespace(results=[result]))
+
+
+@pytest.mark.parametrize("span", [(12.75, 36.75), (12, 36, 48), (12, "36")])
+def test_review_cannot_round_a_selection_into_an_approved_span(tmp_path, span):
+    with pytest.raises(MarkerOccurrenceReviewError, match="malformed"):
+        build_marker_review_decision(_review_item(tmp_path), MARKER_DECISION_USE_CONTIGUOUS, selected_span=span)
+
+
 def test_summary_keeps_identity_required_duration_and_scientific_action_keys(tmp_path: Path) -> None:
     item = replace(
         _review_item(tmp_path), expected_analyzed_cycles=140,
