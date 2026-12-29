@@ -34,6 +34,7 @@ def _report_destination(path: Path | str, suffix: str) -> Path:
 def write_photodiode_csv(path: Path | str, report: PhotodiodeReview) -> None:
     """Stream the reviewed rows; concurrent exports cannot replace an existing file."""
     target = _report_destination(path, ".csv")
+    preceding = dict(report.held_low_byte)
     # Windows rename refuses an existing target. On POSIX a hard link gives
     # the same exclusive publication; atomic_write cleans up the staging name.
     publish = os.rename if os.name == "nt" else os.link
@@ -44,6 +45,7 @@ def write_photodiode_csv(path: Path | str, report: PhotodiodeReview) -> None:
             "polarity", "low_uv", "high_uv", "min_delay_ms", "max_delay_ms",
             "observed_min_uv", "observed_max_uv", "detected_edges", "occurrence",
             "marker_sample", "candidate_count", "status", "edge_sample", "latency_ms",
+            *(("previous_status_if_low_byte_held",) if preceding else ()),
         ))
         settings = (
             _label(report.source.path.name), _label(report.channel), report.source.sfreq,
@@ -52,8 +54,9 @@ def write_photodiode_csv(path: Path | str, report: PhotodiodeReview) -> None:
             report.minimum_uv, report.maximum_uv, report.edge_count,
         )
         for occurrence, match in enumerate(report.matches, start=1):
-            writer.writerow((*settings, occurrence, match.marker_sample, match.candidate_count,
-                             match.status, match.edge_sample, match.latency_ms))
+            row = (*settings, occurrence, match.marker_sample, match.candidate_count,
+                   match.status, match.edge_sample, match.latency_ms)
+            writer.writerow((*row, preceding.get(match.marker_sample)) if preceding else row)
 
 
 def write_photodiode_workbook(
@@ -63,6 +66,7 @@ def write_photodiode_workbook(
     from xlsxwriter import Workbook
 
     target = _report_destination(path, ".xlsx")
+    preceding = dict(report.held_low_byte)
 
     def check_cancel() -> None:
         if should_cancel is not None and should_cancel():
@@ -80,6 +84,9 @@ def write_photodiode_workbook(
             detail.set_column(0, 5, 21)
             detail.write_row(0, 0, ("Occurrence", "Result", "Delay (ms)", "Marker sample",
                                     "Light transition sample", "Possible transitions"), heading)
+            if preceding:
+                detail.set_column(6, 6, 38)
+                detail.write(0, 6, "Previous Status if low byte held", heading)
             delays = []
             counts = {"matched": 0, "missing": 0, "ambiguous": 0}
             for index, match in enumerate(report.matches, start=1):
@@ -90,14 +97,24 @@ def write_photodiode_workbook(
                     detail.write_number(index, 2, match.latency_ms, milliseconds)
                     delays.append(match.latency_ms)
                 detail.write_row(index, 3, (match.marker_sample, match.edge_sample, match.candidate_count))
+                if match.marker_sample in preceding:
+                    detail.write_number(index, 6, preceding[match.marker_sample])
                 counts[match.status] += 1
-            detail.autofilter(0, 0, len(report.matches), 5)
+            detail.autofilter(0, 0, len(report.matches), 6 if preceding else 5)
             summary.hide_gridlines(2)
             summary.set_column(0, 0, 32)
             summary.set_column(1, 1, 76)
+            warning = ()
+            if preceding:
+                noun = "marker" if len(preceding) == 1 else "markers"
+                warning = (
+                    ("Check trigger inputs", f"{len(preceding):,} {noun} changed only on inputs 9–16."),
+                    ("Before using the median", "Check the previous Status in Marker details if Studio used inputs 1–8."),
+                )
             overview = (
                 ("Photodiode timing", "Result"),
                 ("Recording", report.source.path.name),
+                *warning,
                 ("Markers reviewed", len(report.matches)),
                 ("Matched", counts["matched"]),
                 ("Missing", counts["missing"]),

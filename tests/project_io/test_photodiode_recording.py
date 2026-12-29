@@ -55,6 +55,34 @@ def test_bdf_matches_source_table_samples_across_read_boundaries(tmp_path, monke
     assert path.read_bytes() == original and list(tmp_path.iterdir()) == [path]
 
 
+def test_bdf_reports_high_input_changes_during_a_held_studio_code(tmp_path, monkeypatch):
+    import csv
+    from openpyxl import load_workbook
+    from Main_App.io.photodiode_export import write_photodiode_csv, write_photodiode_workbook
+
+    # The auxiliary bit drops at a block boundary while the low byte stays 55.
+    path = write_bdf(tmp_path / "held.bdf", variant="BDF", samples_per_record=8, eeg_names=("Diode",),
+                     signal_values={
+                         "Diode": [[0] * 8, [8, 8, 0, 0, 0, 8, 0, 0]],
+                         "Status": [[0] * 6 + [1079, 1079], [55, 55, 0, 0, 55, 0, 0, 0]],
+                     })
+    monkeypatch.setattr(review, "_MAX_CHANNEL_VALUES", 16)
+    result = _run(path, code=55)
+    assert result.held_low_byte == ((8, 1079),)
+    assert [(m.marker_sample, m.latency_ms) for m in result.matches] == [(8, 0.), (12, 125.)]
+    assert _run(path, code=1079).matches[0].latency_ms == 250.
+    write_photodiode_csv(tmp_path / "review.csv", result)
+    with (tmp_path / "review.csv").open(encoding="utf-8") as stream:
+        assert [r["previous_status_if_low_byte_held"] for r in csv.DictReader(stream)] == ["1079", ""]
+    write_photodiode_workbook(tmp_path / "review.xlsx", result)
+    book = load_workbook(tmp_path / "review.xlsx", read_only=True)
+    try:
+        assert "1 marker" in dict(book["Overview"].values)["Check trigger inputs"]
+        assert book["Marker details"]["G2"].value == 1079
+    finally:
+        book.close()
+
+
 @pytest.mark.parametrize("writer", [_write_bvcdf, _write_bvrf])
 def test_brainvision_calibration_and_marker_namespace(tmp_path, writer):
     path, _ = writer(tmp_path)

@@ -50,6 +50,7 @@ class PhotodiodeReview:
     edge_count: int
     matches: tuple[PhotodiodeMatch, ...]
     threshold_method: str = "manual"
+    held_low_byte: tuple[tuple[int, int], ...] = ()  # (marker sample, preceding Status word)
 
 
 def _identity(root, members):
@@ -228,6 +229,7 @@ def review_photodiode(
             raise ValueError("BioSemi BDF uses trigger input codes from 1 to 65535.")
         match_edges((), (), sfreq=source.sfreq, min_delay_ms=min_delay_ms, max_delay_ms=max_delay_ms)
         markers = [] if is_bdf else decode_brain_products_events(raw, [marker_code])[:, 0].tolist()
+        held_low_byte = []
         if len(markers) > _MAX_MARKERS:
             raise ValueError("The selected code exceeds the 100,000-marker review limit.")
         picks = [raw.ch_names.index(channel)]
@@ -262,11 +264,19 @@ def review_photodiode(
                     status = data[1]
                     initial_epoch = decode_biosemi_status(status, initial_epoch=initial_epoch) == len(status)
                     active = status == marker_code
-                    active[1:] &= status[:-1] != marker_code
+                    active[1:] &= ~active[:-1]
                     active[0] &= previous != marker_code
                     hits = np.flatnonzero(active)
                     if len(markers) + len(hits) > _MAX_MARKERS:
                         raise ValueError("The selected code exceeds the 100,000-marker review limit.")
+                    # Studio's eight-bit code can be held while an auxiliary
+                    # input changes. Preserve the full word and its predecessor.
+                    if hits.size and marker_code & 255:
+                        prior = status[hits - 1].astype(np.uint16)
+                        if hits[0] == 0:
+                            prior[0] = previous
+                        for i in np.flatnonzero((prior & 255) == (marker_code & 255)):
+                            held_low_byte.append((start + int(hits[i]), int(prior[i])))
                     markers.extend((hits + start).tolist())
                     previous = status[-1]
                 signal_uv = data[0] * 1e6
@@ -287,4 +297,4 @@ def review_photodiode(
             matches = (first, *matches[1:])
         return PhotodiodeReview(source, channel, marker_code, low_uv, high_uv, polarity,
                                 min_delay_ms, max_delay_ms, minimum, maximum, len(edges), matches,
-                                "automatic" if automatic else "manual")
+                                "automatic" if automatic else "manual", tuple(held_low_byte))

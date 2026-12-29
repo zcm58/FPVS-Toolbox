@@ -16,7 +16,7 @@ def report():
     return SimpleNamespace(
         source=SimpleNamespace(path=Path("elsewhere") / "=example.bdf", sfreq=500, n_samples=2000),
         channel=" +diode", marker_code=31, polarity="falling", low_uv=-2, high_uv=1, threshold_method="manual",
-        min_delay_ms=-10, max_delay_ms=20, minimum_uv=-10, maximum_uv=10, edge_count=3,
+        min_delay_ms=-10, max_delay_ms=20, minimum_uv=-10, maximum_uv=10, edge_count=3, held_low_byte=(),
         matches=(PhotodiodeMatch(42, "matched", 1, 39, -6.0),
                  PhotodiodeMatch(80, "missing", 0, None, None),
                  PhotodiodeMatch(91, "ambiguous", 2, None, None)),

@@ -70,6 +70,14 @@ crossed the threshold before the recorded trigger.
   stops the review because the gap duration is unknown. This review supports
   classic BDF recordings with a common channel sampling rate. BDF+ and
   mixed-rate channels are outside this workflow.
+- **Check trigger inputs** appears when only inputs 9–16 changed while
+  the low byte remained nonzero. Toolbox compares all [16 BioSemi inputs](https://www.biosemi.com/faq/trigger_signals.htm).
+  Studio's digital timing preset uses inputs 1–8. For example, a change
+  from 1079 to 55 clears input 11 while the low byte stays at 55. If
+  input 11 carries the detector, that change could make the apparent delay
+  zero. Check the preceding Status in **Marker details** against the wiring
+  before using the reported median. The CSV includes the same preceding
+  word in `previous_status_if_low_byte_held` for affected recordings.
 - For BrainVision, choose the stimulus marker number (for example, enter
   `7` for `Stimulus/S 7`). The reader treats response events separately.
   It rejects segmented recordings, duplicate selected events on one sample
