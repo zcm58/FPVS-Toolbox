@@ -15,7 +15,7 @@ import pandas as pd
 from scipy.stats import wilcoxon
 
 from Main_App.io.condition_data import read_condition_sheet
-from Main_App.io.spectral_data import read_spectral_sheet_header, read_spectral_sheet_selected_columns
+from Main_App.io.spectral_data import read_full_fft_layout, read_spectral_sheet_selected_columns
 from Main_App.io.xlsx_worksheet import xlsx_read_cache_scope
 from Main_App.processing.spectral_eligibility import nearest_fft_bin
 from Main_App.projects import load_project_dataset_index
@@ -81,13 +81,24 @@ def _validate(regions, noise):
         raise ValueError("Local Z requires at least two retained noise bins for a sample standard deviation.")
 
 
-def _check_frequency_support(path, metadata, frequencies):
+def _check_frequency_support(path, metadata, frequencies, eligibility_cache=None):
     if path.suffix.lower() != ".fpvs" and not metadata.get("spectral_eligibility_fingerprint"):
         return "Applied passband and notch information unavailable in this historical export"
     from Main_App.processing.spectral_eligibility import spectral_eligibility_from_rows
 
     table = read_condition_sheet(path, sheet_name="Spectral Eligibility")
-    domain = spectral_eligibility_from_rows(table.to_dict("records"), protocol=metadata["frequency_protocol"])
+    protocol = metadata["frequency_protocol"]
+    # Reuse only the last identical native table and protocol in this report.
+    # A saved fingerprint alone cannot detect an edited target row.
+    key = None
+    if eligibility_cache is not None and path.suffix.lower() == ".fpvs":
+        key = json.dumps((protocol, table.columns.tolist(), table.to_numpy(dtype=object).tolist()))
+    domain = eligibility_cache.get(key) if key is not None else None
+    if domain is None:
+        domain = spectral_eligibility_from_rows(table.to_dict("records"), protocol=protocol)
+        if key is not None:
+            eligibility_cache.clear()
+            eligibility_cache[key] = domain
     if domain.fingerprint != metadata.get("spectral_eligibility_fingerprint"):
         raise ValueError(f"{path.name} has inconsistent spectral eligibility metadata.")
     if "sampling_frequency_hz" in metadata or "fft_sample_count" in metadata:
@@ -105,11 +116,10 @@ def _check_frequency_support(path, metadata, frequencies):
     return "Verified against the applied filter and notch settings"
 
 
-def _responses(path, regions, noise):
-    columns = read_spectral_sheet_header(path)
+def _responses(path, regions, noise, eligibility_cache=None):
+    columns, metadata = read_full_fft_layout(path)
     if not columns or columns[0] != "Electrode":
         raise ValueError(f"{path.name} lacks FullFFT electrode labels.")
-    metadata = read_spectral_sheet_selected_columns(path, required_columns=["Electrode"]).attrs.get("spectral_metadata", {})
     grid = metadata.get("frequencies_hz")
     freq = np.array(grid if grid is not None else [float(str(s).removesuffix("_Hz")) for s in columns[1:]])
     if freq.shape != (len(columns) - 1,):
@@ -139,13 +149,13 @@ def _responses(path, regions, noise):
     center = noise.rank_radius - noise.rank_skip
     profile_bins = np.array(list(centers.values()))[:, None] + ranking
     bins = np.union1d(profile_bins.ravel(), (profile_bins[:, :, None] + offsets).ravel())
-    support = _check_frequency_support(path, metadata, freq[bins])
+    support = _check_frequency_support(path, metadata, freq[bins], eligibility_cache)
     frame = read_spectral_sheet_selected_columns(path, required_columns=["Electrode", *(columns[i+1] for i in bins)],
         included_electrodes_upper={e.upper() for r in regions for e in r.electrodes})
     # The grid was checked above. Avoid copying it into every regional slice.
     frame.attrs.pop("spectral_metadata", None)
-    frame = frame.set_index("Electrode")
-    frame.index = frame.index.str.upper()
+    frame.index = frame.pop("Electrode").str.upper()
+    amplitudes = frame.to_numpy(dtype=float)
     measured = []
     for region in regions:
         electrodes = [e.upper() for e in region.electrodes]
@@ -155,7 +165,7 @@ def _responses(path, regions, noise):
         indices = [centers[h] for h in region.targets]
         if len(set(indices)) != len(indices):
             raise ValueError(f"{region.name}: two requested frequencies map to the same FFT bin.")
-        data = frame.loc[electrodes].to_numpy(dtype=float)
+        data = amplitudes[frame.index.get_indexer(electrodes)]
         if not np.isfinite(data).all() or np.any(data < 0):
             raise ValueError(f"{path.name} contains invalid spectral amplitudes for {region.name}.")
         profile_bins = np.array(indices)[:, None] + ranking
@@ -251,6 +261,38 @@ def _check_inputs(index):
                 raise ValueError(f"{record.path.name} has changed since processing.")
 
 
+def _reviewed_workbooks(index):
+    state = ((index.manifest or {}).get("tools") or {}).get("frequency_domain_qc", {})
+    if not isinstance(state, Mapping):
+        raise ValueError("Invalid frequency-domain QC state. Review frequency-domain QC again.")
+    # Custom FullFFT windows can be used before a harmonic review exists.
+    if not any(key in state for key in (
+        "review_complete", "review_decisions", "review_evidence", "last_review",
+        "identity_scope", "manual_participant_exclusions", "manual_recording_exclusions",
+    )):
+        return index.workbooks
+    from Main_App.processing.frequency_domain_qc import resolve_frequency_qc_coverage_decisions
+
+    review = resolve_frequency_qc_coverage_decisions(index.project_root)
+    if not review.review_complete:
+        raise ValueError("Complete frequency-domain QC again before exporting regional SNR.")
+    participant_cells = {(p, c.casefold()) for p, c in review.excluded_participant_conditions}
+    recording_cells = {(r, c.casefold()) for r, c in review.excluded_recording_conditions}
+    kept = []
+    for record in index.workbooks:
+        participant = record.participant_id.strip().upper()
+        recording = (record.recording_id or "").strip().upper()
+        condition = record.condition.strip().casefold()
+        if (participant in review.excluded_participants or recording in review.excluded_recordings
+                or (participant, condition) in participant_cells
+                or (recording, condition) in recording_cells):
+            continue
+        kept.append(record)
+    if not kept:
+        raise ValueError("No recordings remain for regional SNR after frequency-domain QC exclusions.")
+    return kept
+
+
 def export_regional_snr(project_root, regions, noise):
     """Compute per-person SNR first, then within-group, visit and condition summaries."""
     _validate(regions, noise)
@@ -261,11 +303,12 @@ def export_regional_snr(project_root, regions, noise):
         raise ValueError("Start Processing to create FullFFT results for this project.")
     rows = []
     source_presets = {}
-    for record in index.workbooks:
+    eligibility_cache = {}
+    for record in _reviewed_workbooks(index):
         source = record.path.relative_to(root).as_posix()
         try:
             with xlsx_read_cache_scope(), np.errstate(over="raise", invalid="raise", divide="raise"):
-                measured, preset = _responses(record.path, regions, noise)
+                measured, preset = _responses(record.path, regions, noise, eligibility_cache)
         except FloatingPointError as exc:
             raise ValueError(f"{record.path.name}: invalid regional response ({exc}).") from exc
         if preset is not None:

@@ -38,6 +38,46 @@ def test_average_electrode_ratios_before_group_statistics_and_preserve_inputs(tm
     assert json.loads((report/"method.json").read_text())["noise"]["first"] == 2
 
 
+@pytest.mark.parametrize("decision, visits", [
+    ("retain", {"visit_1", "visit_2"}),
+    ("exclude_condition", {"visit_2"}),
+    ("exclude_recording", {"visit_2"}),
+    ("exclude_participant", set()),
+])
+def test_reviewed_frequency_exclusions_follow_the_correct_visit(tmp_path, decision, visits):
+    from Main_App.processing import frequency_domain_qc as qc
+    from Main_App.projects import Project, load_project_dataset_index
+    from tests.processing.test_frequency_domain_qc import _decisions
+    from tests.processing.test_repeated_session_frequency_domain_qc import _write_repeated_project
+
+    root = _write_repeated_project(tmp_path / "Project")
+    for row in load_project_dataset_index(root).workbooks:
+        data = np.ones((2, 45))
+        data[:, 22] = 500 if row.recording_id == "P1__visit_1" else 2
+        frame = pd.DataFrame(data, index=["O2", "PZ"], columns=[f"{i}_Hz" for i in range(45)])
+        with pd.ExcelWriter(row.path, mode="a", engine="openpyxl") as writer:
+            frame.to_excel(writer, sheet_name="FullFFT Amplitude (uV)", index_label="Electrode")
+    review = qc.run_frequency_domain_qc_review(Project.load(root))
+    qc.apply_frequency_domain_qc_decision(
+        root, review, review_decisions=_decisions(review, decision, reason=qc.WARNING_REASON_UNUSUAL_VALUES),
+    )
+    qc.mark_frequency_domain_outputs_current(root)
+    regions = [Region("Posterior", ("O2", "PZ"), (22,))]
+    report = export_regional_snr(root, regions, Noise())
+    rows = pd.read_csv(report / "responses.csv")
+    assert set(rows.session[rows.participant == "P1"]) == visits
+    assert set(rows.session[rows.participant == "P2"]) == {"visit_1", "visit_2"}
+    assert rows.snr.max() == (500 if decision == "retain" else 2)
+
+    path = root / "project.json"
+    saved = json.loads(path.read_bytes())
+    saved["tools"]["frequency_domain_qc"]["last_review"]["decision_fingerprint"] = "0" * 64
+    path.write_text(json.dumps(saved), encoding="utf-8")
+    with pytest.raises(ValueError, match="frequency-domain QC"):
+        export_regional_snr(root, regions, Noise())
+    assert list(report.parent.iterdir()) == [report]
+
+
 def test_flat_noise_is_exactly_neutral_without_rounding_small_responses(tmp_path):
     data = np.full((2, 65), 0.1)
     data[1, 26] = 0.1000000000000002
@@ -202,3 +242,13 @@ def test_native_noise_and_ranking_bins_must_also_fit_the_applied_filters(monkeyp
     for rate, count in ((200., 30720), (256., 30721), (512., 61440)):
         with pytest.raises(ValueError, match="sampling rate or sample count"):
             check(path, dict(meta, sampling_frequency_hz=rate, fft_sample_count=count), np.array([2.]))
+
+    cache = {}
+    assert "Verified" in check(path, meta, np.array([2.]), cache)
+    with pytest.raises(ValueError, match="notch"):
+        check(path, meta, np.array([40.]), cache)
+    table = pd.DataFrame(domain.to_rows())
+    table.loc[1, "FFT Sample Count"] = 30721
+    monkeypatch.setattr(regional_snr, "read_condition_sheet", lambda *a, **kw: table)
+    with pytest.raises(ValueError, match="incompatible run metadata"):
+        check(path, meta, np.array([2.]), cache)

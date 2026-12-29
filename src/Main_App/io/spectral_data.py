@@ -259,6 +259,8 @@ def _companion_payload(workbook: Path, descriptor: Mapping) -> _SpectralPayload:
                 metadata = manifest.get("metadata")
                 if not isinstance(metadata, dict):
                     raise SpectralDataError("Invalid spectral metadata.")
+                if "frequencies_hz" in metadata:
+                    raise SpectralDataError("Exact FullFFT frequencies must be stored in the grid array.")
                 if manifest.get("has_exact_fullfft_frequencies"):
                     grid = archive["fullfft_frequencies_hz"]
                     if grid.dtype != np.dtype(np.float64) or grid.shape != (len(columns[SPECTRAL_SHEET_NAMES[0]]) - 1,) or not np.isfinite(grid).all():
@@ -373,6 +375,25 @@ def read_spectral_sheet_header(workbook_path: str | Path, *, sheet_name: str = S
     return list(columns[sheet_name])
 
 
+def _detached_metadata(payload: _SpectralPayload) -> dict:
+    # The decoded float64 grid only contains immutable floats. Detach its
+    # list once, without visiting thousands of individual bins in deepcopy.
+    grid = payload.metadata.get("frequencies_hz")
+    memo = {id(grid): grid.copy()} if grid is not None else {}
+    return deepcopy(payload.metadata, memo)
+
+
+def read_full_fft_layout(workbook_path: str | Path) -> tuple[list[object], dict]:
+    """Read column labels and exact grid metadata together before selecting bins."""
+    workbook = Path(workbook_path)
+    descriptor = _read_manifest(workbook)
+    sheet = SPECTRAL_SHEET_NAMES[0]
+    if descriptor is None:
+        return _xlsx.read_worksheet_header(workbook, sheet_name=sheet), {}
+    payload = _companion_payload(workbook, descriptor)
+    return list(payload.columns[sheet]), _detached_metadata(payload)
+
+
 def read_spectral_sheet_selected_columns(
     workbook_path: str | Path,
     *,
@@ -430,7 +451,7 @@ def read_spectral_sheet_selected_columns(
             frame = pd.DataFrame()
         if "Electrode" in selected:
             frame.insert(selected.index("Electrode"), "Electrode", rows[mask])
-    frame.attrs["spectral_metadata"] = deepcopy(payload.metadata)
+    frame.attrs["spectral_metadata"] = _detached_metadata(payload)
     _xlsx.add_timing_detail(timing_details, "spectral_companion", started)
     return frame
 
@@ -450,5 +471,5 @@ def read_spectral_sheet(workbook_path: str | Path, *, sheet_name: str = SPECTRAL
 __all__ = [
     "SPECTRAL_COMPANION_VERSION", "SPECTRAL_MANIFEST_SHEET", "SPECTRAL_SHEET_NAMES", "SpectralDataError",
     "write_spectral_companion", "spectral_manifest_frame", "spectral_companion_identity", "validate_spectral_companion",
-    "read_spectral_sheet", "read_spectral_sheet_header", "read_spectral_sheet_selected_columns",
+    "read_full_fft_layout", "read_spectral_sheet", "read_spectral_sheet_header", "read_spectral_sheet_selected_columns",
 ]

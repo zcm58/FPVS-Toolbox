@@ -348,14 +348,18 @@ def test_exact_frequency_grid_must_agree_with_sampling(tmp_path, rate, samples):
     assert not list(tmp_path.iterdir())
 
 
-@pytest.mark.parametrize("missing", [False, True])
-def test_reject_inconsistent_archived_bin_positions_before_selection(tmp_path, missing):
+@pytest.mark.parametrize("failure", ["shifted", "missing", "second_grid"])
+def test_reject_inconsistent_archived_bin_positions_before_selection(tmp_path, failure):
     path = tmp_path / "recording.xlsx"
     descriptor = _write(path, metadata={"sampling_frequency_hz": 2.0, "fft_sample_count": 4})
     companion = path.parent / descriptor["path"]
     with np.load(companion, allow_pickle=False) as archive:
         arrays = dict(archive)
-    if missing:
+    if failure == "second_grid":
+        metadata = json.loads(arrays["metadata_json"].item())
+        metadata["metadata"]["frequencies_hz"] = [0., 0.625, 1.]
+        arrays["metadata_json"] = np.asarray(json.dumps(metadata))
+    elif failure == "missing":
         del arrays["fullfft_frequencies_hz"]
         metadata = json.loads(arrays["metadata_json"].item())
         metadata["has_exact_fullfft_frequencies"] = False
@@ -366,7 +370,7 @@ def test_reject_inconsistent_archived_bin_positions_before_selection(tmp_path, m
     descriptor["size_bytes"] = companion.stat().st_size
     descriptor["sha256"] = hashlib.sha256(companion.read_bytes()).hexdigest()
     spectral_manifest_frame(descriptor).to_excel(path, sheet_name=SPECTRAL_MANIFEST_SHEET, index=False)
-    with pytest.raises(SpectralDataError, match="sampling"):
+    with pytest.raises(SpectralDataError, match="sampling|grid array"):
         read_xlsx_sheet_header(path, sheet_name=FFT)
 
 
@@ -620,6 +624,8 @@ def test_verified_header_budget_counts_shared_grids_once_and_limits_distinct_gri
 
 
 def test_metadata_and_selected_reads_load_only_requested_dense_sheet(tmp_path, monkeypatch):
+    from Main_App.io.spectral_data import read_full_fft_layout
+
     path = tmp_path / "recording.xlsx"
     descriptor = _write(path, metadata={"frequencies_hz": [0.0, 0.5, 1.0]})
     loaded = []
@@ -636,10 +642,16 @@ def test_metadata_and_selected_reads_load_only_requested_dense_sheet(tmp_path, m
         assert spectral_companion_identity(path) == descriptor
         assert validate_spectral_companion(path, descriptor) == descriptor
         assert read_xlsx_sheet_header(path, sheet_name=FFT) == _frames()[FFT].columns.tolist()
+        labels, metadata = read_full_fft_layout(path)
+        assert labels == _frames()[FFT].columns.tolist()
+        metadata["frequencies_hz"].clear()
         electrodes = read_xlsx_sheet_selected_columns(path, sheet_name=FFT, required_columns=["Electrode"])
         assert electrodes["Electrode"].tolist() == ["Fp1", "O1", "PO8"]
+        assert electrodes.attrs["spectral_metadata"]["frequencies_hz"] == [0., 0.5, 1.]
+        electrodes.attrs["spectral_metadata"]["frequencies_hz"][1] = 0.625
         assert loaded == []
         selected = read_xlsx_sheet_selected_columns(path, sheet_name=FFT, required_columns=["1.0000_Hz"])
+        assert selected.attrs["spectral_metadata"]["frequencies_hz"] == [0., 0.5, 1.]
         np.testing.assert_array_equal(
             selected.to_numpy().view(np.uint64),
             _frames()[FFT][["1.0000_Hz"]].to_numpy().view(np.uint64),

@@ -814,4 +814,6 @@ FullFFT sample counts and rates must agree with the saved Spectral Eligibility t
 
 For processed recordings the report checks the reviewed cohort, outstanding repairs, preprocessing settings and each source against its processing receipt. Explicit exclusions reduce the reported sample size. Missing or replaced results and additional unreviewed files block export. Historical workbook-only projects remain readable.
 
+If a frequency-domain review exists, the export verifies its evidence and applies participant, recording and condition exclusions before computing any responses. A rejected visit leaves other visits available. An incomplete or stale review blocks export. Custom FullFFT windows remain available before the first harmonic review.
+
 The export saves participant responses, group statistics and method settings under `Regional SNR` in the active project. Trial-mapped projects require a completed processing receipt with matching saved settings, native results and digests. Missing electrodes, incomplete windows, zero noise and ambiguous input spectra stop the export before publication. Historical FullFFT labels must describe a uniform grid from zero within four-decimal rounding, so a missing column cannot shift the neighboring bins.
