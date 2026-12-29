@@ -331,8 +331,9 @@ The supported scientific subset is deliberately narrower than Studio authoring:
   condition rates fail with a specific unsupported-design error.
 - Conditions must share positive sequence and oddball-repeat counts. Their
   product is the number of presentations; one fewer bounds the first-to-last
-  oddball marker window. This seeds Auto on the initial target grid; actual
-  source headers finalize the window before QC.
+  oddball marker window. Auto uses the recorder's target grid, including
+  native 250 Hz for Unicorn. Without a declaration the import dialog waits
+  for hardware selection. Source headers finalize the window before QC.
 - Explicit condition/default stream-duration overrides and masking/catch designs
   require separate interpretation support and are rejected before project creation.
 - The imported names and condition/oddball marker codes pass Toolbox's canonical
@@ -505,7 +506,10 @@ confirmation and exception resolution. **File → Review Studio Cohort…**
 reopens the saved evidence without asking for the source file. The
 `visits[].recording` snapshot carries each visit's recorder and cap. A
 compatible common declaration can configure processing for the reviewed
-cohort. Changing an existing project's cap requires an explicit decision.
+cohort. Review resolves each shared setup per recorder. On revision, only
+an exact match to an older Unicorn approval on the 256 Hz grid permits
+updating its automatic window. Manual cycle choices remain in force.
+Changing an existing project's cap requires an explicit decision.
 Each completed run needs a condition ID and matching name from its captured
 setup. When the roster includes planned markers, attempts, counts or a code
 map, review checks them against that run's own condition and oddball codes

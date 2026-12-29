@@ -57,8 +57,8 @@ def _valid_manual_version_assignment(visit: Mapping[str, Any]) -> bool:
         return False
 
 
-def validate_study_handoff(source: Mapping[str, Any]) -> tuple[dict, dict]:
-    from Main_App.projects.fpvs_config_import import FPVSConfigImportError, _import_setup
+def validate_study_handoff(source: Mapping[str, Any], config_path: Path, source_bytes: bytes):
+    from Main_App.projects.fpvs_config_import import FPVSConfigImportError, with_study_roster
 
     if source.get("format") != FORMAT or type(source.get("format_version")) is not int or source["format_version"] != 1:
         raise FPVSConfigImportError("Unsupported whole-study handoff format. Export a supported version from Studio.")
@@ -147,21 +147,51 @@ def validate_study_handoff(source: Mapping[str, Any]) -> tuple[dict, dict]:
             snapshot = setups.get(visit.get("setup_id"), {}).get("toolbox", {})
             if any(snapshot.get("study_id" if k == "project_id" else k) != v for k, v in scope.items()):
                 raise FPVSConfigImportError("Website study destination conflicts with captured visit provenance.")
+    # Studio shares a setup across recorders. Only the visit identifies the sampling grid.
+    platforms = {}
+    for visit in visits:
+        if visit["state"] == "completed" and not visit["issues"]:
+            platforms.setdefault(visit.get("setup_id"), {})[_hardware(visit)] = None
     errors = []
-    for setup in setups.values():
-        try:
-            _import_setup(setup, Path("study.fpvsconfig"), b"")
-            return setup, dict(source)
-        except FPVSConfigImportError as exc:
-            errors.append(str(exc))
+    for key, setup in setups.items():
+        for platform in platforms.get(key, (None,)):
+            try:
+                imported = _study_setup(setup, platform, config_path, source_bytes)
+                return with_study_roster(imported, source)
+            except FPVSConfigImportError as exc:
+                errors.append(str(exc))
     raise FPVSConfigImportError("No supported as-run setup can seed this project. " + " ".join(errors))
 
 
-def _method(setup: dict) -> tuple:
-    from Main_App.projects.fpvs_config_import import _import_setup
+def _study_setup(setup, platform, config_path, source_bytes):
+    from Main_App.projects.fpvs_config_import import FPVSConfigImportError, _import_setup
 
-    result = _import_setup(setup, Path("study.fpvsconfig"), b"")
+    result = _import_setup(setup, config_path, source_bytes, platform=platform)
+    if result.frequency_protocol is None:
+        raise FPVSConfigImportError("A captured study setup must include its frequency protocol.")
+    return result
+
+
+def _method(setup: dict, platform: str | None) -> tuple:
+    result = _study_setup(setup, platform, Path("study.fpvsconfig"), b"")
     return (result.event_map, result.frequency_protocol.to_manifest(), result.oddball_marker_code)
+
+
+def _prior_unicorn_method(method, hardware, prior):
+    """Recognize only approvals of the same setup calculated on the former 256 Hz grid."""
+    from Main_App.projects.frequency_protocol import FrequencyProtocol, FrequencyProtocolError
+
+    if hardware != "unicorn" or not prior or prior.get("method_sha256") == digest(method):
+        return None
+    event_map, protocol, code = method
+    try:
+        former = FrequencyProtocol.from_manifest(protocol).resolve_analysis_window(
+            target_sampling_rate_hz=256, source_sampling_rates_hz=(),
+        )
+    except FrequencyProtocolError:
+        return None  # Too short at 256 Hz, so no earlier approval was possible.
+    legacy = event_map, former.to_manifest(), code
+    return legacy if digest(legacy) == prior.get("method_sha256") else None
 
 
 def _visit_selection(source, visit) -> StudioRecordingSelection | None:
@@ -269,13 +299,15 @@ def study_recording_consensus(source) -> tuple[str | None, StudioRecordingSelect
             selections.pop() if len(selections) == 1 else None)
 
 
-def _visit_method(source, visit, methods: dict[str, tuple]):
+def _visit_method(source, visit, methods: dict[tuple, tuple]):
     # Only the protocol is shared. Check each visit's acquisition and montage independently.
     setup_id = visit["setup_id"]
-    if setup_id not in methods:
-        methods[setup_id] = _method(source["setups"][setup_id])
+    platform = _hardware(visit)
+    key = setup_id, platform
+    if key not in methods:
+        methods[key] = _method(source["setups"][setup_id], platform)
     recording = visit["recording"] or {}
-    method = (methods[setup_id], recording.get("selected_backend"), recording.get("acquisition_profile"))
+    method = (methods[key], recording.get("selected_backend"), recording.get("acquisition_profile"))
     selection = _visit_selection(source, visit)
     # Retained visits from historical rosters already use the three-field digest.
     return (*method, selection.montage) if selection else method
@@ -468,10 +500,11 @@ def review_study(imported, folder: Path, existing=None, *, hardware: str | None 
         else:
             try:
                 setup_id = visit["setup_id"]
-                if setup_id not in methods:
+                method_key = setup_id, platform
+                if method_key not in methods:
                     setup = source["setups"][setup_id]
-                    methods[setup_id] = _method(setup), {c["condition_id"]: c for c in setup["conditions"]}
-                (event_map, _, oddball), conditions = methods[setup_id]
+                    methods[method_key] = _method(setup, platform), {c["condition_id"]: c for c in setup["conditions"]}
+                (event_map, _, oddball), conditions = methods[method_key]
                 selection = _visit_selection(source, visit)
                 for run in visit["runs"]:
                     _validate_run_evidence(
@@ -570,8 +603,8 @@ def _reviewed_state(imported, review, decisions, omissions, versions, warnings, 
         raise ValueError("Explicitly resolve each omitted visit before changing project membership.")
     matches = {}
     used = set()
-    methods: dict[str, tuple] = {}
-    selected_setup = selection = signature = None
+    methods: dict[tuple, tuple] = {}
+    selection = signature = None
     for row, evidence_sha256 in zip(review.rows, hashes, strict=True):
         visit, key = row.visit, row.visit["visit_id"]
         decision, name = decisions.get(key, (None, None))
@@ -598,7 +631,6 @@ def _reviewed_state(imported, review, decisions, omissions, versions, warnings, 
                 raise ValueError("An EEG file changed after review. Review the roster again.")
             used.add(name)
             entry.update(raw_file=name, **review.files[name], recording_id=_studio_recording_id(key))
-            setup = source["setups"][visit["setup_id"]]
             method = _visit_method(source, visit, methods)
             entry["method_sha256"] = digest(method)
             platform = _hardware(visit)
@@ -610,22 +642,20 @@ def _reviewed_state(imported, review, decisions, omissions, versions, warnings, 
                 if signature is not None and method != signature:
                     raise ValueError("Selected versions have incompatible frequency, duration, marker or acquisition settings.")
                 signature = method
-                selected_setup = setup
                 selection = _visit_selection(source, visit)
         matches[key] = entry
-    if selected_setup is None:
+    if signature is None:
         for row in review.rows:
             if version_key(row.visit) in versions and not row.problem and row.visit.get("setup_id"):
                 if _hardware(row.visit) != hardware:
                     raise ValueError("Selected visit hardware conflicts with the project recording system.")
                 method = _visit_method(source, row.visit, methods)
-                if selected_setup is None:
-                    selected_setup = source["setups"][row.visit["setup_id"]]
+                if signature is None:
                     selection = _visit_selection(source, row.visit)
                     signature = method
                 elif method != signature:
                     raise ValueError("Selected visits have incompatible frequency, duration, marker or acquisition settings.")
-        if selected_setup is None:
+        if signature is None:
             raise ValueError("The selected version has no supported as-run setup for this project.")
     for key, entry in review.prior.get("visits", {}).items():
         if key not in matches and not entry.get("in_source_roster", True):
@@ -639,9 +669,15 @@ def _reviewed_state(imported, review, decisions, omissions, versions, warnings, 
             raise ValueError(f"The recording for omitted visit {key} differs from its approval. "
                              "Archive the previous membership or import a roster that includes the visit for review.")
         matches[key] = prior
-    if any(v["decision"] == "matched" and version_key(v) in versions and v.get("method_sha256") != digest(signature)
-           for v in matches.values()):
-        raise ValueError("Retained visits use a method incompatible with the selected analysis.")
+    signature_digest = digest(signature)
+    legacy = _prior_unicorn_method(signature[0], hardware, review.prior)
+    legacy_digest = digest((legacy, *signature[1:])) if legacy else None
+    for entry in matches.values():
+        if entry["decision"] == "matched" and version_key(entry) in versions:
+            if legacy_digest and entry.get("method_sha256") == legacy_digest:
+                entry["method_sha256"] = signature_digest
+            if entry.get("method_sha256") != signature_digest:
+                raise ValueError("Retained visits use a method incompatible with the selected analysis.")
     selected_signals = [review.signal_ids[r["raw_file"]] for r in matches.values() if r["decision"] == "matched"]
     if len(selected_signals) != len(set(selected_signals)):
         raise ValueError("The same EEG signal cannot be matched to multiple Studio visits, including retained visits.")
@@ -650,9 +686,9 @@ def _reviewed_state(imported, review, decisions, omissions, versions, warnings, 
         "study_id": source["study_id"], "project_id": source["project_id"], "roster_revision": source["roster_revision"],
         "roster_sequence": source["roster_sequence"], "raw_folder": str(review.folder),
         "versions": sorted(versions), "mixed_version_confirmations": list(warnings) if len(versions) > 1 else [],
-        "visits": matches, "source_sha256": imported.source_sha256,
+        "visits": matches, "source_sha256": imported.source_sha256, "method_sha256": digest(signature[0]),
     }
-    return state, selected_setup, selection
+    return state, signature[0], selection
 
 
 def selected_recording_ids(manifest: Mapping[str, Any] | None) -> set[str] | None:
@@ -692,16 +728,16 @@ def commit_study_review(projects_root, imported, review, *, decisions, omissions
         any(review.files[name].get(k) != v for k, v in current.items()) for name, current in files.items()
     ):
         raise ValueError("The EEG folder changed after review. Reopen the roster to check its matches.")
-    state, setup, selection = _reviewed_state(imported, review, decisions, omissions, versions, warnings, hardware)
+    state, method, selection = _reviewed_state(imported, review, decisions, omissions, versions, warnings, hardware)
     if existing:
-        return _publish(existing.project_root, imported, review, state, setup, hardware, group_assignments or {}, selection)
+        return _publish(existing.project_root, imported, review, state, method, hardware, group_assignments or {}, selection)
     root = Path(projects_root).resolve()
     root.mkdir(exist_ok=True, parents=True)
     with tempfile.TemporaryDirectory(prefix=".studio-import-", dir=root) as staging:
         work = Path(staging) / "project"
         work.mkdir()
         _create_imported_project(work, replace(imported, recording_selection=selection))
-        _publish(work, imported, review, state, setup, hardware, {}, selection)
+        _publish(work, imported, review, state, method, hardware, {}, selection)
         from Main_App.projects.manifest_store import project_manifest_transaction
         with project_manifest_transaction(root / f".studio-import-{state['study_id']}"):
             unreadable = []
@@ -804,10 +840,9 @@ def _relocate_study_sources(current, manifest, folder, previous):
         manifest["groups_lock_fingerprint"] = _group_lock_fingerprint(expected_groups)
 
 
-def _publish(root, imported, review, state, setup, hardware, group_assignments, selection):
+def _publish(root, imported, review, state, method, hardware, group_assignments, selection):
     from Main_App.io.atomic_write import atomic_write, replace_with_retry
     from Main_App.processing.raw_registration_state import registration_tool_updates
-    from Main_App.projects.fpvs_config_import import _import_setup
     from Main_App.projects.hardware import confirm_hardware_selection
     from Main_App.projects.manifest_store import project_manifest_transaction
     from Main_App.projects.project import Project, REPEATED_SESSION_PROJECT_SCHEMA_VERSION, _recordings_lock_fingerprint
@@ -840,13 +875,14 @@ def _publish(root, imported, review, state, setup, hardware, group_assignments, 
                                               "raw_input_folder": str(review.folder)}}
             manifest["preprocessing"] = (selection.apply(current.preprocessing) if selection else
                                          confirm_hardware_selection(current.preprocessing, hardware, confirmed_change=True))
-        method_sha256 = digest(_method(setup))
-        if not previous or previous.get("method_sha256") != method_sha256:
-            scientific = _import_setup(setup, Path(imported.source_filename), b"")
+        legacy = _prior_unicorn_method(method, hardware, previous)
+        if legacy:
+            if current.frequency_protocol.to_manifest() == legacy[1]:
+                manifest["frequency_protocol"] = method[1]
+        elif previous.get("method_sha256") != state["method_sha256"]:
             if previous and current.frequency_protocol.condition_trigger_maps is not None:
                 raise ValueError("The revised method requires review of this project's source-specific trigger maps.")
-            manifest.update(event_map=scientific.event_map, frequency_protocol=scientific.frequency_protocol.to_manifest())
-        state["method_sha256"] = method_sha256
+            manifest.update(event_map=method[0], frequency_protocol=method[1])
         _register_reviewed_visits(manifest, current, state, review.folder, group_assignments)
         registry[NAMESPACE] = state
         manifest["schema_version"] = REPEATED_SESSION_PROJECT_SCHEMA_VERSION

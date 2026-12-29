@@ -224,6 +224,33 @@ def test_studio_import_hardware_save_error_keeps_current_project(workflow, tmp_p
     assert not list(projects.iterdir())
 
 
+@pytest.mark.parametrize("hardware", ["unicorn", "biosemi"])
+def test_undeclared_studio_window_waits_for_the_operator_grid(workflow, tmp_path, hardware):
+    source = Path(__file__).parents[1] / "fixtures/studio_handoff/v2-setup.fpvsconfig"
+    payload = json.loads(source.read_bytes())
+    payload.pop("recording", None)
+    payload["toolbox"].pop("acquisition_profile")
+    payload["protocol"]["base_hz"] = 12.5
+    payload["conditions"][0]["oddball_cycle_repeats_per_sequence"] = 4
+    path = tmp_path / "setup.fpvsconfig"
+    path.write_text(json.dumps(payload), encoding="utf-8")
+    host = SimpleNamespace(loadProject=lambda _: None)
+    workflow["ensure_projects_root"] = lambda _: tmp_path
+    workflow["QFileDialog"] = SimpleNamespace(getOpenFileName=lambda *_: (str(path), ""), getExistingDirectory=lambda *_: "")
+    workflow["choose_new_project_hardware"] = lambda _, settings: confirm_hardware_selection(
+        settings, hardware, confirmed_change=True,
+    )
+    workflow["create_project_from_fpvs_config"] = create_project_from_fpvs_config
+    project = workflow["new_project_from_fpvs_config"](host)
+    if hardware == "unicorn":
+        assert project.frequency_protocol.expected_analyzed_oddball_cycles == 3
+        assert project.frequency_protocol.analysis_window.target_sampling_rate_hz == 250
+    else:
+        assert project is None
+        assert "too short" in workflow["messages"][0][1]
+        assert not list(tmp_path.rglob("project.json"))
+
+
 def test_no_cap_studio_import_prompts_with_its_captured_unicorn_recorder(workflow, tmp_path):
     source = Path(__file__).parents[1] / "fixtures/studio_handoff/v2-completed-unicorn.fpvsconfig"
     loaded = []

@@ -269,9 +269,9 @@ def test_confirm_parses_a_shared_setup_once_per_review(tmp_path, monkeypatch, ma
     calls = []
     original = studio_cohort._method
 
-    def count_setup(value):
+    def count_setup(value, platform):
         calls.append(digest(value))
-        return original(value)
+        return original(value, platform)
 
     monkeypatch.setattr(studio_cohort, "_method", count_setup)
     for _ in range(2):
@@ -282,6 +282,76 @@ def test_confirm_parses_a_shared_setup_once_per_review(tmp_path, monkeypatch, ma
         )
         assert calls == list(source["setups"])
         assert len(state["visits"]) == 3
+
+
+def _unicorn_study(hz, presentations):
+    source = make_source()
+    setup = next(iter(source["setups"].values()))
+    setup.pop("recording", None)
+    setup["toolbox"].pop("acquisition_profile", None)
+    setup["protocol"]["base_hz"] = hz
+    setup["conditions"][0]["oddball_cycle_repeats_per_sequence"] = presentations
+    key = digest(setup)
+    source["setups"] = {key: setup}
+    for visit in source["visits"]:
+        visit.update(setup_id=key, recording={"selected_backend": "unicorn_udp", "electrode_montage": "unicorn8"})
+    return source
+
+
+@pytest.mark.parametrize("mixed", [False, True])
+def test_study_resolves_shared_setup_on_each_recorders_grid(tmp_path, mixed):
+    source = _unicorn_study(12.5, 4)
+    if mixed:
+        source["visits"][0].update(recording={"selected_backend": "serial"}, protocol_version_id=str(uuid4()))
+    imported = write_source(tmp_path, source)
+    assert imported.provenance == source
+    raw = tmp_path / "raw"
+    raw.mkdir()
+    review = review_study(imported, raw)
+    assert [bool(row.problem) for row in review.rows] == [mixed, False, False]
+    project = commit_study_review(
+        tmp_path / "projects", imported, review, hardware="unicorn", omissions={},
+        decisions={v["visit_id"]: ("awaiting_eeg", None) for v in source["visits"]},
+        versions=[source["visits"][-1]["protocol_version_id"]],
+    )
+    assert project.preprocessing["downsample"] == 250
+    assert project.frequency_protocol.analysis_window.target_sampling_rate_hz == 250
+    assert project.frequency_protocol.expected_analyzed_oddball_cycles == 3
+
+
+@pytest.mark.parametrize("manual", [False, True])
+def test_earlier_unicorn_receipts_retain_matching_visits_and_reviewed_windows(tmp_path, monkeypatch, manual):
+    from Main_App.projects import studio_cohort
+
+    source = _unicorn_study(6.4, 30)
+    imported = write_source(tmp_path, source)
+    raw, root = tmp_path / "eeg", tmp_path / "projects"
+    raw.mkdir()
+    decisions = {}
+    for visit in source["visits"]:
+        name = f"P{visit['participant_number']}.bdf"
+        (raw / name).write_bytes(name.encode())
+        decisions[visit["visit_id"]] = ("matched", name)
+    options = dict(versions=[source["visits"][0]["protocol_version_id"]], hardware="unicorn", decisions=decisions)
+    original = studio_cohort._method
+    with monkeypatch.context() as earlier:
+        earlier.setattr(studio_cohort, "_method", lambda setup, platform: original(setup, None))
+        project = commit_study_review(root, imported, review_study(imported, raw), omissions={}, **options)
+    assert project.frequency_protocol.expected_analyzed_oddball_cycles == 29
+    if manual:
+        project.update_frequency_protocol(project.frequency_protocol.with_expected_cycles(8, source="manual"))
+        project.save()
+    source["visits"].pop()
+    del decisions["exec-3"]
+    source["roster_sequence"] += 1
+    revised = write_source(tmp_path, source)
+    project = commit_study_review(root, revised, review_study(revised, raw, project), existing=project,
+                                  omissions={"exec-3": "retain"}, **options)
+    assert project.frequency_protocol.expected_analyzed_oddball_cycles == (8 if manual else 16)
+    assert len(selected_recording_ids(project.manifest)) == 3
+    receipt = project.manifest["tools"]["studio_cohort"]
+    assert receipt["history"][-1]["method_sha256"] != receipt["method_sha256"]
+    assert len({v["method_sha256"] for v in receipt["visits"].values()}) == 1
 
 
 def _set_brainvision_cap(source, visit_index, montage):

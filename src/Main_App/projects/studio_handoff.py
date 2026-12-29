@@ -268,12 +268,15 @@ def normalize_studio_handoff(payload: Mapping[str, Any]) -> dict[str, Any]:
         _object(data.get("protocol"), "protocol")
         if "session" in data:
             _known_fields(_object(data["session"], "session"), _SESSION_FIELDS, "session")
-        if data.get("recording") is not None:
-            recording = _object(data["recording"], "recording")
-            _known_fields(recording, _RECORDING_FIELDS, "recording")
-            _recording_backend(recording.get("recording_backend"), "recording.recording_backend")
     elif data.get("schema_version") not in LEGACY_CONFIG_VERSIONS:
         raise ValueError(f"Unsupported FPVS config schema version: {data.get('schema_version')!r}.")
+
+    if data.get("recording") is not None:
+        recording = _object(data["recording"], "recording")
+        if current:
+            _known_fields(recording, _RECORDING_FIELDS, "recording")
+        if current or "recording_backend" in recording:
+            _recording_backend(recording.get("recording_backend"), "recording.recording_backend")
 
     category = data.get("experiment_category", "fpvs_oddball")
     if category not in ("fpvs_oddball", "cognitive_load_fpvs"):

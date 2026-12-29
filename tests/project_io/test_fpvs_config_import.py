@@ -450,6 +450,38 @@ def test_studio_sequence_count_is_part_of_the_planned_window(tmp_path) -> None:
     assert protocol.expected_analyzed_oddball_cycles == 147
 
 
+@pytest.mark.parametrize("recording", [1.5, {"recording_backend": ["unicorn_udp"]}, {"recording_backend": "unknown"}])
+def test_historical_recorder_must_be_valid_before_resolving_its_grid(tmp_path, recording):
+    path = tmp_path / "setup.fpvsconfig"
+    payload = _write_current_studio_config(path)
+    payload["recording"] = recording
+    path.write_text(json.dumps(payload), encoding="utf-8")
+    with pytest.raises(FPVSConfigImportError, match="recording"):
+        read_fpvs_config(path)
+
+
+@pytest.mark.parametrize("montage", [True, False])
+@pytest.mark.parametrize("hz,bound,cycles", [(12.5, 3, 3), (12.5, 24, 24), (6.4, 29, 16)])
+def test_unicorn_window_uses_native_target_before_eeg_review(tmp_path, montage, hz, bound, cycles):
+    path = tmp_path / "setup.fpvsconfig"
+    payload = json.loads((STUDIO_FIXTURES / "v2-completed-unicorn.fpvsconfig").read_bytes())
+    del payload["completed_session"]
+    payload["kind"] = "setup"
+    if montage:
+        payload["recording"]["electrode_montage"] = "unicorn8"
+    payload["protocol"]["base_hz"] = hz
+    payload["conditions"][0]["oddball_cycle_repeats_per_sequence"] = bound + 1
+    path.write_text(json.dumps(payload), encoding="utf-8")
+
+    imported = read_fpvs_config(path)
+    assert bool(imported.recording_selection) == montage
+    project = create_project_from_fpvs_config(tmp_path / "projects", path, imported, confirmed_platform="unicorn")
+    assert project.preprocessing["downsample"] == 250
+    for protocol in (imported.frequency_protocol, project.frequency_protocol):
+        assert protocol.analysis_window.target_sampling_rate_hz == 250
+        assert protocol.expected_analyzed_oddball_cycles == cycles
+
+
 def test_current_cognitive_load_config_imports_fpvs_protocol(tmp_path) -> None:
     config_path = tmp_path / "current.fpvsconfig"
     payload = _write_current_studio_config(config_path)

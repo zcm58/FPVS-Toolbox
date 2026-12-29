@@ -907,7 +907,9 @@ def new_project_from_fpvs_config(self, parent: QWidget | None = None) -> Project
         return None
 
     try:
-        imported = _run_source_registration_work(parent, lambda: read_fpvs_config(Path(path)), "Reading Studio handoff…")
+        imported = _run_source_registration_work(
+            parent, lambda: read_fpvs_config(Path(path), pending_hardware=True), "Reading Studio handoff…",
+        )
         if imported.provenance.get("format") == "fpvs-study-handoff":
             from Main_App.gui.studio_cohort_review import review_imported_study
             return review_imported_study(self, parent, root, imported)

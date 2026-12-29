@@ -73,14 +73,18 @@ class FPVSConfigImport:
         """Resolve the recorder Studio named even if the cap is unknown."""
         if self.recording_selection:
             return self.recording_selection.platform
-        declared = self.provenance.get("recording") or {}
-        evidence = (self.provenance.get("completed_session") or {}).get("acquisition_evidence") or {}
-        captured = evidence.get("recording") or {}
-        return STUDIO_RECORDER_PLATFORMS.get(captured.get("selected_backend") or declared.get("recording_backend"))
+        return _declared_platform(self.provenance)
 
 
-def read_fpvs_config(path: Path) -> FPVSConfigImport:
-    """Validate a Studio handoff and resolve the supported processing subset."""
+def _declared_platform(payload: Mapping[str, Any]) -> str | None:
+    declared = payload.get("recording") or {}
+    evidence = (payload.get("completed_session") or {}).get("acquisition_evidence") or {}
+    captured = evidence.get("recording") or {}
+    return STUDIO_RECORDER_PLATFORMS.get(captured.get("selected_backend") or declared.get("recording_backend"))
+
+
+def read_fpvs_config(path: Path, *, pending_hardware: bool = False) -> FPVSConfigImport:
+    """Validate a handoff, optionally deferring an unknown recorder's grid until hardware selection."""
 
     config_path = Path(path)
     try:
@@ -101,12 +105,10 @@ def read_fpvs_config(path: Path) -> FPVSConfigImport:
         from Main_App.projects.studio_cohort import validate_study_handoff
 
         try:
-            setup, study = validate_study_handoff(payload)
+            return validate_study_handoff(payload, config_path, source_bytes)
         except (KeyError, AttributeError, TypeError) as exc:
             raise FPVSConfigImportError("Invalid visit or setup in the Studio study roster.") from exc
-        imported = _import_setup(setup, config_path, source_bytes)
-        return with_study_roster(imported, study)
-    return _import_setup(payload, config_path, source_bytes)
+    return _import_setup(payload, config_path, source_bytes, pending_hardware=pending_hardware)
 
 
 def with_study_roster(imported: FPVSConfigImport, study: Mapping[str, Any]) -> FPVSConfigImport:
@@ -119,7 +121,10 @@ def with_study_roster(imported: FPVSConfigImport, study: Mapping[str, Any]) -> F
                    presentation_cadence={})
 
 
-def _import_setup(payload: Mapping[str, Any], config_path: Path, source_bytes: bytes) -> FPVSConfigImport:
+def _import_setup(
+    payload: Mapping[str, Any], config_path: Path, source_bytes: bytes, *, platform: str | None = None,
+    pending_hardware: bool = False,
+) -> FPVSConfigImport:
     """Apply the same scientific gates to historical configs and captured study setups."""
     try:
         payload = normalize_studio_handoff(payload)
@@ -161,6 +166,8 @@ def _import_setup(payload: Mapping[str, Any], config_path: Path, source_bytes: b
     frequency_protocol = _frequency_protocol_from_config(
         payload,
         oddball_marker_code=oddball_marker_code,
+        platform=platform or _declared_platform(payload),
+        pending_hardware=pending_hardware,
     )
     try:
         validate_protocol_condition_codes(
@@ -202,7 +209,7 @@ def create_project_from_fpvs_config(
     """Create and save a Toolbox project from the importable Studio config subset."""
 
     if imported is None:
-        imported = read_fpvs_config(config_path)
+        imported = read_fpvs_config(config_path, pending_hardware=confirmed_platform is not None)
     else:
         with Path(config_path).open("rb") as stream:
             digest = hashlib.file_digest(stream, "sha256").hexdigest()
@@ -211,6 +218,10 @@ def create_project_from_fpvs_config(
     if imported.provenance.get("format") == "fpvs-study-handoff":
         raise FPVSConfigImportError("Review the study roster and select its recordings before creating a project.")
     declared_platform = imported.declared_recording_platform
+    if declared_platform is None and "protocol" in imported.provenance:
+        imported = replace(imported, frequency_protocol=_frequency_protocol_from_config(
+            imported.provenance, oddball_marker_code=imported.oddball_marker_code, platform=confirmed_platform,
+        ))
     if confirmed_platform is not None and declared_platform is not None and declared_platform != confirmed_platform:
         from Main_App.projects.hardware import HARDWARE_LABELS
         raise FPVSConfigImportError(
@@ -415,6 +426,8 @@ def _frequency_protocol_from_config(
     payload: Mapping[str, Any],
     *,
     oddball_marker_code: int,
+    platform: str | None,
+    pending_hardware: bool = False,
 ) -> FrequencyProtocol | None:
     """Normalize rates and resolve current Studio's planned marker-window bound."""
 
@@ -471,9 +484,14 @@ def _frequency_protocol_from_config(
         )
         if "protocol" in payload:
             maximum_cycles = _studio_planned_cycle_bound(payload)
+            if pending_hardware and platform is None:
+                return protocol
+            settings = new_project_preprocessing_settings()
+            if platform:
+                settings = confirm_hardware_selection(settings, platform, confirmed_change=True)
             return protocol.with_studio_window(
                 maximum_cycles,
-                target_sampling_rate_hz=new_project_preprocessing_settings()["downsample"],
+                target_sampling_rate_hz=settings["downsample"],
             )
         return protocol
     except FrequencyProtocolError as exc:

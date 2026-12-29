@@ -477,7 +477,6 @@ def review_imported_study(host, parent, projects_root, imported, existing=None):
 
 def reopen_study_review(host):
     from Main_App.gui.project_drafts import confirm_project_draft_exit
-    from Main_App.projects.fpvs_config_import import _import_setup, with_study_roster
     from Main_App.projects.studio_cohort import validate_study_handoff
     from Main_App.projects.studio_archive import studio_evidence_path
 
@@ -490,10 +489,10 @@ def reopen_study_review(host):
         state = current["tools"][NAMESPACE]
         path = studio_evidence_path(project.project_root, state["source_sha256"])
         saved = json.loads(path.read_text(encoding="utf-8"))
-        setup, study = validate_study_handoff(saved["handoff"])
+        imported = validate_study_handoff(saved["handoff"], Path(saved["source_filename"]), b"")
+        study = imported.provenance
         if (study["study_id"], study["roster_revision"]) != (state["study_id"], state["roster_revision"]):
             raise ValueError("Saved Studio evidence conflicts with the current project.")
-        imported = with_study_roster(_import_setup(setup, Path(saved["source_filename"]), b""), study)
         return replace(imported, source_sha256=state["source_sha256"])
     try:
         imported = run_source_registration_work(host, read_saved, "Reading saved study evidence…")
