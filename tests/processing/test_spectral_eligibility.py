@@ -326,6 +326,50 @@ def test_exported_eligibility_cannot_override_canonical_resolver() -> None:
         spectral_eligibility_from_rows(rows, protocol=result.protocol)
 
 
+@pytest.mark.parametrize("field, replacement", [
+    ("Presentation Rate Exact (Hz)", "15/2"),
+    ("Oddball Rate Exact (Hz)", "3/2"),
+    ("Expected Oddball Cycles", 720),
+    ("Realized Oddball Cycles", 72),
+    ("FFT Bin Width Exact (Hz)", "1/60"),
+    ("Nyquist Exact (Hz)", "500/1"),
+    ("Applied Notch Centers Exact (Hz)", False),
+])
+def test_repeated_but_incorrect_grid_metadata_is_rejected(field, replacement):
+    result = _resolve()
+    rows = result.to_rows()
+    for row in rows:
+        row[field] = replacement
+    with pytest.raises(SpectralEligibilityError):
+        spectral_eligibility_from_rows(rows, protocol=result.protocol)
+
+
+@pytest.mark.parametrize("index, field, replacement", [
+    (0, "Oddball Harmonic Order", True),
+    (4, "Presentation Harmonic Order", True),
+    (0, "BCA Available", 1),
+    (0, "SNR Available", 1),
+    (0, "Local Z Available", 1),
+    (0, "Target Frequency (Hz)", 2.4),
+])
+def test_exported_target_values_and_flags_are_distinct(index, field, replacement):
+    result = _resolve()
+    rows = result.to_rows()
+    rows[index][field] = replacement
+    with pytest.raises(SpectralEligibilityError):
+        spectral_eligibility_from_rows(rows, protocol=result.protocol)
+
+
+def test_excel_display_precision_preserves_harmonics_of_six_sevenths_hz():
+    result = _resolve(protocol=_protocol(6, 7, cycles=72), n_samples=21504)
+    rows = result.to_rows()
+    for row in rows:
+        row["Target Frequency (Hz)"] = float(format(row["Target Frequency (Hz)"], ".16g"))
+    assert spectral_eligibility_from_rows(rows, protocol=result.protocol) == result
+    with pytest.raises(SpectralEligibilityError, match="row"):
+        spectral_eligibility_from_rows([*rows, None], protocol=result.protocol)
+
+
 def test_intersection_uses_only_standard_eligible_orders() -> None:
     default = _resolve()
     notched = _resolve(notch_centers=(24,))

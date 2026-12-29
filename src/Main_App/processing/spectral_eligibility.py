@@ -404,7 +404,9 @@ def spectral_eligibility_from_rows(
     """
 
     canonical_protocol = normalize_frequency_protocol(protocol)
-    normalized_rows = [dict(row) for row in rows if isinstance(row, Mapping)]
+    if not all(isinstance(row, Mapping) for row in rows):
+        raise SpectralEligibilityError("Every Spectral Eligibility row must be a mapping.")
+    normalized_rows = [dict(row) for row in rows]
     if not normalized_rows:
         raise SpectralEligibilityError(
             "The Spectral Eligibility sheet is missing or contains no targets; "
@@ -442,9 +444,7 @@ def spectral_eligibility_from_rows(
         )
     for row in normalized_rows[1:]:
         for column in common_columns:
-            if _normalized_export_cell(row.get(column)) != _normalized_export_cell(
-                first.get(column)
-            ):
+            if column not in row or not _same_export_cell(row[column], first[column]):
                 raise SpectralEligibilityError(
                     "The Spectral Eligibility sheet mixes incompatible run metadata; "
                     "regenerate the frequency-domain workbook."
@@ -465,9 +465,7 @@ def spectral_eligibility_from_rows(
             "The workbook frequency protocol does not match the active project; "
             "regenerate the frequency-domain workbook."
         )
-    notch_centers_text = str(
-        _normalized_export_cell(first["Applied Notch Centers Exact (Hz)"]) or ""
-    )
+    notch_centers_text = str(_normalized_export_cell(first["Applied Notch Centers Exact (Hz)"]))
     notch_centers = tuple(
         part.strip() for part in notch_centers_text.split(",") if part.strip()
     )
@@ -502,6 +500,17 @@ def spectral_eligibility_from_rows(
             "The Spectral Eligibility fingerprint does not match its recorded "
             "protocol/filter/grid inputs; regenerate the frequency-domain workbook."
         )
+    for field, rate in (
+        ("Presentation Rate Exact (Hz)", result.protocol.presentation_rate_hz),
+        ("Oddball Rate Exact (Hz)", result.protocol.oddball_rate_hz),
+        ("FFT Bin Width Exact (Hz)", result.bin_width_hz),
+        ("Nyquist Exact (Hz)", result.nyquist_hz),
+    ):
+        if _exact_fraction(first[field], field_name=field) != rate:
+            raise SpectralEligibilityError(f"Spectral Eligibility {field} conflicts with the resolved grid.")
+    if (not _same_export_cell(first["Expected Oddball Cycles"], result.protocol.expected_analyzed_oddball_cycles)
+            or not _same_export_cell(first["Realized Oddball Cycles"], result.realized_oddball_cycles)):
+        raise SpectralEligibilityError("Spectral Eligibility cycle counts conflict with the resolved grid.")
     _require_exported_target_rows_match(normalized_rows, result)
     return result
 
@@ -532,6 +541,7 @@ def _require_exported_target_rows_match(
     exact_fields = (
         "Presentation Harmonic Order",
         "Target Frequency Exact (Hz)",
+        "Target Frequency (Hz)",
         "Target FFT Bin",
         "Noise Candidate FFT Bins",
         "Target Amplitude Status",
@@ -551,13 +561,22 @@ def _require_exported_target_rows_match(
                 f"({', '.join(missing)}); regenerate the workbook."
             )
         for field in exact_fields:
-            if _normalized_export_cell(actual.get(field)) != _normalized_export_cell(
-                expected.get(field)
-            ):
+            if not _same_export_cell(actual[field], expected[field]):
                 raise SpectralEligibilityError(
                     "The Spectral Eligibility decision for oddball harmonic "
                     f"{order} does not match the canonical resolver ({field})."
                 )
+
+
+def _same_export_cell(value: Any, expected: Any) -> bool:
+    if type(value) is type(expected) and value == expected:
+        return True
+    if isinstance(value, bool) or isinstance(expected, bool):
+        return False
+    if isinstance(expected, float) and math.isfinite(expected) and isinstance(value, (int, float)):
+        # Both XLSX writers store numeric display cells with 16 significant digits.
+        return value == expected or value == float(format(expected, ".16g"))
+    return _normalized_export_cell(value) == _normalized_export_cell(expected)
 
 
 def _normalized_export_cell(value: Any) -> object:
@@ -590,18 +609,14 @@ def _required_export_value(row: Mapping[str, Any], field_name: str) -> object:
 
 def _export_positive_int(row: Mapping[str, Any], field_name: str) -> int:
     value = _required_export_value(row, field_name)
-    try:
-        numeric = float(value)
-        parsed = int(numeric)
-    except (TypeError, ValueError, OverflowError) as exc:
-        raise SpectralEligibilityError(
-            f"The Spectral Eligibility field {field_name!r} must be an integer."
-        ) from exc
-    if not math.isfinite(numeric) or parsed <= 0 or float(parsed) != numeric:
+    if type(value) is int and value > 0:
+        return value
+    parsed = _exact_fraction(value, field_name=field_name)
+    if parsed.denominator != 1:
         raise SpectralEligibilityError(
             f"The Spectral Eligibility field {field_name!r} must be a positive integer."
         )
-    return parsed
+    return int(parsed)
 
 
 def validate_applied_filter_snapshot(

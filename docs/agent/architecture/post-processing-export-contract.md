@@ -533,6 +533,10 @@ These frequency holes do not exclude the recording-condition. The workbook
 records every decision in `Spectral Eligibility` and every per-channel metric
 status in `Spectral Metric QC`, including the exact protocol/filter/grid
 identity and method fingerprints.
+On import, verify the reported frequencies, cycle counts, bin width and
+Nyquist against the reconstructed grid, even when all rows agree. Allow
+the workbook writers’ 16 significant digits in floating-point display
+cells. Availability flags and integer orders remain distinct.
 
 Managed SNR Plot Generator contexts rehydrate and intersect this technical
 eligibility across the provenance-allowed workbooks. They annotate only
