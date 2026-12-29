@@ -463,6 +463,18 @@ def _accepted_project_id(previous, imported, root):
     raise ValueError("Restore the accepted Studio study export before reviewing a different handoff.")
 
 
+def _same_marker_plan(earlier: Mapping, retry: Mapping) -> bool:
+    if "planned_markers" not in earlier or "planned_markers" not in retry:
+        return True  # An older, interrupted attempt may have no compiled plan.
+    if "image_marker_evidence" not in earlier and "image_marker_evidence" not in retry:
+        return True  # The shared analysis plan is already checked below.
+    previous = earlier.get("image_marker_evidence", earlier)
+    current = retry.get("image_marker_evidence", retry)
+    return (isinstance(previous, Mapping) and isinstance(current, Mapping)
+            and isinstance(previous.get("planned_markers"), list)
+            and _canonical_bytes(previous["planned_markers"]) == _canonical_bytes(current.get("planned_markers")))
+
+
 def _check_continuation(visit: Mapping, executions: Mapping) -> None:
     """Verify the retained restart chain without inferring missing history."""
     seen = {visit["visit_id"]}
@@ -491,11 +503,13 @@ def _check_continuation(visit: Mapping, executions: Mapping) -> None:
                 # A retry keeps the compiled plan. Actual playback and attempts can differ.
                 if (earlier.get("completion_status") == "completed"
                         or any(
-                            type(earlier[k]) is not type(retry[k]) or earlier[k] != retry[k]
+                            _canonical_bytes(earlier[k]) != _canonical_bytes(retry[k])
                             for k in ("run_id", "condition_id", "condition_name", "presentation_number",
-                                      "random_seed", "randomization", "planned_markers", "display")
+                                      "random_seed", "randomization", "planned_markers", "display",
+                                      "pre_stream_fixation_frames")
                             if k in earlier and k in retry
                         )
+                        or not _same_marker_plan(earlier, retry)
                         or (attempt is not None and "attempt_number" in retry
                             and (type(attempt) is not int or retry["attempt_number"] != attempt + 1))):
                     raise ValueError(conflict)

@@ -240,6 +240,14 @@ def test_image_marker_plans_still_have_to_match_without_a_sender_log(handoff):
         "trigger_events": [{"frame_index": -120, "code": 101, "label": "fixation_lead_in"}, *deepcopy(events)],
     }
     assert normalize_studio_handoff(handoff) == handoff
+    completed["refresh_hz"] = 60
+    handoff["presentation"] = {"pre_stream_fixation_seconds": 2}
+    assert normalize_studio_handoff(handoff) == handoff
+    handoff["conditions"][0]["presentation"] = {"pre_stream_fixation_seconds": 0.01}
+    with pytest.raises(ValueError, match="fixation lead-in"):
+        normalize_studio_handoff(handoff)
+    planned["image_marker_evidence"]["trigger_events"][0]["frame_index"] = -1
+    assert normalize_studio_handoff(handoff) == handoff
     events[-1]["frame_index"] += 1
     with pytest.raises(ValueError, match="marker"):
         normalize_studio_handoff(handoff)

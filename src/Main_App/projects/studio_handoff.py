@@ -13,8 +13,9 @@ from collections import Counter
 from collections.abc import Mapping
 from copy import deepcopy
 from dataclasses import dataclass
+from decimal import Decimal
 from fractions import Fraction
-from math import floor, isclose, isfinite
+from math import ceil, floor, isclose, isfinite
 from typing import Any
 
 from Main_App.io.studio_acquisition_evidence import STUDIO_SESSION_MARKERS, validate_session_markers
@@ -687,7 +688,7 @@ def _validate_completion(data: Mapping[str, Any], *, strict: bool) -> None:
     elif isinstance(completed.get("ordered_runs"), list):
         for planned in completed["ordered_runs"]:
             if isinstance(planned, Mapping) and "image_marker_evidence" in planned:
-                _check_image_plan(planned)
+                _check_image_plan(data, planned, completed.get("refresh_hz"))
 
 
 def _validate_acquisition_identity(
@@ -878,7 +879,24 @@ def _image_event(value: Any, problem: str) -> list:
     return [item["frame_index"], item["code"], _text(item.get("label"), problem)]
 
 
-def _check_image_plan(planned: Mapping) -> None:
+def _check_fixation_frame(setup: Mapping, condition: Mapping, refresh: Any, frame: Any, problem: str) -> None:
+    if type(frame) is not int or frame >= 0:
+        raise ValueError(f"{problem} has an invalid fixation lead-in frame.")
+    local = _object(condition.get("presentation", {}), "condition presentation")
+    seconds = local.get("pre_stream_fixation_seconds")
+    if seconds is None:
+        project = _object(setup.get("presentation", {}), "project presentation")
+        if "pre_stream_fixation_seconds" not in project:
+            return  # Historical compact studies lack a configured duration.
+        seconds = project["pre_stream_fixation_seconds"]
+    # Match Studio's seconds_to_frames, including fractional display rates.
+    if (type(seconds) not in (int, float) or seconds <= 0 or (type(seconds) is float and not isfinite(seconds))
+            or type(refresh) not in (int, float) or refresh <= 0 or (type(refresh) is float and not isfinite(refresh))
+            or frame != -ceil(Decimal(str(seconds)) * Decimal(str(refresh)))):
+        raise ValueError(f"{problem} disagrees with the recorded fixation lead-in duration.")
+
+
+def _check_image_plan(setup: Mapping, planned: Mapping, refresh: Any) -> None:
     """An archived plan can verify its analysis subset without proving any sends."""
     problem = "Studio image marker schedule"
     ext = _image_extension(planned, problem)
@@ -891,6 +909,14 @@ def _check_image_plan(planned: Mapping) -> None:
     if (("fixation_lead_in" in labels) != (ext["format_version"] == 2)
             or len(anchors) == len(events) or anchors != [_image_event(item, problem) for item in sparse]):
         raise ValueError(f"{problem} conflicts with its revision or analysis markers.")
+    if ext["format_version"] == 2:
+        settings = (setup.get("toolbox") or {}).get("image_markers", {})
+        condition = next((c for c in setup["conditions"] if c.get("condition_id") == planned.get("condition_id")), None)
+        if (condition is None or events[0][1:] != [settings.get("fixation_lead_in_code"), "fixation_lead_in"]
+                or events[1] != [0, condition.get("trigger_code"), "condition_start"]
+                or any(e[2] == "fixation_lead_in" for e in events[1:])):
+            raise ValueError(f"{problem} has an inconsistent fixation lead-in.")
+        _check_fixation_frame(setup, condition, refresh, events[0][0], problem)
 
 
 def _image_attempts(receipt: Mapping, backend: str | None) -> list:
@@ -967,6 +993,11 @@ def validate_studio_image_markers(
         planned = run  # Cohorts keep the plan and attempts in a single row.
     problem = f"Studio image marker evidence for {run['run_id']}"
     every = (setup.get("protocol") or {}).get("oddball_every_n")
+    lead_frames = run.get("pre_stream_fixation_frames")
+    if "pre_stream_fixation_frames" in run:
+        _positive_int(lead_frames, f"{problem} pre_stream_fixation_frames")
+        if "image_marker_evidence" not in planned:
+            raise ValueError(f"{problem} lacks the recorded fixation lead-in.")
     if "image_marker_evidence" not in planned:
         if base is not None and (run.get("attempted_events") or run.get("attempted_markers")):
             # A single two-image cycle has only the condition and oddball codes.
@@ -979,6 +1010,7 @@ def validate_studio_image_markers(
     ext = _image_extension(planned, problem)
     version = ext["format_version"]
     if ((version == 1 and base is None) or (version == 2 and not settings.get("fixation_lead_in_code"))
+            or (lead_frames is not None and version != 2)
             or type(every) is not int or every < 2):
         raise ValueError(f"{problem} conflicts with the setup.")
     full = _object(ext.get("acquisition_run"), problem) if backend else ext
@@ -1020,6 +1052,9 @@ def validate_studio_image_markers(
         position = i - lead
         if position < 0:
             expected = "fixation_lead_in"
+            _check_fixation_frame(setup, condition, compiled_refresh, frame, problem)
+            if lead_frames is not None and frame != -lead_frames:
+                raise ValueError(f"{problem} conflicts with the compiled fixation lead-in.")
         elif position == 0:
             expected = "condition_start"
         elif base is not None and (position + 1) % every:

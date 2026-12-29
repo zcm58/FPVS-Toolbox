@@ -398,6 +398,10 @@ Revision 1 carries base-image events. Revision 2 adds a fixation lead-in
 before frame zero, with or without base-image events. The first base image
 uses the condition code. Check all sends in original order and compare
 the renumbered condition and oddball entries with the analysis anchors.
+Check the fixation marker against the condition or project duration rounded
+up at the compiled refresh rate. Compact studies can instead supply
+`pre_stream_fixation_frames` for marked runs. Compare complete marker plans
+on retries when both were retained, including in older studies without a duration.
 A failed supplemental send still needs review. Only the analysis anchors
 define the imported event map.
 

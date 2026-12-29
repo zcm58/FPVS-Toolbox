@@ -105,7 +105,9 @@ def _set_visit_grid(source, index, hz, step):
     return run
 
 
-@pytest.mark.parametrize("fault", [None, "revision", "failure", "early", "projection", "collision", "boolean count"])
+@pytest.mark.parametrize("fault", [
+    None, "revision", "failure", "early", "projection", "collision", "boolean count", "shifted", "boolean frames",
+])
 def test_cohort_checks_full_fixation_log_beside_compact_markers(tmp_path, fault):
     source = make_source()
     setup = next(iter(source["setups"].values()))
@@ -122,6 +124,7 @@ def test_cohort_checks_full_fixation_log_beside_compact_markers(tmp_path, fault)
     run.update(code_map=mapping, attempted_markers=attempts, planned_event_count=len(plan),
                sent_events=len(plan), error_events=0)
     lead = [-120, 101, "fixation_lead_in"]
+    run["pre_stream_fixation_frames"] = 120
     ext = run["image_marker_evidence"] = {
         "format_version": 2, "analysis_view": "condition_starts_and_oddballs",
         "code_map": [{"label": lead[2], "code": 101}, *mapping], "planned_markers": [lead, *deepcopy(plan)],
@@ -140,6 +143,10 @@ def test_cohort_checks_full_fixation_log_beside_compact_markers(tmp_path, fault)
         ext["planned_markers"][0][1] = ext["attempted_markers"][0][2] = 55
     elif fault == "boolean count":
         ext["error_events"] = False
+    elif fault == "shifted":
+        run["pre_stream_fixation_frames"] = 121
+    elif fault == "boolean frames":
+        run["pre_stream_fixation_frames"] = True
     imported = write_source(tmp_path, source)
     (tmp_path / "P001.bdf").write_bytes(b"synthetic")
     row = review_study(imported, tmp_path).rows[0]
@@ -1608,7 +1615,7 @@ def test_reviewed_relocation_keeps_deferred_ownership_and_locks(tmp_path, locked
 
 @pytest.mark.parametrize("change", [
     None, "participant", "visit", "protocol", "self", "ancestor", "run", "attempt", "completed", "missing",
-    "random_seed", "randomization", "planned_markers", "display",
+    "random_seed", "randomization", "planned_markers", "display", "supplemental",
 ])
 def test_continuation_checks_known_parent_visits_before_recording_assignment(tmp_path, change):
     source = make_source()
@@ -1632,6 +1639,12 @@ def test_continuation_checks_known_parent_visits_before_recording_assignment(tmp
         parent["session_id"] = f"continuation-{other['visit_id']}-{'e' * 32}"
     elif change == "run":
         child["runs"][0]["run_id"] = "another"
+    elif change == "supplemental":
+        plan = [[0, 1, "condition_start"], [40, 55, "oddball_onset"]]
+        parent["runs"][0].update(planned_markers=plan, image_marker_evidence={
+            "planned_markers": [[-120, 101, "fixation_lead_in"], *plan],
+        })
+        child["runs"][0]["planned_markers"] = plan
     elif change in ("random_seed", "randomization", "planned_markers", "display"):
         before, after = {
             "random_seed": (41, 42),
