@@ -163,6 +163,10 @@ confirms an artifact.
 It cannot remove an electrode or a whole ROI from downstream calculations.
 Approvals are durable in `tools.condition_electrode_interpolation`; disabling the
 option prevents new requests and does not undo previous repairs.
+For a Studio cohort, bind the repair to the reviewed visit and EEG file.
+Keep deferred and out-of-version requests on record without applying them
+or blocking active visits. Recheck the approval when a visit returns.
+Retire a conflicting approval with a warning before processing new data.
 
 `condition_electrode_interpolation.py` branches from the same pre-interpolation
 Raw stage. Within each exact reviewed analyzed interval it interpolates the union

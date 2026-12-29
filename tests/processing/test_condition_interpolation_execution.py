@@ -45,6 +45,75 @@ def test_queue_preserves_canonical_recording_identity_and_deduplicates(tmp_path)
     assert manifest["tools"]["other_tool"] == {"keep": True}
 
 
+def test_studio_repair_tracks_the_visit_and_suspends_deferred_requests(tmp_path):
+    from Main_App.io.recording_sources import bdf_change_identity
+    from Main_App.projects.studio_recording_identity import STUDIO_SOURCE_APPROVALS_KEY, studio_source_approvals
+
+    raw, _, decision, report = _project(tmp_path, revision=True)
+    path = tmp_path / "project.json"
+    manifest = json.loads(path.read_bytes())
+    manifest["tools"].pop(state_api.STATE_KEY)
+    visit = {
+        "raw_file": raw.name, "decision": "matched", "recording_id": "P01",
+        "protocol_version_id": "v1", "evidence_sha256": "a" * 64,
+        "file_identity": [raw.stat().st_size, raw.stat().st_mtime_ns],
+        "bdf_change_identity": bdf_change_identity(raw, raw.stat()),
+    }
+    manifest["tools"]["studio_cohort"] = {
+        "raw_folder": str(tmp_path), "versions": ["v1"], "visits": {"one": visit},
+    }
+    ledger = load_ledger(tmp_path)
+    entry = ledger["entries"]["P01"]
+    entry["studio_visit_sha256"] = visit["evidence_sha256"]
+    save_ledger(tmp_path, ledger)
+    state_api.queue_condition_interpolation_decisions(manifest, [decision], report)
+    source = manifest["tools"][state_api.STATE_KEY]["source_identities"]["P01"]
+    snapshot = {"settings": {STUDIO_SOURCE_APPROVALS_KEY: studio_source_approvals(manifest)},
+                "records": [{"info": {"path": str(raw), "studio_order": {"evidence_sha256": "a" * 64}}}]}
+    assert executor._repair_source_matches(snapshot, source, entry)
+    worker = {"source_revision": entry["source_revision"]}
+    assert executor._repair_source_matches(snapshot, source, worker, worker=True)
+    assert not executor._repair_source_matches(snapshot, source, worker)
+    visit["decision"] = "awaiting_eeg"
+    state_api.atomic_json(path, manifest)
+    assert not state_api.active_condition_interpolation_requests(tmp_path)
+    assert state_api.reconcile_condition_interpolation_sources(tmp_path) == ({}, [])
+    state_api.require_no_pending_condition_interpolation(tmp_path)
+    assert not executor.execute_pending_condition_interpolations(tmp_path)
+    assert json.loads(path.read_bytes()) == manifest
+    visit["decision"] = "matched"
+    state_api.atomic_json(path, manifest)
+    assert state_api.active_condition_interpolation_requests(tmp_path) == {"P01": {"Faces": ["O2"]}}
+    # The original recording remains approved, but for a different visit.
+    other = tmp_path / "second.bdf"
+    other.write_bytes(b"second source")
+    swapped = deepcopy(manifest)
+    visits = swapped["tools"]["studio_cohort"]["visits"]
+    visits["two"] = {**visit, "recording_id": "P02", "evidence_sha256": "c" * 64}
+    visits["one"].update(raw_file=other.name, file_identity=[other.stat().st_size, other.stat().st_mtime_ns],
+                         bdf_change_identity=bdf_change_identity(other, other.stat()))
+    state_api.atomic_json(path, swapped)
+    assert not state_api.active_condition_interpolation_requests(tmp_path)
+    with pytest.raises(ValueError, match="reviewed source recording"):
+        state_api.queue_condition_interpolation_decisions(swapped, [decision], report)
+    visit["bdf_change_identity"]["inode"] += 1
+    state_api.atomic_json(path, manifest)
+    assert not state_api.active_condition_interpolation_requests(tmp_path)
+    snapshot["settings"][STUDIO_SOURCE_APPROVALS_KEY] = studio_source_approvals(manifest)
+    assert not executor._repair_source_matches(snapshot, source, entry)
+    visit["bdf_change_identity"]["inode"] -= 1
+    snapshot["settings"][STUDIO_SOURCE_APPROVALS_KEY] = studio_source_approvals(manifest)
+    visit["evidence_sha256"] = "b" * 64
+    snapshot["records"][0]["info"]["studio_order"]["evidence_sha256"] = "b" * 64
+    assert not executor._repair_source_matches(snapshot, source, entry)
+    state_api.atomic_json(path, manifest)
+    assert not state_api.active_condition_interpolation_requests(tmp_path)
+    with pytest.raises(ValueError, match="reviewed source recording"):
+        state_api.queue_condition_interpolation_decisions(manifest, [decision], report)
+    active, retired = state_api.reconcile_condition_interpolation_sources(tmp_path)
+    assert not active and retired
+
+
 def test_studio_repair_requires_same_approved_source_in_review_inputs_and_worker(tmp_path):
     from Main_App.io.recording_sources import recording_content_identity, source_hashes_by_file
     from Main_App.projects.studio_recording_identity import STUDIO_SOURCE_APPROVALS_KEY, studio_source_approvals
@@ -58,17 +127,19 @@ def test_studio_repair_requires_same_approved_source_in_review_inputs_and_worker
     manifest["tools"]["studio_cohort"] = {
         "raw_folder": str(tmp_path), "versions": {"v1": {}},
         "visits": {"one": {"raw_file": path.name, "decision": "matched", "protocol_version_id": "v1",
-                           "source_sha256_by_file": hashes}},
+                           "recording_id": "P01", "evidence_sha256": "a" * 64, "source_sha256_by_file": hashes}},
     }
     ledger = {"entries": {"P01": raw_file_metadata(path)}}
     save_ledger(tmp_path, ledger)
     with pytest.raises(ValueError, match="reviewed source recording changed"):
         state_api.queue_condition_interpolation_decisions(manifest, [decision], report)
     ledger["entries"]["P01"]["source_sha256_by_file"] = hashes
+    ledger["entries"]["P01"]["studio_visit_sha256"] = "a" * 64
     save_ledger(tmp_path, ledger)
     state_api.queue_condition_interpolation_decisions(manifest, [decision], report)
     source = manifest["tools"][state_api.STATE_KEY]["source_identities"]["P01"]
-    snapshot = {"settings": {STUDIO_SOURCE_APPROVALS_KEY: studio_source_approvals(manifest)}}
+    snapshot = {"settings": {STUDIO_SOURCE_APPROVALS_KEY: studio_source_approvals(manifest)},
+                "records": [{"info": {"path": str(path), "studio_order": {"evidence_sha256": "a" * 64}}}]}
     assert not executor._repair_source_matches({"settings": {}}, source, ledger["entries"]["P01"])
     assert not executor._repair_source_matches(snapshot, source, {})
     assert executor._repair_source_matches(snapshot, source, ledger["entries"]["P01"])

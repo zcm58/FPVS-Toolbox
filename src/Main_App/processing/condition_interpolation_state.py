@@ -14,7 +14,9 @@ import tempfile
 from Main_App.io.atomic_write import replace_with_retry
 from Main_App.io.recording_sources import recording_revision
 from Main_App.projects import project_manifest_transaction
-from Main_App.projects.studio_recording_identity import studio_source_approval, studio_source_approvals
+from Main_App.projects.studio_recording_identity import (
+    matches_bdf_revision, studio_bdf_approval, studio_source_approval, studio_source_approvals,
+)
 
 STATE_KEY = "condition_electrode_interpolation"
 STATE_VERSION = "condition_electrode_interpolation_v1"
@@ -64,6 +66,32 @@ def _state_from_manifest(manifest: Mapping) -> dict:
     return result
 
 
+def _active_visits(manifest: Mapping, identities: Mapping) -> dict[str, tuple[str, Path] | None]:
+    """Keep deferred visits in the saved history, outside the current repair queue."""
+    if not identities:
+        return {}
+    from Main_App.projects.studio_cohort import selected_recording_visits
+
+    selected = selected_recording_visits(manifest)
+    if selected is None:
+        return dict.fromkeys(identities)
+    cohort = manifest["tools"]["studio_cohort"]
+    visits = {}
+    for key in identities:
+        if key in selected:
+            visit = cohort["visits"][selected[key]]
+            visits[key] = visit["evidence_sha256"], Path(cohort["raw_folder"]) / visit["raw_file"]
+    return visits
+
+
+def _source_matches_visit(source: Mapping, visit: tuple[str, Path] | None) -> bool:
+    if visit is None:
+        return "studio_visit_sha256" not in source
+    evidence, path = visit
+    return bool(evidence and source.get("studio_visit_sha256") == evidence and source.get("raw_file")
+                and Path(source["raw_file"]).resolve() == path.resolve())
+
+
 def queue_condition_interpolation_decisions(
     manifest: dict, decisions: Sequence[Mapping], report: Mapping,
 ) -> None:
@@ -76,6 +104,7 @@ def queue_condition_interpolation_decisions(
     root_text = str(report.get("project_root") or "")
     entries = load_ledger(Path(root_text)).get("entries", {}) if root_text else {}
     approvals = studio_source_approvals(manifest)
+    visits = _active_visits(manifest, entries)
     channel_order = None
     canonical = {}
     changed: set[str] = set()
@@ -93,12 +122,15 @@ def queue_condition_interpolation_decisions(
         ledger_identity = next((key for key in entries if key.casefold() == identity.casefold()), identity)
         existing_identity = next((key for key in state["requests"] if key.casefold() == identity.casefold()), ledger_identity)
         entry = entries.get(ledger_identity, {})
-        source = {key: entry[key] for key in ("raw_file", "raw_size", "raw_mtime_ns", "source_revision") if key in entry}
+        source = {key: entry[key] for key in (
+            "raw_file", "raw_size", "raw_mtime_ns", "source_revision", "studio_visit_sha256",
+        ) if key in entry}
         approved = studio_source_approval(approvals, source["raw_file"]) if source.get("raw_file") else None
         if approved is not None:
             source["source_sha256_by_file"] = entry.get("source_sha256_by_file")
             source["recording_sources"] = entry.get("recording_sources")
-        if not _source_is_current(source, approvals):
+        if (ledger_identity not in visits or not _source_matches_visit(source, visits[ledger_identity])
+                or not _source_is_current(source, approvals)):
             raise ValueError("The reviewed source recording changed or its identity is unavailable. Run Processing before requesting a repair.")
         previous_source = state["source_identities"].get(existing_identity)
         if previous_source is not None and previous_source != source:
@@ -153,6 +185,11 @@ def _source_is_current(source: Mapping, approvals: Mapping | None = None) -> boo
     try:
         path = Path(source["raw_file"])
         approved = studio_source_approval(approvals, path)
+        bdf = studio_bdf_approval(approvals, path)
+        if bdf is not None and not matches_bdf_revision(bdf, source.get("source_revision")):
+            return False
+        if "studio_visit_sha256" in source and approved is None and bdf is None:
+            return False
         if source.get("source_sha256_by_file") != approved:
             return False
         if approved is not None:
@@ -176,16 +213,26 @@ def _source_matches_active_path(source: Mapping, identity: str, current_sources:
     return current is None or Path(current).resolve() == Path(source["raw_file"]).resolve()
 
 
+def _checked_requests(manifest: Mapping, state: Mapping, current_sources: Mapping | None) -> tuple[dict, list[str]]:
+    approvals = studio_source_approvals(manifest) if state["requests"] else {}
+    active, stale = {}, []
+    for identity, visit in _active_visits(manifest, state["requests"]).items():
+        source = state["source_identities"].get(identity, {})
+        if (_source_matches_visit(source, visit)
+                and _source_matches_active_path(source, identity, current_sources, approvals)):
+            active[identity] = state["requests"][identity]
+        else:
+            stale.append(identity)
+    return active, stale
+
+
 def active_condition_interpolation_requests(project_root: str | Path, *, current_sources: Mapping | None = None) -> dict:
     """Read-only source guard used by individual child processes."""
     path = Path(project_root) / "project.json"
     if not path.exists():
         return {}
     manifest = json.loads(path.read_text(encoding="utf-8"))
-    state = _state_from_manifest(manifest)
-    approvals = studio_source_approvals(manifest) if state["requests"] else {}
-    return {identity: requests for identity, requests in state["requests"].items()
-            if _source_matches_active_path(state["source_identities"].get(identity, {}), identity, current_sources, approvals)}
+    return _checked_requests(manifest, _state_from_manifest(manifest), current_sources)[0]
 
 
 def reconcile_condition_interpolation_sources(project_root: str | Path, *, current_sources: Mapping | None = None) -> tuple[dict, list[str]]:
@@ -196,13 +243,10 @@ def reconcile_condition_interpolation_sources(project_root: str | Path, *, curre
     with project_manifest_transaction(path):
         manifest = json.loads(path.read_text(encoding="utf-8"))
         state = _state_from_manifest(manifest)
-        approvals = studio_source_approvals(manifest) if state["requests"] else {}
+        active, stale = _checked_requests(manifest, state, current_sources)
         baseline = deepcopy(state)
         warnings = []
-        for identity in list(state["requests"]):
-            source = state["source_identities"].get(identity, {})
-            if _source_matches_active_path(source, identity, current_sources, approvals):
-                continue
+        for identity in stale:
             state["retired_requests"].append({
                 "processing_id": identity, "requests": state["requests"].pop(identity),
                 "source_identity": state["source_identities"].pop(identity, {}),
@@ -210,7 +254,7 @@ def reconcile_condition_interpolation_sources(project_root: str | Path, *, curre
                 "completion": state["completed"].pop(identity, None),
             })
             state["pending"].pop(identity, None)
-            warnings.append(f"{identity}: previous condition-electrode repair approvals were retired because the source recording changed. Review any new QC findings.")
+            warnings.append(f"{identity}: previous condition-electrode repair approvals were retired because the visit or source recording could not be verified. Review any new QC findings.")
         if warnings:
             save_condition_interpolation_state(project_root, state, expected_state=baseline)
             from Main_App.processing.frequency_domain_qc import mark_frequency_domain_outputs_stale
@@ -218,7 +262,7 @@ def reconcile_condition_interpolation_sources(project_root: str | Path, *, curre
             mark_frequency_domain_outputs_stale(
                 project_root, reason="Condition-repair approvals were retired after a source recording changed. Run Processing and review the new data.",
             )
-        return state["requests"], warnings
+        return active, warnings
 
 
 def atomic_json(path: Path, value: object) -> None:
@@ -308,8 +352,12 @@ def completion_is_current(project_root: str | Path, identity: str, state: Mappin
         return False
     source = state.get("source_identities", {}).get(identity, {})
     approvals = {}
-    if Path(source.get("raw_file") or "").suffix.lower() in {".vhdr", ".bvrh"}:
-        approvals = studio_source_approvals(json.loads((Path(project_root) / "project.json").read_text(encoding="utf-8")))
+    if "studio_visit_sha256" in source or Path(source.get("raw_file") or "").suffix.lower() in {".vhdr", ".bvrh"}:
+        manifest = json.loads((Path(project_root) / "project.json").read_text(encoding="utf-8"))
+        visits = _active_visits(manifest, {identity: requests})
+        if identity not in visits or not _source_matches_visit(source, visits[identity]):
+            return False
+        approvals = studio_source_approvals(manifest)
     if not _source_is_current(source, approvals):
         return False
     from Main_App.io.condition_data import condition_companion_identity
@@ -319,6 +367,8 @@ def completion_is_current(project_root: str | Path, identity: str, state: Mappin
 
     entries = load_ledger(Path(project_root)).get("entries", {})
     entry = next((row for key, row in entries.items() if key.casefold() == identity.casefold()), {})
+    if entry.get("studio_visit_sha256") != source.get("studio_visit_sha256"):
+        return False
     if source.get("source_sha256_by_file") is not None and entry.get("source_sha256_by_file") != source["source_sha256_by_file"]:
         return False
     if completed.get("processing_fingerprint") != entry.get("processing_fingerprint"):
@@ -353,8 +403,12 @@ def completion_is_current(project_root: str | Path, identity: str, state: Mappin
 
 
 def require_no_pending_condition_interpolation(project_root: str | Path) -> None:
-    state = load_condition_interpolation_state(project_root)
-    unresolved = [identity for identity in state["requests"]
+    path = Path(project_root) / "project.json"
+    if not path.exists():
+        return
+    manifest = json.loads(path.read_bytes())
+    state = _state_from_manifest(manifest)
+    unresolved = [identity for identity in _active_visits(manifest, state["requests"])
                   if identity in state["pending"] or not completion_is_current(project_root, identity, state)]
     if unresolved:
         raise ConditionInterpolationPendingError(

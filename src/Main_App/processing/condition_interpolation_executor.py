@@ -26,7 +26,9 @@ from Main_App.processing.condition_interpolation_snapshot import (
     load_condition_interpolation_run_snapshot as _load_snapshot,
     persist_condition_interpolation_run_snapshot as persist_condition_interpolation_run_snapshot,
 )
-from Main_App.projects.studio_recording_identity import STUDIO_SOURCE_APPROVALS_KEY, studio_source_approval
+from Main_App.projects.studio_recording_identity import (
+    STUDIO_SOURCE_APPROVALS_KEY, matches_bdf_revision, studio_bdf_approval, studio_source_approval,
+)
 
 
 def _validation_workers(root: Path, snapshot: dict | None, expected) -> int:
@@ -112,7 +114,7 @@ def execute_pending_condition_interpolations(project_root, *, log_func=None) -> 
     state = load_condition_interpolation_state(root)
     if not state["requests"]:
         return False
-    _requests, retired = reconcile_condition_interpolation_sources(root)
+    requests, retired = reconcile_condition_interpolation_sources(root)
     if retired:
         for message in retired:
             log(message)
@@ -132,7 +134,7 @@ def execute_pending_condition_interpolations(project_root, *, log_func=None) -> 
         RecordingConditionOutcomeError,
     )
 
-    needed = [identity for identity in state["requests"]
+    needed = [identity for identity in requests
               if identity in state["pending"] or not completion_is_current(root, identity, state)]
     if not needed:
         return False
@@ -247,7 +249,7 @@ def execute_pending_condition_interpolations(project_root, *, log_func=None) -> 
         if not active:
             raise ConditionInterpolationPendingError("Run Processing again to reconcile the explicit recording-condition exclusions.")
         result = _run_recording(root, snapshot, records[identity.casefold()], {identity: active}, log_func=log)
-        if not _repair_source_matches(snapshot, state["source_identities"].get(identity, {}), result):
+        if not _repair_source_matches(snapshot, state["source_identities"].get(identity, {}), result, worker=True):
             raise ConditionInterpolationProcessingRequired(
                 f"The repair did not verify the approved recording for {identity}. Run Processing again."
             )
@@ -285,13 +287,28 @@ def execute_pending_condition_interpolations(project_root, *, log_func=None) -> 
     return True
 
 
-def _repair_source_matches(snapshot, source, evidence) -> bool:
+def _repair_source_matches(snapshot, source, evidence, *, worker=False) -> bool:
     approved = source.get("source_sha256_by_file")
     if not source.get("raw_file"):
         return False
     if "source_revision" in source and evidence.get("source_revision") != source["source_revision"]:
         return False
-    saved = studio_source_approval(snapshot["settings"].get(STUDIO_SOURCE_APPROVALS_KEY), source["raw_file"])
+    approvals = snapshot["settings"].get(STUDIO_SOURCE_APPROVALS_KEY)
+    path = Path(source["raw_file"])
+    saved = studio_source_approval(approvals, path)
+    bdf = studio_bdf_approval(approvals, path)
+    if bdf is not None and not matches_bdf_revision(bdf, source.get("source_revision")):
+        return False
+    visit = source.get("studio_visit_sha256")
+    if visit is not None:
+        # The ledger binds the visit. A worker returns source evidence only.
+        if (saved is None and bdf is None) or (not worker and evidence.get("studio_visit_sha256") != visit):
+            return False
+        if not any(
+            Path(info["path"]) == path and (info.get("studio_order") or {}).get("evidence_sha256") == visit
+            for record in snapshot.get("records", ()) if (info := record.get("info"))
+        ):
+            return False
     return saved == approved and (approved is None or evidence.get("source_sha256_by_file") == approved)
 
 
