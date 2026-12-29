@@ -39,11 +39,15 @@ def canonical_rows_to_csv(rows: list[dict[str, Any]], dataset_id: str) -> tuple[
     seen: set[tuple[str, ...]] = set()
     unavailable = 0
     for row in rows:
-        excluded = row.get("Current Toolbox Exclusion")
-        if excluded is True or str(excluded).strip().casefold() in {"true", "yes", "1"}:
+        excluded = str(row.get("Current Toolbox Exclusion")).strip().casefold()
+        if excluded in {"true", "yes", "y", "1"}:
             unavailable += 1
             continue
+        if excluded not in {"false", "no", "n", "0"}:
+            raise ValueError("Each reporting row requires an explicit Yes/No exclusion decision.")
         raw = row.get("Raw Summed BCA")
+        if isinstance(raw, bool):
+            raise ValueError("Raw Summed BCA cannot contain boolean values.")
         try:
             numeric = float(raw)
         except (TypeError, ValueError):
@@ -84,7 +88,7 @@ def canonical_rows_to_csv(rows: list[dict[str, Any]], dataset_id: str) -> tuple[
 
 
 def export_reporting_csv(project_root: Path, scope: dict[str, str]) -> tuple[dict[str, Any], str]:
-    from Main_App.exports.analysis_ready_schema import ROI_LONG_SHEET
+    from Main_App.exports.analysis_ready_schema import read_roi_long
     from Main_App.exports.released_harmonics import (
         load_selection_frames,
         selected_harmonics_from_frames,
@@ -95,7 +99,6 @@ def export_reporting_csv(project_root: Path, scope: dict[str, str]) -> tuple[dic
     from Main_App.processing.processing_ledger import load_ledger
     from Main_App.projects.project import Project
     from Main_App.updates.application import APP_VERSION
-    import pandas as pd
 
     root = Path(project_root).resolve()
     _outcomes, coverage, receipt = require_project_final_release(root)
@@ -127,10 +130,7 @@ def export_reporting_csv(project_root: Path, scope: dict[str, str]) -> tuple[dic
         if hashlib.file_digest(stream, "sha256").hexdigest() != result.get("workbook_sha256"):
             raise ValueError("The released workbook changed. Generate it again before sharing.")
         stream.seek(0)
-        identity_columns = ("PID", "Group ID", "Group", "Condition", "ROI", "Recording ID", "Session ID")
-        rows = pd.read_excel(
-            stream, sheet_name=ROI_LONG_SHEET, keep_default_na=False, dtype={name: str for name in identity_columns}
-        ).to_dict("records")
+        rows = read_roi_long(stream).to_dict("records")
     identifier = dataset_identity(root)
     results_csv, counts = canonical_rows_to_csv(rows, identifier)
     counts["excluded_cells"] = sum(

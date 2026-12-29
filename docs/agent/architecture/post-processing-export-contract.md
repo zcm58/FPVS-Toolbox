@@ -273,7 +273,10 @@ fingerprint used for the workbook differs from the initial selection.
 
 The audit workbook and reporting CSV share the accepted-selection reader in
 `exports.released_harmonics`. Consumers get workbook paths and sheet identifiers
-from `exports.analysis_ready_schema`.
+from `exports.analysis_ready_schema`. Reporting and repeated-session Stats read
+ROI Long cells before any type inference so a numeric zero or one cannot mask
+a later Boolean in the same column. Reporting requires an explicit exclusion
+decision and rejects Boolean amplitudes in included rows.
 
 The independent frequency-QC context reuses only successful `current` evidence
 derived from the processing ledger. A scope retains at most one full context

@@ -11,8 +11,8 @@ from typing import Iterable, Mapping, Sequence
 import pandas as pd
 
 from Main_App.exports.analysis_ready_schema import (
-    ROI_LONG_SHEET,
     default_analysis_ready_workbook_path,
+    read_roi_long,
 )
 from Main_App.projects import ProjectDatasetIndex, load_project_dataset_index
 from Main_App.projects.studio_cohort import require_current_study_result
@@ -324,11 +324,7 @@ def load_repeated_session_project_data(
             "The repeated-session analysis-ready workbook does not exist. Run "
             f"project post-processing first: {source}"
         )
-    # Preserve Excel text cells (e.g. +01, +1, NA) through identity checks.
-    # prepare_repeated_session_data converts only the declared numeric fields.
-    audit_frame = pd.read_excel(
-        source, sheet_name=ROI_LONG_SHEET, dtype=object, keep_default_na=False,
-    )
+    audit_frame = read_roi_long(source)
     normalized = prepare_repeated_session_data(
         _project_analysis_frame(audit_frame),
         contract,

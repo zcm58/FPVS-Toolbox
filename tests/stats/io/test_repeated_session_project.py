@@ -344,7 +344,8 @@ def test_project_adapter_retains_literal_manifest_ids(tmp_path, ids):
 def test_literal_reader_still_rejects_malformed_audit_rows(tmp_path, column, value, message):
     root = _write_project(tmp_path / "Project")
     rows = _audit_rows().astype(object)
-    rows.loc[0, column] = value
+    # A real 1 or 0 earlier in this column must not mask a later TRUE or FALSE.
+    rows.loc[2 if isinstance(value, bool) else 0, column] = value
     path = root / "audit.xlsx"
     rows.to_excel(path, sheet_name=ROI_LONG_SHEET, index=False, engine="openpyxl")
     with pytest.raises(ValueError, match=message):

@@ -135,6 +135,30 @@ def released(tmp_path, monkeypatch):
     return tmp_path, project, cohort, execution, target
 
 
+@pytest.mark.parametrize("field, value, message", [
+    ("Raw Summed BCA", True, "Raw Summed BCA"),
+    ("Raw Summed BCA", False, "Raw Summed BCA"),
+    ("Visit Index", True, "visit indices"),
+    ("Current Toolbox Exclusion", "", "exclusion"),
+    ("Current Toolbox Exclusion", "unknown", "exclusion"),
+    ("Raw Summed BCA", 0, None),
+    ("Raw Summed BCA", 1, None),
+])
+def test_reporting_keeps_audit_flags_separate_from_numeric_values(released, field, value, message):
+    root, project, cohort, _, target = released
+    row = pd.read_excel(target, dtype=object).iloc[0].to_dict()
+    # Both numeric equivalents precede the flag in the same Excel column.
+    rows = [row | {"Condition": str(i), "Raw Summed BCA": i} for i in (0, 1)] + [row | {field: value}]
+    pd.DataFrame(rows, dtype=object).to_excel(target, sheet_name=ROI_LONG_SHEET, index=False, engine="openpyxl")
+    cohort["current_result"]["workbook_sha256"] = hashlib.sha256(target.read_bytes()).hexdigest()
+    if message:
+        with pytest.raises(ValueError, match=message):
+            export_reporting_csv(root, reporting_scope(project))
+    else:
+        _, text = export_reporting_csv(root, reporting_scope(project))
+        assert [float(r["summed_bca_uv"]) for r in csv.DictReader(io.StringIO(text))] == [0, 1, value]
+
+
 def test_private_full_audit_to_lab_scoped_retry(released):
     root, project, cohort, execution, _ = released
     scope = reporting_scope(project)
