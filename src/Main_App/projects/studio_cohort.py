@@ -997,6 +997,8 @@ def commit_study_review(projects_root, imported, review, *, decisions, omissions
 
 
 def _register_reviewed_visits(manifest, current, state, folder, group_assignments):
+    from Main_App.projects.repeated_session_setup import make_session_id
+
     groups = manifest["groups"]
     sessions = manifest.setdefault("sessions", {})
     sources = manifest.setdefault("recording_sources", {})
@@ -1004,6 +1006,8 @@ def _register_reviewed_visits(manifest, current, state, folder, group_assignment
     participants = manifest.setdefault("participants", {})
     session_ids = {info["visit_index"]: key for key, info in sessions.items()}
     source_ids = {(info["group_id"], info["session_id"]): key for key, info in sources.items()}
+    used_sessions = {key.casefold() for key in sessions}
+    used_sources = {key.casefold() for key in sources}
     previous = current.manifest.get("tools", {}).get(NAMESPACE) or {}
     previous_visits = previous.get("visits", {})
     if previous and Path(previous["raw_folder"]) != folder:
@@ -1012,8 +1016,14 @@ def _register_reviewed_visits(manifest, current, state, folder, group_assignment
         index = visit["participant_session_number"]
         if index is None:
             continue
-        session = session_ids.setdefault(index, f"visit{index}")
-        sessions.setdefault(session, {"label": f"Visit {index}", "visit_index": index})
+        session = session_ids.get(index)
+        if session is None:
+            session = f"visit{index}"
+            if session in used_sessions:
+                session = make_session_id(session, used_sessions)
+            used_sessions.add(session)
+            sessions[session] = {"label": f"Visit {index}", "visit_index": index}
+            session_ids[index] = session
         if visit["decision"] != "matched":
             continue
         existing_recording = current.recordings.get(visit["recording_id"], {})
@@ -1029,9 +1039,14 @@ def _register_reviewed_visits(manifest, current, state, folder, group_assignment
         participant["group_id"] = group
         source = source_ids.get((group, session))
         if not source:
-            source = session if session not in sources else f"{group}__{session}"
-            if source in sources:
-                raise ValueError(f"Recording source ID {source} already identifies another group or session.")
+            source = session
+            source_key = source.casefold()
+            if source_key in used_sources:
+                source = f"{group}__{session}"
+                source_key = source.casefold()
+                if source_key in used_sources:
+                    raise ValueError(f"Recording source ID {source} already identifies another group or session.")
+            used_sources.add(source_key)
             source_ids[group, session] = source
             sources[source] = {"session_id": session, "group_id": group, "raw_input_folder": str(folder),
                                "reviewed_files_only": True}

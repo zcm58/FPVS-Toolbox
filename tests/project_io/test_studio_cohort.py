@@ -1587,6 +1587,49 @@ def test_revised_study_preserves_canonical_groups_sources_and_recording_metadata
     assert Project.load(project.project_root).groups_locked
 
 
+@pytest.mark.parametrize(("alias", "source_id", "expected"), [
+    ("visit2", "baseline", "visit2_2"),
+    ("Visit2", "Visit2_2", "visit2_2"),
+    ("baseline", "Visit2", "visit2"),
+])
+def test_new_visit_preserves_custom_session_and_source_ids(tmp_path, alias, source_id, expected):
+    from Main_App.projects import Project
+
+    study = make_source()
+    first = study["visits"][0]
+    study["visits"] = [first]
+    raw = tmp_path / "eeg"
+    raw.mkdir()
+    (raw / "P001.bdf").write_bytes(b"first")
+    imported = write_source(tmp_path, study)
+    options = dict(versions=[first["protocol_version_id"]], hardware="biosemi", omissions={})
+    decisions = {"exec-1": ("matched", "P001.bdf")}
+    project = commit_study_review(tmp_path / "projects", imported, review_study(imported, raw),
+                                  decisions=decisions, **options)
+    path = project.project_root / "project.json"
+    saved = json.loads(path.read_bytes())
+    saved["sessions"][alias] = dict(saved["sessions"].pop("visit1"), label="Baseline")
+    saved["recording_sources"][source_id] = dict(saved["recording_sources"].pop("visit1"), session_id=alias)
+    original, = saved["recordings"].values()
+    original.update(session_id=alias, source_id=source_id)
+    path.write_text(json.dumps(saved), encoding="utf-8")
+    project = Project.load(project.project_root)
+
+    study["visits"].append(dict(first, visit_id="next", execution_id="next", participant_session_number=2))
+    study["roster_sequence"] += 1
+    (raw / "P001_V2.bdf").write_bytes(b"second")
+    revised = write_source(tmp_path, study)
+    decisions["next"] = ("matched", "P001_V2.bdf")
+    commit_study_review(project.project_root.parent, revised, review_study(revised, raw, project),
+                        existing=project, decisions=decisions, **options)
+    updated = Project.load(project.project_root)
+    visits = {r["visit_index"]: r for r in updated.recordings.values()}
+    assert (visits[1]["session_id"], visits[1]["source_id"]) == (alias, source_id)
+    assert visits[2]["session_id"] == expected
+    assert visits[2]["source_id"].casefold() != source_id.casefold()
+    assert updated.sessions[expected]["visit_index"] == 2
+
+
 def test_new_study_only_accepts_the_reviewed_unreadable_siblings(tmp_path):
     source = make_source()
     imported = write_source(tmp_path, source)
