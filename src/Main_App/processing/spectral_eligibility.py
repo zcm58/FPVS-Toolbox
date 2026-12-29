@@ -92,6 +92,20 @@ class SpectralEligibilityError(ValueError):
     """Raised when the run cannot establish a trustworthy spectral domain."""
 
 
+def short_window_notice(cycles: int | float | None, *, planned: bool) -> str:
+    """Describe a known cycle shortfall without predicting other eligibility checks."""
+    minimum = MINIMUM_REALIZED_ODDBALL_CYCLES_EXCLUSIVE
+    if cycles is None or cycles > minimum:
+        return ""
+    window = "The planned FFT window" if planned else "The shortest included FFT window"
+    unit = "cycle" if cycles == 1 else "cycles"
+    return (
+        f"{window} contains {cycles} analyzed oddball {unit}. "
+        f"Toolbox needs more than {minimum} analyzed oddball cycles for BCA, SNR and local z scores. "
+        "Check the window length and available markers."
+    )
+
+
 def _exact_fraction(value: RateValue, *, field_name: str, allow_zero: bool = False) -> Fraction:
     if isinstance(value, bool):
         raise SpectralEligibilityError(f"{field_name} must be finite and positive.")
@@ -1028,6 +1042,7 @@ __all__ = [
     "AppliedFilterSnapshot",
     "AppliedNotchSnapshot",
     "SpectralEligibilityError",
+    "short_window_notice",
     "SpectralEligibilityResult",
     "SpectralTargetAvailability",
     "build_applied_notch_snapshot",

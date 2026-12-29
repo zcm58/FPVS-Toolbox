@@ -334,6 +334,10 @@ The supported scientific subset is deliberately narrower than Studio authoring:
   oddball marker window. Auto uses the recorder's target grid, including
   native 250 Hz for Unicorn. Without a declaration the import dialog waits
   for hardware selection. Source headers finalize the window before QC.
+  The import summary and cohort visit details flag planned windows of ten
+  or fewer analyzed oddball cycles. Toolbox requires more than ten for its
+  standard noise estimate. A short window can still provide FFT amplitudes.
+  Check the realized window, filter and noise bins in Spectral Eligibility.
 - Explicit condition/default stream-duration overrides and masking/catch designs
   require separate interpretation support and are rejected before project creation.
 - The imported names and condition/oddball marker codes pass Toolbox's canonical

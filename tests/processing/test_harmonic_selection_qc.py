@@ -175,6 +175,28 @@ def test_managed_harmonic_selection_requires_explicit_canonical_oddball_rate() -
         ).oddball_frequency_hz
 
 
+@pytest.mark.parametrize("cycles,low_pass", [(9, 50), (10, 50), (11, 1.5)])
+def test_unavailable_harmonics_identify_a_short_analyzed_window(tmp_path, cycles, low_pass):
+    protocol = FrequencyProtocol.from_recurrence(
+        6, 5, expected_analyzed_oddball_cycles=cycles,
+        expected_analyzed_oddball_cycles_source=EXPECTED_CYCLES_SOURCE_MANUAL,
+    )
+    result = resolve_spectral_eligibility(
+        protocol=protocol, sampling_rate_hz=300, analyzed_samples=250 * cycles,
+        requested_high_pass_hz=0.1, requested_low_pass_hz=low_pass,
+        applied_high_pass_hz=0.1, applied_low_pass_hz=low_pass,
+    )
+    path = tmp_path / "S1.xlsx"
+    pd.DataFrame(result.to_rows()).to_excel(path, sheet_name="Spectral Eligibility", index=False)
+    with pytest.raises(harmonic_selection_qc.SpectralEligibilityError, match="No standard harmonic") as error:
+        harmonic_selection_qc._project_spectral_eligibility_domain(
+            protocol=protocol, subjects=["S1"], conditions=["Faces"],
+            subject_data={"S1": {"Faces": str(path)}}, log_func=None,
+        )
+    assert (f"{cycles} analyzed oddball cycles" in str(error.value)) == (cycles <= 10)
+    assert ("more than 10 analyzed oddball cycles" in str(error.value)) == (cycles <= 10)
+
+
 def test_processing_spectral_domain_intersects_verified_workbook_eligibility(
     tmp_path: Path,
 ) -> None:

@@ -331,6 +331,7 @@ class ReviewRow:
     change: str
     problem: str
     cadence_difference: StudioCadenceDifference | None = None
+    window_notice: str = ""
 
 
 @dataclass(frozen=True)
@@ -462,6 +463,8 @@ def _accepted_project_id(previous, imported, root):
 
 def review_study(imported, folder: Path, existing=None, *, hardware: str | None = None) -> StudyReview:
     """Compare visits, reviewed matches and currently present files without writing."""
+    from Main_App.processing.spectral_eligibility import short_window_notice
+
     source = imported.provenance
     folder = Path(folder).resolve(strict=True)
     if not folder.is_dir():
@@ -515,6 +518,7 @@ def review_study(imported, folder: Path, existing=None, *, hardware: str | None 
         if change == "new" and previous:
             change = "additional visit" if visit["participant_number"] in prior_people else "new participant"
         reason = ""
+        notice = ""
         if not visit.get("setup_id") or not visit.get("participant_session_number") or visit["state"] != "completed" or visit["issues"]:
             reason = "Incomplete or unverified as-run evidence"
         elif not re.fullmatch("[A-Za-z0-9][A-Za-z0-9_-]*", visit["participant_number"]):
@@ -526,7 +530,8 @@ def review_study(imported, folder: Path, existing=None, *, hardware: str | None 
                 if method_key not in methods:
                     setup = source["setups"][setup_id]
                     methods[method_key] = _method(setup, platform), {c["condition_id"]: c for c in setup["conditions"]}
-                (event_map, _, oddball), conditions = methods[method_key]
+                (event_map, protocol, oddball), conditions = methods[method_key]
+                notice = short_window_notice(protocol["expected_analyzed_oddball_cycles"], planned=True)
                 selection = _visit_selection(source, visit)
                 configured = _configured_rate(visit)
                 if configured is not None and (type(configured) is not int or configured <= 0):
@@ -562,7 +567,7 @@ def review_study(imported, folder: Path, existing=None, *, hardware: str | None 
         else:
             status = "ambiguous" if candidates else "missing"
         difference = None if reason else studio_visit_cadence_difference(source["setups"][visit["setup_id"]], visit)
-        rows.append(ReviewRow(visit, prior, candidates, status, change, reason, difference))
+        rows.append(ReviewRow(visit, prior, candidates, status, change, reason, difference, notice))
     ids = {row.visit["visit_id"] for row in rows}
     omitted = {key: row for key, row in prior_visits.items() if key not in ids and (
         row.get("in_source_roster", True) or key in overlapping or _retained_recording_needs_review(row, files, same_folder))}

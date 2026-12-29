@@ -359,12 +359,17 @@ def _write_import_provenance(project: Project, imported: FPVSConfigImport) -> No
 
 def fpvs_config_import_message(project: Project) -> str:
     """Explain the remaining recording/electrode review after project creation."""
+    from Main_App.processing.spectral_eligibility import short_window_notice
+
     message = f"Created project '{project.name}' with {len(project.event_map)} condition(s)."
     if project.preprocessing.get("hardware_selection_source") == "fpvs_studio_import":
         from Main_App.projects.hardware import supported_electrode_montages
 
         choices = dict(supported_electrode_montages(project.preprocessing["hardware_platform"]))
         message += f"\nStudio electrode montage: {choices[project.preprocessing['electrode_montage']]}."
+    notice = short_window_notice(project.frequency_protocol.expected_analyzed_oddball_cycles, planned=True)
+    if notice:
+        message += f"\n\n{notice}"
     receipt = project.manifest.get("tools", {}).get("studio_import", {})
     cadence = receipt.get("presentation_cadence", {})
     schedule_kind = "compiled" if receipt.get("kind") == "completed_session" else "configured"

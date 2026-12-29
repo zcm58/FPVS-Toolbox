@@ -450,6 +450,9 @@ def test_study_resolves_shared_setup_on_each_recorders_grid(tmp_path, mixed):
     raw.mkdir()
     review = review_study(imported, raw)
     assert [bool(row.problem) for row in review.rows] == [mixed, False, False]
+    assert "3 analyzed oddball cycles" in review.rows[-1].window_notice
+    if mixed:
+        assert not review.rows[0].window_notice
     project = commit_study_review(
         tmp_path / "projects", imported, review, hardware="unicorn", omissions={},
         decisions={v["visit_id"]: ("awaiting_eeg", None) for v in source["visits"]},

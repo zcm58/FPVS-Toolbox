@@ -138,6 +138,8 @@ class StudioCohortReview(AppDialog):
                     f"{difference.planned_oddball:.8g} Hz oddball{coverage}. FFT targets are "
                     f"{difference.requested_base:.8g} Hz and {difference.requested_oddball:.8g} Hz."
                 )
+            if row.window_notice:
+                information = f"Short window · {information}"
             index = self._row(v["participant_number"], v.get("participant_session_number"), _version_text(v), information)
             assignment_reason = _assignment_reason(v)
             self.table.item(index, 2).setToolTip(
@@ -156,7 +158,7 @@ class StudioCohortReview(AppDialog):
             refresh = v.get("compiled_refresh_hz")
             refresh_label = f"{refresh:g} Hz" if isinstance(refresh, (float, int)) else "Refresh rate unavailable"
             self.details[index] = "\n".join(filter(None, (
-                row.problem, assignment_reason, f"{hardware} · {refresh_label}", timing, *rate_notes,
+                row.problem, assignment_reason, f"{hardware} · {refresh_label}", timing, row.window_notice, *rate_notes,
                 *(
                     f"{'Early stop' if marker['code'] == 58 else 'Linked restart'} "
                     f"({marker['code']}) · {'sent by Studio' if marker['status'] == 'sent' else 'send failed'}"

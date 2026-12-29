@@ -43,6 +43,7 @@ from Main_App.processing.spectral_eligibility import (
     SpectralEligibilityError,
     eligibility_version_for_plan,
     intersect_eligible_harmonics,
+    short_window_notice,
     spectral_eligibility_from_rows,
 )
 from Tools.Stats.analysis.dv_policy_group_significant import build_group_significant_harmonic_selection
@@ -1376,10 +1377,10 @@ def _project_spectral_eligibility_domain(
         int(target.oddball_harmonic_order) for target in common_targets
     )
     if not eligible_orders:
+        notice = short_window_notice(min(r.realized_oddball_cycles for r in results), planned=False)
         raise SpectralEligibilityError(
             "No standard harmonic is technically eligible across the included "
-            "workbooks. Review their filter, notch, Nyquist, and analyzed-cycle "
-            "provenance."
+            "workbooks. " + (notice or "Review their filter, notch, Nyquist, and analyzed-cycle provenance.")
         )
 
     ordered_identities = tuple(

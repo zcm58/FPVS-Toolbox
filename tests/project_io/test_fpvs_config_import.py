@@ -462,7 +462,7 @@ def test_historical_recorder_must_be_valid_before_resolving_its_grid(tmp_path, r
 
 
 @pytest.mark.parametrize("montage", [True, False])
-@pytest.mark.parametrize("hz,bound,cycles", [(12.5, 3, 3), (12.5, 24, 24), (6.4, 29, 16)])
+@pytest.mark.parametrize("hz,bound,cycles", [(12.5, 3, 3), (12.5, 10, 10), (12.5, 11, 11), (12.5, 24, 24), (6.4, 29, 16)])
 def test_unicorn_window_uses_native_target_before_eeg_review(tmp_path, montage, hz, bound, cycles):
     path = tmp_path / "setup.fpvsconfig"
     payload = json.loads((STUDIO_FIXTURES / "v2-completed-unicorn.fpvsconfig").read_bytes())
@@ -478,6 +478,8 @@ def test_unicorn_window_uses_native_target_before_eeg_review(tmp_path, montage, 
     assert bool(imported.recording_selection) == montage
     project = create_project_from_fpvs_config(tmp_path / "projects", path, imported, confirmed_platform="unicorn")
     assert project.preprocessing["downsample"] == 250
+    notice = fpvs_config_import_message(project)
+    assert ("more than 10 analyzed oddball cycles" in notice) == (cycles <= 10)
     for protocol in (imported.frequency_protocol, project.frequency_protocol):
         assert protocol.analysis_window.target_sampling_rate_hz == 250
         assert protocol.expected_analyzed_oddball_cycles == cycles
