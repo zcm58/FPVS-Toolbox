@@ -626,6 +626,28 @@ def test_bad_study_snapshot_is_a_review_exception_before_registration(tmp_path, 
     assert not (tmp_path / "projects").exists()
 
 
+@pytest.mark.parametrize("field,value", [
+    ("montage_id", "unicorn8"), ("reference_policy", "average_scalp"),
+    ("event_decoder_id", "unicorn_sample"), ("version", "2.0"),
+])
+def test_study_profile_must_match_the_recorder_even_without_a_cap(tmp_path, field, value):
+    source = make_source()
+    setup = next(iter(source["setups"].values()))
+    profile = deepcopy(setup["recording"]["acquisition_profile"])
+    del setup["recording"]
+    del setup["toolbox"]["acquisition_profile"]
+    key = digest(setup)
+    source["setups"] = {key: setup}
+    for visit in source["visits"]:
+        visit["setup_id"] = key
+    source["visits"][0]["recording"]["acquisition_profile"] = {**profile, field: value}
+    source["visits"][1]["recording"]["acquisition_profile"] = profile
+    data = write_source(tmp_path, source)
+    rows = review_study(data, tmp_path).rows
+    assert [row.status for row in rows] == ["exception", "missing", "missing"]
+    assert "profile" in rows[0].problem and data.recording_selection is None
+
+
 def test_versioned_study_snapshot_requires_its_effective_output(tmp_path):
     source = make_source()
     source["visits"][0]["recording"]["schema_version"] = 1

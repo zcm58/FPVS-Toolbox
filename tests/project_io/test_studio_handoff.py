@@ -381,6 +381,33 @@ def test_explicit_unicorn_selection_uses_factory_mapping_and_retains_native_poli
     assert studio_recording_selection(normalize_studio_handoff(handoff)) is None
 
 
+@pytest.mark.parametrize("legacy", [False, True])
+@pytest.mark.parametrize("field, value", [
+    ("event_decoder_id", "biosemi_edge"), ("event_decoder_id", "explicit_annotations"),
+    ("reference_policy", "biosemi_exg_pair_then_average"), ("id", "biosemi_active_two_64"),
+    ("montage_id", "biosemi64"), ("montage_version", "9.0"), ("source_to_canonical", None),
+])
+def test_matching_profiles_cannot_mislabel_a_historical_unicorn_capture(field, value, legacy):
+    from pathlib import Path
+
+    source = Path(__file__).parents[1] / "fixtures/studio_handoff/v2-completed-unicorn.fpvsconfig"
+    data = json.loads(source.read_bytes())
+    if legacy:
+        for key in ("format", "format_version", "kind", "metadata"):
+            data.pop(key)
+        data["schema_version"] = "1.13.0"
+    evidence = data["completed_session"]["acquisition_evidence"]
+    for owner in (data["recording"], data["toolbox"], evidence, evidence["recording"]):
+        profile = owner["acquisition_profile"]
+        if field == "source_to_canonical":
+            mapping = profile[field]
+            mapping["EEG 2"], mapping["EEG 7"] = mapping["EEG 7"], mapping["EEG 2"]
+        else:
+            profile[field] = value
+    with pytest.raises(ValueError, match="profile|mapping|montage"):
+        normalize_studio_handoff(data)
+
+
 @pytest.mark.parametrize("include_recording_profile", [True, False])
 def test_unicorn_setup_rejects_conflicting_channels_in_toolbox_summary(tmp_path, include_recording_profile):
     from pathlib import Path

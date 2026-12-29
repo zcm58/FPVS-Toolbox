@@ -357,7 +357,10 @@ can send serial markers. A raw file extension alone cannot establish a cap.
 Completed sessions use the recorder and cap captured at execution. An
 incompatible pair or disagreement with the exported setup requires review.
 Setup and summary acquisition profiles must agree, including the declared
-Unicorn channel map. Either can identify a conflict with the factory wiring.
+Unicorn channel map. Check each supplied profile against the registered
+recorder, montage, decoder, reference policy and versions, even if the
+cap field is missing. Studio uses the sample-wise Unicorn decoder and the
+[factory channel order](https://github.com/gtec-neurotechnology/unicorn-suite-hybrid-black-user-manual/blob/main/UnicornHybridBlack.md).
 Historical files without a cap keep the manual hardware-selection workflow.
 Readers that strictly validate older field sets require an update to accept
 a declaration. [Built-in cap templates](eeg-loading-contract.md#built-in-cap-templates)

@@ -120,28 +120,41 @@ class StudioRecordingSelection:
 def _explicit_recording(recording: Mapping[str, Any], backend_key: str) -> StudioRecordingSelection | None:
     recording = _object(recording, "recording declaration")
     montage = recording.get("electrode_montage")
-    if montage is None:
+    profile = recording.get("acquisition_profile")
+    if montage is None and profile is None:
         return None
     backend = _recording_backend(recording.get(backend_key), backend_key)
     platform = STUDIO_RECORDER_PLATFORMS[backend]
+    _validate_selected_profile(backend, profile)
+    if montage is None:
+        return None  # A profile cannot stand in for an explicit cap selection.
     if montage not in _STUDIO_MONTAGES[platform]:
         raise ValueError(f"Unsupported Studio electrode montage {montage!r} for recorder {backend!r}.")
-    selection = StudioRecordingSelection(platform, montage)
-    _validate_selected_profile(selection, recording.get("acquisition_profile"))
-    return selection
+    return StudioRecordingSelection(platform, montage)
 
 
-def _validate_selected_profile(selection: StudioRecordingSelection, value: Any) -> None:
+def _validate_selected_profile(backend: str, value: Any) -> None:
     if value is None:
         return
-    profile = _object(value, "acquisition_profile")
-    if profile.get("montage_id") != selection.montage:
-        raise ValueError("Studio electrode montage conflicts with its acquisition profile.")
-    if selection.platform == "unicorn" and profile.get("source_to_canonical") is not None:
-        from Main_App.io.acquisition_profiles import UNICORN_FACTORY_RECORDED_LABEL_MAP
+    from Main_App.io.acquisition_profiles import UNICORN_FACTORY_RECORDED_LABEL_MAP, resolve_acquisition_contract
 
-        if profile["source_to_canonical"] != UNICORN_FACTORY_RECORDED_LABEL_MAP:
-            raise ValueError("Studio channel mapping conflicts with the Unicorn factory montage.")
+    profile = _object(value, "acquisition_profile")
+    if profile.get("montage_id") not in _STUDIO_MONTAGES[STUDIO_RECORDER_PLATFORMS[backend]]:
+        raise ValueError("Studio electrode montage conflicts with its acquisition profile.")
+    # Studio records declared wiring. Keep that evidence separate from the
+    # verified label policy that Toolbox applies to an explicit selection.
+    identity = {k: v for k, v in profile.items() if k not in ("source_to_canonical", "label_mapping_evidence")}
+    try:
+        contract = resolve_acquisition_contract({"acquisition_profile": identity})
+    except ValueError as exc:
+        raise ValueError(f"Invalid Studio acquisition profile. {exc}") from exc
+    if backend == "unicorn_udp" and contract.event_decoder.id != "unicorn_sample":
+        raise ValueError("Studio's Unicorn profile requires the sample-wise decoder.")
+    mapping = profile.get("source_to_canonical")
+    if mapping is not None:
+        expected = UNICORN_FACTORY_RECORDED_LABEL_MAP if backend == "unicorn_udp" else dict(contract.source_to_canonical_items)
+        if mapping != expected:
+            raise ValueError("Studio channel mapping conflicts with the recorder's factory montage.")
 
 
 def studio_recording_selection(
@@ -153,8 +166,8 @@ def studio_recording_selection(
     recording = _object(setup.get("recording") or {}, "recording")
     declared = _explicit_recording(recording, "recording_backend")
     summary_profile = _object(setup.get("toolbox") or {}, "toolbox").get("acquisition_profile")
-    if declared:
-        _validate_selected_profile(declared, summary_profile)
+    if recording and summary_profile != recording.get("acquisition_profile"):
+        _validate_selected_profile(recording["recording_backend"], summary_profile)
     if (recording.get("acquisition_profile") is not None and summary_profile is not None
             and recording["acquisition_profile"] != summary_profile):
         raise ValueError("Studio acquisition profiles conflict between recording and toolbox declarations.")
@@ -171,6 +184,8 @@ def studio_recording_selection(
         captured = _explicit_recording(as_run, "selected_backend")
         if ((declared and declared != captured) or (recording and recording["recording_backend"] != selected)):
             raise ValueError("Studio recorder or electrode montage conflicts between the captured setup and recording.")
+        if not recording:
+            _validate_selected_profile(selected, summary_profile)
         return captured
     if setup.get("kind") != "completed_session":
         return declared
@@ -627,6 +642,9 @@ def _validate_acquisition_identity(
                 profiles.append(_object(profile, f"{field}.acquisition_profile"))
     if profiles and any(profile != profiles[0] for profile in profiles[1:]):
         raise ValueError("Studio acquisition profiles conflict across the handoff.")
+    # Older envelopes have no explicit recorder-selection step.
+    if profiles and (data.get("format") != HANDOFF_FORMAT or recording.get("acquisition_profile") is None):
+        _validate_selected_profile(selected, profiles[0])
     runs = evidence.get("runs")
     planned = completed.get("ordered_runs")
     if not isinstance(runs, list) or not runs or not isinstance(planned, list):
