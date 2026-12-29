@@ -325,6 +325,15 @@ and releases owned memory maps. Project channel-type overrides precede geometry
 resolution. Recorded coordinates or an explicitly chosen template establish
 spatial availability; absent coordinates remain absent.
 
+Check electrical roles against the applied gain at import and on BIDS reload.
+For BVCDF, the pinned MNE reader can display µV even when it applied no microvolt
+conversion. Require a positive finite resolution and the correct unit multiplier.
+Empty fields follow the [format defaults](https://www.brainproducts.com/download/specification-of-brainvision-core-data-format-1-0/)
+of 1 and µV. For BVRF use the original channel units and the reader's conversion
+table. If a channel fails validation, check the original export and its scaling
+before reassigning it. The Brain Products cache policy now requires a fresh
+processing check for results predating this calibration guard.
+
 The raw/cache/source-derivative geometry remains recording-owned. Downstream
 spectral cohorts use the separate `processing.recorded_cohort_geometry` contract
 to retain each source's coordinates while comparing compatible channel/policy

@@ -11,7 +11,7 @@ def brain_products_settings_identity(settings: Mapping) -> dict[str, object]:
     """Bind configuration to caches; observed geometry remains a separate fact."""
     payload = {
         "hardware_platform": "brain_products",
-        "policy_version": "brain_products_recorded_v1",
+        "policy_version": "brain_products_recorded_v2_voltage_calibration",
         "montage_id": settings.get("electrode_montage") or "recorded",
         "initial_reference": settings.get("initial_reference") or "recorded",
         "initial_reference_channels": list(settings.get("initial_reference_channels") or []),

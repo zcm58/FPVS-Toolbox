@@ -17,7 +17,7 @@ import mne
 import numpy as np
 from mne._fiff.utils import _mult_cal_one
 
-from Main_App.io.brain_products_bvrf import RawBVRF, read_bvrf_header
+from Main_App.io.brain_products_bvrf import RawBVRF, calibrated_voltage_channels, read_bvrf_header
 from Main_App.io.brain_products_files import (
     BrainProductsFormatError,
     HEADER_EXTENSIONS,
@@ -43,16 +43,38 @@ def read_sampling_rate(path: str | Path) -> float:
     return 1e6 / interval
 
 
+_VOLT_SCALES = {"V": 1.0, "mV": 1e-3, "µV": 1e-6, "μV": 1e-6, "uV": 1e-6, "nV": 1e-9}
+
+
+def bind_brain_products_calibration(raw: mne.io.BaseRaw) -> None:
+    """Retain actual gain evidence before the Status wrapper resets channel gains."""
+    header = getattr(raw, "_fpvs_brain_products_header", None)
+    if header is not None:
+        # BVRF has already applied its own calibration, including in FIF derivatives.
+        calibrated = calibrated_voltage_channels(header)
+    else:
+        # MNE can label an unscaled BVCDF channel µV after reading it with range 1.
+        # The channel range is the applied unit multiplier, cal the ADC resolution.
+        units = raw._orig_units or {}
+        calibrated = {
+            ch["ch_name"] for ch in raw.info["chs"]
+            if ch["range"] == _VOLT_SCALES.get(units.get(ch["ch_name"]))
+            and np.isfinite(ch["cal"]) and ch["cal"] > 0
+        }
+    raw._fpvs_calibrated_voltage_channels = calibrated
+
+
 def validate_electrical_channel_units(raw: mne.io.BaseRaw, roles: Mapping[str, str] | None = None) -> None:
     """Role overrides cannot turn uncalibrated auxiliary values into EEG volts."""
     roles = roles or {}
     original = raw._orig_units or {}
+    calibrated = getattr(raw, "_fpvs_calibrated_voltage_channels", None)
     for name, kind in zip(raw.ch_names, raw.get_channel_types(), strict=True):
         if roles.get(name, kind) not in {"eeg", "eog", "ecg", "emg", "bio"}:
             continue
-        if original.get(name) not in {"V", "mV", "µV", "μV", "uV", "nV"}:
+        if original.get(name) not in _VOLT_SCALES or (calibrated is not None and name not in calibrated):
             raise BrainProductsFormatError(
-                f"Electrical channel {name!r} has unsupported source unit {original.get(name)!r}. "
+                f"Electrical channel {name!r} lacks valid voltage calibration for {original.get(name)!r}. "
                 "Export it with an explicit voltage calibration before assigning an EEG/EOG/ECG/EMG role."
             )
 
@@ -147,7 +169,8 @@ class _RawWithStatus(mne.io.BaseRaw):
         self.set_annotations(source.annotations.copy())
         self._fpvs_brain_products_events = events.copy()
         self._orig_units = dict(source._orig_units or {})
-        for name in ("impedances", "_fpvs_brain_products_header", "_fpvs_brain_products_marker_rows"):
+        for name in ("impedances", "_fpvs_brain_products_header", "_fpvs_brain_products_marker_rows",
+                     "_fpvs_calibrated_voltage_channels"):
             if hasattr(source, name):
                 setattr(self, name, getattr(source, name))
 
@@ -197,6 +220,7 @@ def read_brain_products_raw(
                 validate_brainvision_marker_extent(read_brainvision_header(files[2]), raw.n_times)
         else:
             raw = RawBVRF(path, preload=reader_preload)
+        bind_brain_products_calibration(raw)
         validate_electrical_channel_units(raw)
         if synthesize_status:
             _require_continuous_source(raw, path)

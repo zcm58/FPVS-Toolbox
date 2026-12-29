@@ -160,6 +160,9 @@ def _metadata(raw: mne.io.BaseRaw, target: Path, settings: Mapping, *, source: P
         raise ValueError("Channel type overrides must name recorded channels.")
     if hardware.platform == "biosemi_active_three":
         roles = {**{name: "misc" for name in raw.ch_names if re.fullmatch(r"EXG\d+", name, re.IGNORECASE)}, **roles}
+    elif hardware.platform == "brain_products" and roles:
+        from Main_App.io.brain_products import validate_electrical_channel_units
+        validate_electrical_channel_units(raw, roles)
     effective_types = [roles.get(name, kind) for name, kind in zip(raw.ch_names, types, strict=True)]
     rows = [{"name": name, "type": _BIDS_TYPES.get(kind, "MISC"),
              "units": units.get(name) or "n/a", "status": "bad" if name in raw.info["bads"] else "good"}
@@ -574,7 +577,12 @@ def read_bids_recording(recording: BidsRecording, *, preload: bool | str = False
             raw._fpvs_brain_products_header = metadata["bvrf_header"]
             raw._fpvs_brain_products_marker_rows = tuple(metadata["bvrf_marker_rows"])
         if source_suffix in {".vhdr", ".bvrh"}:
-            from Main_App.io.brain_products import _RawWithStatus, _require_continuous_source, decode_brain_products_events
+            from Main_App.io.brain_products import (
+                _RawWithStatus, _require_continuous_source, bind_brain_products_calibration,
+                decode_brain_products_events, validate_electrical_channel_units,
+            )
+            bind_brain_products_calibration(raw)
+            validate_electrical_channel_units(raw)
             _require_continuous_source(raw, Path(recording.source_identity[0]["path"]))
             events = decode_brain_products_events(raw)
             if isinstance(preload, str):

@@ -46,6 +46,34 @@ def test_public_preview_and_processing_agree_on_recording_and_channels(tmp_path,
         close_brain_products_raw(full)
 
 
+@pytest.mark.parametrize("format_name", ["bvcdf", "bvrf"])
+def test_brain_products_unit_alias_cannot_change_voltage_on_import_or_reuse(tmp_path, format_name):
+    from tests.test_brain_products_reader import _write_bvcdf, _write_bvrf
+
+    if format_name == "bvcdf":
+        source, _ = _write_bvcdf(tmp_path)
+        text = source.read_text(encoding="utf-8")
+        source.write_text(text.replace("Ch1=Fz,,0.5,µV", "Ch1=Fz,,0.5,μV"), encoding="utf-8")
+    else:
+        source, _ = _write_bvrf(tmp_path)
+        header = json.loads(source.read_text(encoding="utf-8"))
+        header["EEGModality"]["Channels"][0].update(Type="AUX", Unit="μv")
+        source.write_text(json.dumps(header), encoding="utf-8")
+    settings = dict(hardware_platform="brain_products", hardware_confirmed=True,
+                    electrode_montage="recorded", channel_types={"Fz": "eeg"})
+    with pytest.raises(ValueError, match="voltage calibration"):
+        prepare_bids_recording(source, project_root=tmp_path, settings=settings)
+
+    # A legacy import could already contain the invalid electrical role.
+    settings["channel_types"] = {"Fz": "misc"}
+    descriptor = prepare_bids_recording(source, project_root=tmp_path, settings=settings)
+    manifest = json.loads(descriptor.manifest_path.read_text(encoding="utf-8"))
+    manifest["recording"]["channel_types"][0] = "eeg"
+    descriptor.manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+    with pytest.raises(ValueError, match="voltage calibration"):
+        read_bids_recording(descriptor)
+
+
 def _project_settings(root, *, annotations=False):
     settings = _settings(annotations=annotations)
     settings.update(project_root=str(root), hardware_platform="unicorn",

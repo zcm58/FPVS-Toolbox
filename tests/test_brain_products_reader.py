@@ -261,6 +261,43 @@ def test_bvcdf_nonvoltage_auxiliary_cannot_be_retyped_to_eeg(tmp_path):
         validate_electrical_channel_units(raw, {"AUX": "misc"})
 
 
+@pytest.mark.parametrize("writer,unit", [
+    (_write_bvcdf, "μV"), (_write_bvcdf, "uv"), (_write_bvrf, "μv"),
+])
+@pytest.mark.parametrize("status", [False, True])
+def test_normalized_unit_label_does_not_certify_voltage_gain(tmp_path, writer, unit, status):
+    path, _ = writer(tmp_path)
+    text = path.read_text(encoding="utf-8")
+    if writer is _write_bvcdf:
+        path.write_text(text.replace("Ch1=Fz,,0.5,µV", f"Ch1=Fz,,0.5,{unit}"), encoding="utf-8")
+    else:
+        header = json.loads(text)
+        header["EEGModality"]["Channels"][0].update(Type="AUX", Unit=unit)
+        path.write_text(json.dumps(header), encoding="utf-8")
+    with open_brain_products_recording(path, synthesize_status=status) as raw:
+        assert raw.get_channel_types()[0] == "misc"
+        validate_electrical_channel_units(raw, {"Fz": "misc"})
+        with pytest.raises(BrainProductsFormatError, match="voltage calibration"):
+            validate_electrical_channel_units(raw, {"Fz": "eeg"})
+
+
+@pytest.mark.parametrize("resolution", ["-1", "NaN", "Inf"])
+def test_bvcdf_electrical_gain_must_be_positive_and_finite(tmp_path, resolution):
+    path, _ = _write_bvcdf(tmp_path)
+    text = path.read_text(encoding="utf-8")
+    path.write_text(text.replace("0.5,µV", f"{resolution},µV"), encoding="utf-8")
+    with pytest.raises((ValueError, RuntimeError)):
+        read_brain_products_raw(path)
+
+
+def test_bvcdf_empty_resolution_and_unit_keep_vendor_defaults(tmp_path):
+    path, expected = _write_bvcdf(tmp_path)
+    text = path.read_text(encoding="utf-8")
+    path.write_text(text.replace("0.5,µV", ","), encoding="utf-8")
+    with open_brain_products_recording(path) as raw:
+        np.testing.assert_allclose(raw.get_data()[0], expected[0] * 2)
+
+
 def test_bvrf_uppercase_companion_extensions_remain_portable(tmp_path):
     path, expected = _write_bvrf(tmp_path)
     for suffix in (".bvrd", ".bvrm"):

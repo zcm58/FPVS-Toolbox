@@ -26,6 +26,11 @@ _VOLT_UNITS = {
 _ELECTRICAL_TYPES = {"eeg", "eog", "ecg", "emg", "bio"}
 
 
+def calibrated_voltage_channels(header: dict) -> set[str]:
+    """Use the same source spellings as the BVRF sample conversion."""
+    return {ch["Name"] for ch in header["EEGModality"]["Channels"] if ch["Unit"] in _VOLT_UNITS}
+
+
 def _number(value: object, field: str, *, positive: bool = False) -> float:
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         raise BrainProductsFormatError(f"BVRF {field} must be numeric.")
@@ -186,10 +191,7 @@ class RawBVRF(mne.io.BaseRaw):
     @property
     def calibrated_voltage_channels(self) -> set[str]:
         """Source channels whose declared units this reader converts to volts."""
-        return {
-            channel["Name"] for channel in self._fpvs_brain_products_header["EEGModality"]["Channels"]
-            if channel["Unit"] in _VOLT_UNITS
-        }
+        return calibrated_voltage_channels(self._fpvs_brain_products_header)
 
     def _read_segment_file(self, data, idx, fi, start, stop, cals, mult):
         header = self._raw_extras[fi]
