@@ -72,7 +72,7 @@ from Tools.Stats.analysis.harmonic_pooling import (
     pool_group_condition_spectra,
     pool_group_session_condition_spectra,
 )
-from Tools.Stats.analysis.stats_analysis import _current_rois_map
+from Tools.Stats.analysis.stats_analysis import _current_rois_map, numeric_harmonic_values
 from Tools.Stats.data.group_harmonic_cache import (
     GROUP_HARMONIC_METHOD_VERSION,
     REPEATED_SESSION_POOLING_METHOD_VERSION,
@@ -2931,7 +2931,7 @@ def _aggregate_bca_for_all_rois(
 
     numeric_bca = (
         df_bca[cols_to_sum]
-        .apply(pd.to_numeric, errors="coerce")
+        .apply(numeric_harmonic_values)
         .replace([np.inf, -np.inf], np.nan)
     )
     excluded = {str(electrode).strip().upper() for electrode in excluded_electrodes_upper}

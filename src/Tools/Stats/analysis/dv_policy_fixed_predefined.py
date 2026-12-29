@@ -27,7 +27,7 @@ from Tools.Stats.analysis.dv_policy_settings import (
     LOCKED_ODDBALL_FREQUENCY_HZ,
     _optional_positive_int,
 )
-from Tools.Stats.analysis.stats_analysis import _current_rois_map
+from Tools.Stats.analysis.stats_analysis import _current_rois_map, numeric_harmonic_values
 from Main_App.io.xlsx_selected_reader import (
     MissingXlsxColumnsError,
     read_xlsx_sheet_header,
@@ -896,7 +896,7 @@ def _aggregate_bca_sum_harmonics_for_all_rois(
 
     numeric_bca = (
         df_bca[cols_to_sum]
-        .apply(pd.to_numeric, errors="coerce")
+        .apply(numeric_harmonic_values)
         .replace([np.inf, -np.inf], np.nan)
     )
     excluded = {str(electrode).strip().upper() for electrode in excluded_electrodes_upper}

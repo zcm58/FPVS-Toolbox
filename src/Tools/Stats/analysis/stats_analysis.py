@@ -548,6 +548,19 @@ def _match_freq_column(columns, freq_value: float) -> Optional[str]:
 # -----------------------------------------------------------------------------
 
 
+def numeric_harmonic_values(series: pd.Series) -> pd.Series:
+    """Keep flags out of the numeric population checked for each selected ROI."""
+    if series.dtype.kind in "iuf":
+        return series
+    if series.dtype.kind == "b":
+        return pd.Series(np.nan, index=series.index, name=series.name)
+    if series.dtype.kind == "O":
+        flags = series.map(lambda value: isinstance(value, (bool, np.bool_)))
+        if flags.any():
+            series = series.mask(flags)
+    return pd.to_numeric(series, errors="coerce")
+
+
 def aggregate_bca_sum(
     file_path: str,
     roi_name: str,
@@ -662,7 +675,7 @@ def aggregate_bca_sum(
             if not col_bca or not col_z:
                 continue
 
-            z_series = pd.to_numeric(df_z_roi[col_z], errors="coerce").replace([np.inf, -np.inf], np.nan)
+            z_series = numeric_harmonic_values(df_z_roi[col_z]).replace([np.inf, -np.inf], np.nan)
             if not np.isfinite(z_series.to_numpy(dtype=float)).all():
                 raise RuntimeError(
                     f"ROI {roi_name!r} has a nonfinite harmonic-selection Z value."
@@ -698,7 +711,7 @@ def aggregate_bca_sum(
         # --- Sum BCA across selected harmonics per electrode, then average across electrodes ---
         bca_block = (
             df_bca_roi[cols_to_sum]
-            .apply(pd.to_numeric, errors="coerce")
+            .apply(numeric_harmonic_values)
             .replace([np.inf, -np.inf], np.nan)
         )
         if not np.isfinite(bca_block.to_numpy(dtype=float)).all():

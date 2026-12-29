@@ -1,4 +1,5 @@
 import pandas as pd
+import pytest
 
 from Tools.Stats.analysis import stats_analysis
 
@@ -26,6 +27,45 @@ def test_aggregate_bca_sum_four_decimals(tmp_path):
     assert not any('No matching BCA freq columns' in m for m in logs)
     # Only 7.2 Hz should be included (not multiple of base freq)
     assert result == df['7.2000_Hz'].mean()
+
+
+@pytest.mark.parametrize("compact", [False, True])
+@pytest.mark.parametrize("invalid_sheet", ["BCA (uV)", "Z Score"])
+@pytest.mark.parametrize("flag", [False, True])
+def test_harmonic_policies_reject_boolean_measurements(tmp_path, compact, invalid_sheet, flag):
+    from Main_App.io import (
+        CONDITION_MANIFEST_SHEET, condition_manifest_frame, write_condition_companion,
+    )
+    from Tools.Stats.analysis.dv_policy_fixed_predefined import _aggregate_bca_sum_harmonics_for_all_rois
+    from Tools.Stats.analysis.dv_policy_group_significant import _aggregate_bca_for_all_rois
+
+    frames = {
+        name: pd.DataFrame({"Electrode": ["O1", "O2"], "1.2000_Hz": [3.0, 4.0]})
+        for name in ("BCA (uV)", "Z Score")
+    }
+    frames[invalid_sheet]["1.2000_Hz"] = [flag, 4.0]
+    path = tmp_path / "values.xlsx"
+    with pd.ExcelWriter(path) as writer:
+        if compact:
+            descriptor = write_condition_companion(path, frames)
+            condition_manifest_frame(descriptor).to_excel(
+                writer, sheet_name=CONDITION_MANIFEST_SHEET, index=False,
+            )
+        else:
+            for name, frame in frames.items():
+                frame.to_excel(writer, sheet_name=name, index=False)
+    rois = {"Occipital": ["O1", "O2"]}
+    with pytest.raises(RuntimeError, match="nonfinite"):
+        stats_analysis.aggregate_bca_sum(
+            str(path), "Occipital", base_freq="6.0", rois=rois, log_func=lambda *_: None,
+        )
+    if invalid_sheet == "BCA (uV)":
+        for aggregate in (_aggregate_bca_for_all_rois, _aggregate_bca_sum_harmonics_for_all_rois):
+            with pytest.raises(RuntimeError, match="nonfinite"):
+                aggregate(
+                    file_path=str(path), rois=rois, log_func=lambda *_: None,
+                    harmonic_freqs=[1.2], provenance_enabled=False, strict_source=True,
+                )
 
 
 def test_summed_bca_uses_all_unrounded_terms(tmp_path):

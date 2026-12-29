@@ -386,6 +386,9 @@ def read_condition_sheet(workbook_path: str | Path, *, sheet_name: str) -> pd.Da
     descriptor = _read_manifest(workbook)
     if descriptor is None or sheet_name not in descriptor["sheets"]:
         _xlsx.reject_native_excel_fallback(workbook, sheet_name)
+        if sheet_name in {"BCA (uV)", "Z Score"}:
+            # Excel type inference otherwise converts mixed flags and numbers to 0/1.
+            return pd.read_excel(workbook, sheet_name=sheet_name, dtype=object).infer_objects()
         return pd.read_excel(workbook, sheet_name=sheet_name)
     payload = _companion_payload(workbook, descriptor)
     return _payload_columns(workbook, payload, sheet_name, payload.specifications[sheet_name]["columns"])
