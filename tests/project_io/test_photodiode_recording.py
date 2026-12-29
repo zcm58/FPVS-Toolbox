@@ -1,6 +1,7 @@
 """Read-only, sample-exact analysis of independently written acquisition files."""
 
 import hashlib
+from math import nextafter
 
 import pytest
 
@@ -25,6 +26,20 @@ def _run(path, channel="Diode", code=4, **opts):
     args = {"polarity": "rising", "marker_code": code, "low_uv": 1., "high_uv": 6.,
             "min_delay_ms": 0., "max_delay_ms": 250.}
     return review.review_photodiode(path, channel=channel, **(args | opts))
+
+
+@pytest.mark.parametrize("offset", [-1, 1])
+def test_decimal_record_duration_preserves_exact_delay(tmp_path, offset):
+    diode = [0] * 100
+    diode[50 + offset] = 7
+    path = write_bdf(tmp_path / "decimal.bdf", variant="BDF", samples_per_record=100,
+                     record_duration="0.3", record_onsets=("0",), eeg_names=("Diode",),
+                     signal_values={"Diode": [diode], "Status": [[0] * 50 + [4] + [0] * 49]})
+    exact, = _run(path, min_delay_ms=-3., max_delay_ms=3.).matches
+    assert exact.latency_ms == 3. * offset
+    limit = nextafter(3., 0.)
+    outside, = _run(path, min_delay_ms=-limit, max_delay_ms=limit).matches
+    assert outside.status == "missing"
 
 
 def test_bdf_preview_suggests_only_observed_status_words_and_allows_later_codes(tmp_path):
@@ -111,6 +126,13 @@ def test_refuses_replaced_sources_cancellation_and_absent_codes(tmp_path):
     with pytest.raises(ValueError, match="voltage unit"):
         _run(path, "Status")
     path.unlink()
+
+
+@pytest.mark.parametrize("duration", ["1e-400", "1e400", "1e-307"])
+def test_reject_unrepresentable_record_clock(tmp_path, duration):
+    path = write_bdf(tmp_path / "rate.bdf", variant="BDF", record_duration=duration)
+    with pytest.raises(ValueError, match="record duration"):
+        review.inspect_photodiode_source(path)
 
 
 def test_truncated_and_discontinuous_sources_refused(tmp_path):

@@ -85,10 +85,13 @@ def _bdf_info(path, file_size):
     if not any(signal.label == "Status" for signal in header.signals):
         raise ValueError("BioSemi photodiode review requires a recorded Status channel.")
     count, = counts
+    seconds = float(header.record_duration)
+    if not isfinite(seconds) or seconds <= 0 or not isfinite(count / seconds):
+        raise ValueError("BDF record duration must give a finite, positive sampling rate.")
     # The native MNE BDF reader scales these ASCII voltage units to volts.
     sensors = {s.label: s for s in header.signals
                if s.label != "Status" and s.physical_dimension in {"V", "mV", "uV"}}
-    return sensors, float(count / header.record_duration), count * header.data_records, len(header.signals)
+    return sensors, count / Fraction(header.record_duration), count * header.data_records, len(header.signals)
 
 
 def _bdf_thresholds(sensor: BdfSignal, low_uv: float, high_uv: float) -> tuple[float, float]:
@@ -159,7 +162,9 @@ def _source(path, *, channel=None):
         raw = sensor = None
         if ext == ".bdf":
             members = (path,)
-            sensors, sfreq, n_samples, width = _bdf_info(path, initial_header[1])
+            # A recurring rate can move a flash outside an inclusive delay limit.
+            sensors, rate, n_samples, width = _bdf_info(path, initial_header[1])
+            sfreq = float(rate)
             channels = tuple(sensors)
             sensor = sensors.get(channel)
             if channel is not None and channel in channels:
@@ -183,13 +188,14 @@ def _source(path, *, channel=None):
             channels = tuple(name for name, kind in zip(raw.ch_names, raw.get_channel_types(), strict=True)
                              if name.casefold() != "status" and kind != "stim" and name in declared)
             width, sfreq, n_samples = len(raw.ch_names), float(raw.info["sfreq"]), int(raw.n_times)
+            rate = sfreq
         if initial_header != identity[0]:
             raise OSError("The recording header changed during inspection. Open the source again.")
         if not channels or (channel is not None and channel not in channels):
             raise ValueError("Select a calibrated sensor channel with a supported voltage unit.")
         if not np.isfinite(sfreq) or sfreq <= 0 or n_samples <= 0:
             raise ValueError("Review requires a finite positive sample rate and a nonempty recording.")
-        yield PhotodiodeSource(path, channels, sfreq, n_samples, identity), raw, width, sensor
+        yield PhotodiodeSource(path, channels, sfreq, n_samples, identity), raw, width, sensor, rate
         if _identity(path.parent, members) != identity:
             raise OSError("Recording files changed during photodiode review. Inspect the source again.")
 
@@ -222,7 +228,7 @@ def _preview_bdf_codes(source: PhotodiodeSource) -> tuple[int, ...]:
 
 def inspect_photodiode_source(path: str | Path, *, include_marker_codes: bool = False) -> PhotodiodeSource:
     """List candidate voltage channels without preloading the signals."""
-    with _source(path) as (source, raw, _width, _sensor):
+    with _source(path) as (source, raw, _width, _sensor, _rate):
         if not include_marker_codes:
             return source
         if raw is None:
@@ -255,13 +261,13 @@ def review_photodiode(
             raise InterruptedError("Photodiode review cancelled.")
 
     check_cancel()
-    with _source(path, channel=channel) as (source, raw, width, sensor):
+    with _source(path, channel=channel) as (source, raw, width, sensor, rate):
         if expected_source is not None and expected_source != source:
             raise ValueError("The selected recording changed. Inspect it again before review.")
         is_bdf = source.path.suffix.lower() == ".bdf"
         if is_bdf and marker_code > 65535:
             raise ValueError("BioSemi BDF uses trigger input codes from 1 to 65535.")
-        match_edges((), (), sfreq=source.sfreq, min_delay_ms=min_delay_ms, max_delay_ms=max_delay_ms)
+        match_edges((), (), sfreq=rate, min_delay_ms=min_delay_ms, max_delay_ms=max_delay_ms)
         markers = [] if is_bdf else decode_brain_products_events(raw, [marker_code])[:, 0].tolist()
         held_low_byte = []
         if len(markers) > _MAX_MARKERS:
@@ -334,7 +340,7 @@ def review_photodiode(
         check_cancel()
         if not markers:
             raise ValueError(f"Marker code {marker_code} was not found in this recording.")
-        matches = match_edges(markers, edges, sfreq=source.sfreq,
+        matches = match_edges(markers, edges, sfreq=rate,
                               min_delay_ms=min_delay_ms, max_delay_ms=max_delay_ms)
         if is_bdf and markers[0] == 0 and matches[0].status == "matched":
             # An active level at recording start has no observed entry edge.

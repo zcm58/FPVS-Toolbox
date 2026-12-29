@@ -102,7 +102,7 @@ class PhotodiodeMatch:
 
 
 def match_edges(
-    marker_samples: Iterable[int], edge_samples: Iterable[int], *, sfreq: float,
+    marker_samples: Iterable[int], edge_samples: Iterable[int], *, sfreq: float | Fraction,
     min_delay_ms: float, max_delay_ms: float, break_samples: Iterable[int] = (),
 ) -> tuple[PhotodiodeMatch, ...]:
     """Match only when the marker and the edge are each other's sole candidate.
@@ -115,7 +115,7 @@ def match_edges(
     maximum = _finite(max_delay_ms, "Maximum delay")
     if rate <= 0 or minimum > maximum:
         raise ValueError("Use a positive sampling frequency and an ordered delay window.")
-    samples_per_ms = Fraction(str(rate)) / 1000
+    samples_per_ms = (sfreq if isinstance(sfreq, Fraction) else Fraction(str(rate))) / 1000
 
     def latency_ms(offset: int) -> float:
         return offset * samples_per_ms.denominator / samples_per_ms.numerator
