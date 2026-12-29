@@ -392,9 +392,16 @@ def write_repeated_session_results_workbook(
         with pd.ExcelWriter(temporary_path, engine="openpyxl") as writer:
             for sheet_name, frame in frames.items():
                 frame.to_excel(writer, sheet_name=sheet_name, index=False)
-            for worksheet in writer.book.worksheets:
+                worksheet = writer.sheets[sheet_name]
                 worksheet.freeze_panes = "A2"
-                worksheet.auto_filter.ref = worksheet.dimensions
+                last_row, last_column = len(frame) + 1, len(frame.columns)
+                corner = worksheet.cell(row=last_row, column=last_column)
+                worksheet.auto_filter.ref = f"A1:{corner.coordinate}"
+                # These sheets contain computed results and literal Studio labels.
+                for row in worksheet.iter_rows(max_row=last_row, max_col=last_column):
+                    for cell in row:
+                        if cell.data_type in {"f", "e"}:
+                            cell.data_type = "s"
         os.replace(temporary_path, target)
     finally:
         if temporary_path is not None and temporary_path.exists():

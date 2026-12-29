@@ -179,6 +179,31 @@ def test_project_adapter_loads_canonical_audit_and_writes_results(
     assert "Repeated Session Long" in sheets
 
 
+def test_studio_labels_remain_literal_in_paired_results_and_audit(tmp_path):
+    from Main_App.exports.analysis_ready_workbook import _write_frames_atomically
+
+    root = _write_project(tmp_path / "Project")
+    labels = ["=Contrast", "#NUM!", "01", "1e3"]
+    rows = pd.concat([_audit_rows().assign(Condition=label) for label in labels], ignore_index=True)
+    source = root / "audit.xlsx"
+    _write_frames_atomically(source, {ROI_LONG_SHEET: rows})
+    loaded = load_repeated_session_project_data(root, analysis_ready_workbook=source)
+    results = analyze_repeated_session_project(loaded, outcomes=loaded.available_outcomes)
+    path = write_repeated_session_results_workbook(
+        results, source_data=loaded.data, contract=loaded.contract,
+        destination=root / REPEATED_SESSION_RESULTS_WORKBOOK,
+    )
+    with pd.ExcelFile(path) as book:
+        for name in ("Repeated Session Primary", "Repeated Session Secondary", "Outcome Pair Audit",
+                     "Repeated Session Deltas", "Session Pair Coverage", "Repeated Session Long"):
+            data = book.parse(name, keep_default_na=False, dtype=object)
+            assert set(data["condition"]) == set(labels)
+            if "outcome_id" in data:
+                assert set(data["outcome_id"]) == {f"{label}::Occipital" for label in labels}
+            if name == "Repeated Session Long":
+                assert data["summed_bca_uv"].map(lambda value: isinstance(value, (int, float))).all()
+
+
 def test_revised_studio_cohort_cannot_reuse_an_older_valid_full_audit(tmp_path: Path) -> None:
     from Main_App.projects import load_project_dataset_index
 
