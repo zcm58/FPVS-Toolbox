@@ -6,6 +6,7 @@ Legacy workbooks continue using their physical spectral worksheets.
 
 from __future__ import annotations
 
+from bisect import bisect_left, bisect_right
 from collections.abc import Iterator, Mapping, Sequence
 from copy import deepcopy
 from dataclasses import dataclass
@@ -103,6 +104,34 @@ def _native_labels(frequencies: np.ndarray) -> np.ndarray:
 def frequency_column_names(frequencies: np.ndarray) -> tuple[str, ...]:
     """Use four-decimal labels when unique and expand only to avoid collisions."""
     return tuple(_native_labels(frequencies).tolist())
+
+
+def oddball_bin_from_labels(frequencies: Sequence[float], rate: float) -> int | None:
+    """Locate one oddball bin on an increasing, zero-based FullFFT axis."""
+    radius = 5e-5 + math.ulp(rate)
+    k = bisect_left(frequencies, rate - radius)
+    if k == 0 or bisect_right(frequencies, rate + radius) != k + 1:
+        return None
+    # Only a decimal midpoint can have two different four-place labels.
+    # Do not bless one edited label just because it is half a decimal away.
+    for harmonic, label in enumerate(frequencies[k::k], 1):
+        target = harmonic * rate
+        if abs(abs(label - target) - 5e-5) > 2 * math.ulp(target):
+            continue
+        # Recover the exact half-step before formatting a recurring rate
+        # (e.g. H27 of 55/96 Hz is 15.46875 Hz).
+        midpoint = round(target * 20_000) / 20_000
+        if label == round(midpoint, 4):
+            continue
+        # rfftfreq evaluates 1 / (N * (1 / fs)). Rounding each operation
+        # can shift the spacing by a few ulps relative to rate / k.
+        step = rate / k
+        for shift in (0, -1, 1, -2, 2, -3, 3):
+            spacing = step + shift * math.ulp(step)
+            if all(round(i * spacing, 4) == f for i, f in enumerate(frequencies)):
+                return k
+        return None
+    return k
 
 
 def _check_grid_labels(columns: np.ndarray, grid: np.ndarray | None) -> None:

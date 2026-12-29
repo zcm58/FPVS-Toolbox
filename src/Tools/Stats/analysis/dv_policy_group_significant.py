@@ -7,6 +7,7 @@ import threading
 from dataclasses import dataclass, replace
 from functools import lru_cache
 from math import isfinite as _frequency_isfinite
+from math import ulp
 from pathlib import Path
 from time import perf_counter
 from types import BuiltinFunctionType
@@ -81,6 +82,7 @@ from Tools.Stats.data.group_harmonic_cache import (
     lookup_cached_group_harmonic_selection,
     save_cached_group_harmonic_selection,
 )
+from Main_App.io.spectral_data import oddball_bin_from_labels
 from Main_App.io.xlsx_selected_reader import (
     MissingXlsxColumnsError,
     read_xlsx_sheet_header,
@@ -1612,7 +1614,9 @@ def _resolve_summation_harmonics(
     included_freqs = [
         _canonical_harmonic_frequency(row.target_frequency_hz) for row in included_rows
     ]
-    included_columns = [str(row.matched_column) for row in included_rows]
+    # BCA labels use nominal harmonics. The FullFFT labels in the audit rows
+    # can differ in the last decimal at an exact formatting midpoint.
+    included_columns = [f"{hz:.4f}_Hz" for hz in included_freqs]
     included_indices = [int(row.matched_bin_index) for row in included_rows]
     return included_freqs, included_columns, included_indices, updated_rows
 
@@ -3229,16 +3233,10 @@ def _locked_full_fft_grid_identity(
         return None
 
     oddball_hz = float(oddball_frequency_hz)
-    displayed = float(f"{oddball_hz:.4f}")
-    target_positions = [
-        index
-        for index, frequency in enumerate(frequencies)
-        if frequency == displayed or abs(frequency - oddball_hz) <= 5e-5
-    ]
-    if len(target_positions) != 1 or target_positions[0] <= 0:
+    oddball_bin = oddball_bin_from_labels(frequencies, oddball_hz)
+    if oddball_bin is None:
         return None
 
-    oddball_bin = int(target_positions[0])
     spacing_hz = oddball_hz / oddball_bin
     if any(
         not _frequency_isfinite(frequency)
@@ -3262,8 +3260,11 @@ def _find_exact_frequency_column(
         if not 0 < target_bin < len(frequency_columns):
             return None
         freq, column, idx = frequency_columns[target_bin]
+        # A bin computed by rfftfreq can round the other way at xxxx5.
+        # Allow only the four-decimal label of this already verified bin.
+        delta = abs(freq - target_freq)
         if idx == target_bin and (
-            abs(freq - target_freq) <= 1e-9 or column == f"{target_freq:.4f}_Hz"
+            delta <= 1e-9 or (delta <= 5e-5 + 2 * ulp(target_freq) and column == f"{freq:.4f}_Hz")
         ):
             return freq, column, idx
         return None

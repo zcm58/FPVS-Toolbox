@@ -472,7 +472,12 @@ Rules:
 - For recurring rates such as 6/7 Hz, use the verified oddball bin times the
   harmonic order on the complete zero-based FullFFT grid. The four-decimal
   column name is a display value. Keep nominal frequencies separate from
-  matched labels and reject duplicate or reordered bins.
+  matched labels and reject duplicate or reordered bins. At a four-decimal
+  midpoint, the verified FullFFT bin may round either way. For example, bin
+  240 at 250 Hz in 15,360 samples represents 3.90625 Hz. Keep its actual
+  FullFFT label in the audit row and use the nominal BCA label for summation.
+  Generate a fixed range's midpoint labels from the base and recurrence when
+  they reproduce the project rate. Explicit frequency lists remain as entered.
 - After the canonical harmonic list is selected, the `BCA (uV)` sheet must also
   contain every exact included project-harmonic column formatted as
   `{frequency:.4f}_Hz`. Do not use

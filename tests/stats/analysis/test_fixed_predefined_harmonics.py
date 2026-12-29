@@ -96,6 +96,25 @@ def test_fixed_harmonics_use_analyzed_cycles_despite_reordered_rounded_columns()
     assert [row.matched_bin_index for row in selection.rows] == [15, 45]
 
 
+def test_generated_fixed_domain_matches_nominal_midpoint_despite_recurring_odd_rate():
+    from fractions import Fraction
+
+    rate = Fraction(55, 96)  # 165 Hz, 24 frames per image, every twelfth image.
+    columns = [f"{float(i * rate):.4f}_Hz" for i in range(1, 28)]
+    options = dict(
+        requested_values=None, input_mode="upper_harmonic_index", upper_harmonic_index=27,
+        base_frequency_hz=6.875, oddball_frequency_hz=float(rate),
+        eligible_harmonic_orders=range(1, 28), analyzed_oddball_cycles=55,
+    )
+    result = build_fixed_harmonic_selection(bca_columns=columns, **options)
+    assert result.included_columns[-1] == "15.4688_Hz"
+    assert result.included_frequencies_hz[-1] == 15.46875
+    assert result.included_bin_indices[-1] == 27 * 55
+    assert result.excluded_base_overlap_frequencies_hz == [6.875, 13.75]
+    with pytest.raises(RuntimeError, match="15.4688_Hz"):
+        build_fixed_harmonic_selection(bca_columns=[*columns[:-1], "15.4687_Hz"], **options)
+
+
 def test_fixed_harmonic_selection_fails_when_requested_frequency_is_out_of_range() -> None:
     with pytest.raises(RuntimeError, match="validation failed"):
         build_fixed_harmonic_selection(
@@ -1792,7 +1811,7 @@ def _write_group_policy_workbook(
         full_fft.to_excel(writer, sheet_name="FullFFT Amplitude (uV)")
 
 
-@pytest.mark.parametrize("base,every", [(6, 7), (8, 6), (7, 6), (12, 7), (5.15625, 5), (10, 6), (6, 11), (12, 11)])
+@pytest.mark.parametrize("base,every", [(6, 7), (8, 6), (7, 6), (12, 7), (5.15625, 5), (10, 6), (6, 11), (12, 11), (5.15625, 9)])
 def test_recurring_harmonic_identity_follows_bin_index_not_display_precision(
     monkeypatch, base, every,
 ):
@@ -1800,7 +1819,8 @@ def test_recurring_harmonic_identity_follows_bin_index_not_display_precision(
 
     rate = Fraction(str(base)) / every
     cycles = 24
-    header = ["Electrode", *(f"{float(i * rate / cycles):.4f}_Hz" for i in range(85))]
+    width = 28 * cycles if every == 9 else 85
+    header = ["Electrode", *(f"{float(i * rate / cycles):.4f}_Hz" for i in range(width))]
     monkeypatch.setattr(group_policy, "_find_first_full_fft_columns", lambda *_: header)
     kwargs = dict(
         subjects=["S"], conditions=["Faces"], subject_data={},
@@ -1833,6 +1853,41 @@ def test_recurring_harmonic_identity_follows_bin_index_not_display_precision(
     ):
         parsed = group_policy._parse_frequency_columns(altered)
         assert group_policy._locked_full_fft_grid_identity(parsed, oddball_frequency_hz=float(rate)) is None
+
+
+@pytest.mark.parametrize("base,every,cycles,order,n", [
+    (6.25, 8, 48, 5, 15360), (3.75, 8, 21, 1, 11200), (7.8125, 12, 39, 18, 14976),
+    (8.75, 8, 49, 1, 11200),
+])
+def test_midpoint_full_fft_labels_preserve_bin_identity_and_nominal_bca(tmp_path, base, every, cycles, order, n):
+    from fractions import Fraction
+
+    rate = Fraction(str(base)) / every
+    k = cycles * order
+    bins = np.fft.rfftfreq(n, 1 / 250)[:k + 11]
+    labels = [f"{v:.4f}_Hz" for v in bins]
+    nominal = f"{float(order * rate):.4f}_Hz"
+    full_fft_provenance._grid_identity(["Electrode", *labels], oddball_frequency_hz=float(rate))
+    spectrum = np.random.default_rng(48).uniform(0.1, 0.3, len(labels))
+    spectrum[k] = 10.0
+    path = tmp_path / "midpoint.xlsx"
+    with pd.ExcelWriter(path, engine="openpyxl") as writer:
+        pd.DataFrame([spectrum], columns=labels, index=["Oz"]).to_excel(
+            writer, sheet_name="FullFFT Amplitude (uV)", index_label="Electrode",
+        )
+        pd.DataFrame({"Electrode": ["Oz"], nominal: [9.8]}).to_excel(writer, sheet_name="BCA (uV)", index=False)
+    selection = build_group_significant_harmonic_selection(
+        subjects=["S"], conditions=["Faces"], subject_data={"S": {"Faces": str(path)}},
+        base_frequency_hz=base, oddball_frequency_hz=float(rate), eligible_harmonic_orders=[order],
+        rois={"Posterior": ["Oz"]}, log_func=lambda _: None,
+        settings=normalize_dv_policy({"name": GROUP_SIGNIFICANT_POLICY_NAME}),
+    )
+    assert selection.selected_bin_indices == [k]
+    assert selection.rows[0].matched_column == labels[k]
+    assert selection.selected_columns == [nominal]
+    assert group_policy._find_exact_frequency_column(
+        group_policy._parse_frequency_columns(labels), float(order * rate), target_bin=k - 1,
+    ) is None
 
 
 @pytest.mark.parametrize("invalid", [True, np.bool_(True), 1.4, 0, np.inf])

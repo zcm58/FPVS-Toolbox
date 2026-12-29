@@ -69,7 +69,6 @@ _FREQUENCY_COLUMN = re.compile(
 )
 _RATE_TOLERANCE_HZ = 1e-9
 _ZERO_TOLERANCE_HZ = 5e-5
-_TARGET_TOLERANCE_HZ = 5e-5
 _GRID_TOLERANCE_HZ = 6e-5
 
 
@@ -800,6 +799,8 @@ def _grid_identity(
     *,
     oddball_frequency_hz: float,
 ) -> _GridIdentity:
+    from Main_App.io.spectral_data import oddball_bin_from_labels
+
     header_names = tuple(str(value or "").strip() for value in header)
     if header_names.count("Electrode") != 1:
         raise FullFftProvenanceError(
@@ -822,14 +823,15 @@ def _grid_identity(
         raise FullFftProvenanceError(
             "No usable FullFFT frequency grid was found."
         )
-    if len(set(columns)) != len(columns):
-        raise FullFftProvenanceError(
-            "FullFFT frequency column names must be unique."
-        )
     if any(
         right <= left
         for left, right in zip(frequencies, frequencies[1:], strict=False)
     ):
+        # Strict increase already proves uniqueness on a valid grid.
+        if len(set(columns)) != len(columns):
+            raise FullFftProvenanceError(
+                "FullFFT frequency column names must be unique."
+            )
         raise FullFftProvenanceError(
             "FullFFT frequency columns must be strictly increasing."
         )
@@ -837,19 +839,11 @@ def _grid_identity(
         raise FullFftProvenanceError(
             "The FullFFT frequency grid must begin at 0 Hz."
         )
-    # An exact formatting tie such as 33/32 Hz can be a few binary ulps
-    # outside the half-decimal tolerance after parsing the displayed label.
-    displayed = float(f"{oddball_frequency_hz:.4f}")
-    target_positions = [
-        index
-        for index, frequency in enumerate(frequencies)
-        if frequency == displayed or abs(frequency - oddball_frequency_hz) <= _TARGET_TOLERANCE_HZ
-    ]
-    if len(target_positions) != 1 or target_positions[0] <= 0:
+    oddball_bin = oddball_bin_from_labels(frequencies, oddball_frequency_hz)
+    if oddball_bin is None:
         raise FullFftProvenanceError(
             "The FullFFT grid must contain exactly one oddball-frequency column."
         )
-    oddball_bin = target_positions[0]
     resolution = oddball_frequency_hz / oddball_bin
     if any(
         abs(frequency - index * resolution) > _GRID_TOLERANCE_HZ

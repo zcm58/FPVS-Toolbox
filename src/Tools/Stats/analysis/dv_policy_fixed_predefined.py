@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, replace
+from fractions import Fraction
 from pathlib import Path
 from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional, Sequence
 
@@ -208,6 +209,7 @@ def build_fixed_harmonic_selection(
     requested_raw = _fixed_requested_frequencies(
         requested_values=requested_values,
         input_mode=input_mode,
+        base_frequency_hz=base,
         oddball_frequency_hz=oddball,
         upper_harmonic_index=upper_harmonic_index,
         upper_frequency_hz=upper_frequency_hz,
@@ -287,7 +289,7 @@ def build_fixed_harmonic_selection(
             harmonic_order = int(round(raw_order))
             if (
                 harmonic_order <= 0
-                or not np.isclose(raw_order, harmonic_order, rtol=0.0, atol=1e-9)
+                or abs(raw_order - harmonic_order) > 1e-9
                 or (eligible_orders is not None and harmonic_order not in eligible_orders)
             ):
                 validation_errors.append(
@@ -417,6 +419,7 @@ def _fixed_requested_frequencies(
     *,
     requested_values: object,
     input_mode: str,
+    base_frequency_hz: float,
     oddball_frequency_hz: float,
     upper_harmonic_index: int | None,
     upper_frequency_hz: float | None,
@@ -437,7 +440,19 @@ def _fixed_requested_frequencies(
             )
     else:
         raise ValueError(f"Unsupported fixed harmonic input mode: {input_mode!r}.")
-    return [float(oddball_frequency_hz * index) for index in range(1, highest + 1)]
+    values = [oddball_frequency_hz * index for index in range(1, highest + 1)]
+    # Only odd multiples of 1/20000 Hz are four-place midpoints. Compute
+    # those orders directly from the protocol to avoid double rounding.
+    every = round(base_frequency_hz / oddball_frequency_hz)
+    if every >= 2:
+        rate = Fraction(str(base_frequency_hz)) / every
+        steps = rate * 20_000
+        if float(rate) == oddball_frequency_hz and steps.numerator % 2:
+            for order in range(steps.denominator, highest + 1, 2 * steps.denominator):
+                nominal = float(rate * order)
+                if order % every and f"{values[order - 1]:.4f}" != f"{nominal:.4f}":
+                    values[order - 1] = nominal
+    return values
 
 
 def build_fixed_predefined_preview_payload(
@@ -1019,7 +1034,8 @@ def _exact_bca_frequency(
     # For an eligible integer order the canonical display string is exact,
     # even when the underlying rational rate has no decimal representation.
     required_column = f"{float(requested_freq):.4f}_Hz"
-    candidates = [row for row in bca_freqs if row[0] == float(required_column[:-3])]
+    displayed = float(required_column[:-3])
+    candidates = [row for row in bca_freqs if row[0] == displayed]
     if len(candidates) != 1 or candidates[0][1] != required_column:
         return None
     if verified_order or abs(candidates[0][0] - requested_freq) <= 1e-9:
