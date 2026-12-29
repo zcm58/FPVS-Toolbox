@@ -260,6 +260,10 @@ The canonical file-level process runner is
     derivative from the already-built condition epochs. This serialization step
     performs no new preprocessing, FFT, or source estimation.
 12. Finalize the preprocessing audit with `finalize_preproc_audit`.
+    Compare the channel limit with the retained scalp count. Keep the
+    total channel count separately for evidence about telemetry and
+    triggers. Summaries distinguish requested and observed rates, cutoffs
+    and references, and identify explicitly admitted annotation events.
 13. Clean up worker memory and temporary memmap paths.
 
 The default-off experimental RAM-preload setting changes how raw BDFs are

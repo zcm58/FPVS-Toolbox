@@ -306,6 +306,49 @@ def test_acquired_reference_does_not_request_the_legacy_pair_in_audits():
     assert after["average_reference_applied"] is True
 
 
+def test_actual_audit_compares_scalp_channels_and_reports_requested_and_observed_filters():
+    from Main_App.diagnostics.audit import compare_preproc, end_preproc_audit, format_audit_summary, start_preproc_audit
+
+    raw, config = _comparison_raw(), _params()
+    before = start_preproc_audit(raw, config)
+    processed, _ = perform_preprocessing(raw, config, lambda *_: None)
+    assert processed is not None, config.get("_fpvs_preprocessing_error")
+    audit = end_preproc_audit(processed, config, filename="test.bdf", events_info={"n_events": 6, "source": "stim"})
+    assert audit["n_channels"] == 5 and audit["n_scalp_channels"] == 4
+    assert not compare_preproc(before, audit, config)
+    assert any("channel cap 3" in warning for warning in compare_preproc(before, audit, {**config, "max_idx_keep": 3}))
+    line, warning = format_audit_summary(audit)
+    assert not warning
+    for text in ("DS req=256.0Hz act=256.0Hz", "HP req=0.1Hz act=0.1Hz", "LP req=50.0Hz act=50.0Hz",
+                 "ref req=('EXG1', 'EXG2')", "ch req=≤4 act=4", "events req_stim='Status' act=6"):
+        assert text in line
+
+
+@pytest.mark.parametrize("annotations", [True, False])
+def test_audit_distinguishes_scalp_telemetry_and_admitted_annotation_events(annotations):
+    from Main_App.diagnostics.audit import compare_preproc, end_preproc_audit, format_audit_summary
+    from Main_App.projects.hardware import confirm_hardware_selection
+
+    settings = confirm_hardware_selection({}, "unicorn", confirmed_change=True)
+    if annotations:
+        settings["recording_event_policy"] = {"authority": "annotations", "numeric_annotations": True}
+        settings["acquisition_profile"]["event_decoder_id"] = "explicit_annotations"
+    names = ["Fz", "C3", "Cz", "C4", "Pz", "PO7", "Oz", "PO8", "CNT", "VALID", "DT"]
+    kinds = ["eeg"] * 8 + ["misc"] * 3
+    if not annotations:
+        names.append("Status")
+        kinds.append("stim")
+    info = mne.create_info(names, 250, kinds)
+    raw = mne.io.RawArray(np.zeros((len(names), 250)), info, verbose=False)
+    events = {"n_events": 9, "source": "canonical", "stim_channel": "Status"}
+    audit = end_preproc_audit(raw, settings, filename="test.bdf", events_info=events)
+    assert not compare_preproc(None, audit, settings, events_info=events)
+    assert audit["n_channels"] == len(names) and audit["n_scalp_channels"] == 8
+    line, warning = format_audit_summary(audit)
+    assert not warning and "ch req=≤8 act=8" in line and "kurtosis=off" in line
+    assert ("source=annotations act=9" if annotations else "req_stim='Status' act=9") in line
+
+
 def test_native_noop_does_not_report_an_upsample_as_missing():
     from Main_App.diagnostics.audit import compare_preproc
 

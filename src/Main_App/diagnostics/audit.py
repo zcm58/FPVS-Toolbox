@@ -126,14 +126,21 @@ def end_preproc_audit(
     n_rejected: int = 0,
 ) -> Dict[str, Any]:
     """Capture the final state after preprocessing is complete."""
+    from Main_App.io.acquisition_metadata import resolve_recording_contract
+
     info = getattr(raw, "info", {})
+    contract = resolve_recording_contract(params)
     stim_channel = str(
         (events_info or {}).get("stim_channel")
         or params.get("stim_channel")
         or ""
     )
     n_events = int((events_info or {}).get("n_events", 0))
-    ref_candidates = _reference_candidates(params)
+    event_source = (events_info or {}).get("source")
+    if event_source == "canonical":
+        event_source = (params.get("recording_event_policy") or {}).get("authority", "status")
+    requested_refs = _reference_candidates(params)
+    ref_candidates = requested_refs
 
     # FPVS flag (our own marker) plus MNE's built-in custom_ref_applied for debugging.
     applied = _string_list(params.get("_fpvs_initial_ref_pair"))
@@ -216,6 +223,15 @@ def end_preproc_audit(
     audit = {
         **_hardware_reference_payload(params),
         "file": filename,
+        "req_downsample": params.get("downsample_rate", params.get("downsample")),
+        "req_highpass": params.get("high_pass"),
+        "req_lowpass": params.get("low_pass"),
+        "req_ref_chans": requested_refs or None,
+        "req_max_channels": params.get("max_idx_keep", params.get("max_chan_idx_keep")),
+        "req_stim": contract.stim_channel,
+        "event_source": event_source,
+        "req_reject_thresh": params.get("reject_thresh"),
+        "kurtosis_screening_enabled": params.get("kurtosis_screening_enabled", contract.kurtosis_screening_supported),
         "sfreq": float(_to_float(info.get("sfreq")) or 0.0),
         "lowpass": _to_float(info.get("lowpass")),
         "highpass": _to_float(info.get("highpass")),
@@ -226,6 +242,7 @@ def end_preproc_audit(
         "fpvs_initial_custom_ref": bool(fpvs_flag),
         "mne_custom_ref": mne_custom_ref,
         "n_channels": int(len(getattr(raw, "ch_names", []))),
+        "n_scalp_channels": len(contract.scalp_channels(raw)),
         "ch_names": list(getattr(raw, "ch_names", [])),
         "n_events": n_events,
         "n_rejected": total_rejected,
@@ -280,7 +297,7 @@ def compare_preproc(
     # Downsample check
     target_ds = _to_float(params.get("downsample_rate", params.get("downsample")))
     if target_ds and target_ds > 0:
-        native = _to_float(before.get("sfreq"))
+        native = _to_float((before or {}).get("sfreq"))
         if native and native > 0:
             target_ds = min(native, target_ds)
         if abs(float(after.get("sfreq", 0.0)) - target_ds) > 0.05:
@@ -327,27 +344,18 @@ def compare_preproc(
         # the ref_applied flag in the audit.
 
     # Channel cap check
-    max_keep = params.get("max_idx_keep")
+    max_keep = params.get("max_idx_keep", params.get("max_chan_idx_keep"))
     if max_keep not in (None, "", 0):
         try:
             max_keep_int = int(max_keep)
         except (TypeError, ValueError):
             max_keep_int = None
         if max_keep_int and max_keep_int > 0:
-            actual_ch = int(after.get("n_channels", 0))
-            stim_channel = after.get("stim_channel")
-            ch_names_before = set((before or {}).get("ch_names", []))
+            actual_ch = int(after.get("n_scalp_channels", after.get("n_channels", 0)))
+            if "n_scalp_channels" not in after and after.get("stim_channel") in (after.get("ch_names") or ()):
+                actual_ch -= 1
             if actual_ch > max_keep_int:
-                allowed = max_keep_int
-                stim_exception = (
-                    stim_channel
-                    and stim_channel in ch_names_before
-                    and actual_ch == allowed + 1
-                )
-                if not stim_exception:
-                    problems.append(
-                        f"channel cap {max_keep_int} but {actual_ch} channels remain"
-                    )
+                problems.append(f"channel cap {max_keep_int} but {actual_ch} channels remain")
 
     # Kurtosis reject count
     n_rejected = after.get("n_rejected")
@@ -360,7 +368,7 @@ def compare_preproc(
         ch_names_after = set((after.get("ch_names") or []))
         ch_names_before = set((before or {}).get("ch_names", []))
         stim_found_initial = stim_channel in ch_names_before or stim_channel in ch_names_after
-        if not stim_found_initial:
+        if not stim_found_initial and after.get("event_source") != "annotations":
             problems.append(f"stim '{stim_channel}' not found in channels")
         n_events = int(after.get("n_events", 0))
         if n_events <= 0:
@@ -434,20 +442,20 @@ def format_audit_summary(
     def _fmt_freq(value: float | None, default: str) -> str:
         if value is None:
             return default
-        return f"{value:.1f}"
+        return f"{value:.1f}" if value.is_integer() else f"{value:g}"
 
     req_ds = _to_float(audit.get("req_downsample"))
     act_ds = _to_float(audit.get("act_sfreq")) or _to_float(audit.get("sfreq"))
     req_hp = _to_float(audit.get("req_highpass"))
-    act_hp = _to_float(audit.get("act_highpass"))
+    act_hp = _to_float(audit.get("act_highpass", audit.get("highpass")))
     req_lp = _to_float(audit.get("req_lowpass"))
-    act_lp = _to_float(audit.get("act_lowpass"))
+    act_lp = _to_float(audit.get("act_lowpass", audit.get("lowpass")))
     req_ref = audit.get("req_ref_chans")
     act_ref = audit.get("ref_chans")
     req_stim = audit.get("req_stim") or ""
-    act_events = audit.get("act_events") or audit.get("n_events")
+    act_events = audit.get("act_events", audit.get("n_events"))
     req_max_channels = audit.get("req_max_channels")
-    act_channels = audit.get("n_channels")
+    act_channels = audit.get("n_scalp_channels", audit.get("n_channels"))
     req_reject = audit.get("req_reject_thresh")
     act_rejected = audit.get("n_rejected")
     ds_part = "DS req=NAHz act=NAHz"
@@ -471,12 +479,18 @@ def format_audit_summary(
     ref_req_str = tuple(req_ref) if req_ref else "None"
     ref_act_str = tuple(act_ref) if act_ref else "None"
     ref_part = f"ref req={ref_req_str} act={ref_act_str}"
+    if "average_reference_applied" in audit:
+        ref_part += f" average={audit['average_reference_applied']}"
 
     ch_req_str = f"≤{_fmt_int(req_max_channels)}" if req_max_channels is not None else "≤NA"
     ch_part = f"ch req={ch_req_str} act={_fmt_int(act_channels)}"
 
     events_part = f"events req_stim='{req_stim}' act={_fmt_int(act_events)}"
+    if audit.get("event_source") in ("annotations", "reconcile"):
+        events_part = f"events source={audit['event_source']} act={_fmt_int(act_events)}"
     reject_part = f"reject req={_fmt_int(req_reject)} act={_fmt_int(act_rejected)}"
+    if audit.get("kurtosis_screening_enabled") is False:
+        reject_part = "kurtosis=off"
 
     line = "[AUDIT] " + " ".join(
         [
