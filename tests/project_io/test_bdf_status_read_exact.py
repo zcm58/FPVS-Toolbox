@@ -143,6 +143,11 @@ def test_cold_bids_strict_status_preserves_publication_bytes_and_warm_reuse(tmp_
     from Main_App.io.bids_import import prepare_bids_recording
 
     source = _write(tmp_path / "status.bdf", samples=(32,) * 4, duration=1)
+    # The byte stress pattern toggles START EPOCH. Keep one initial pulse
+    # for this continuous import, preserving the varied trigger bytes.
+    packed = bytearray(source.read_bytes())
+    packed[-32 * 3 + 2::3] = b"\xff" * 8 + b"\xfe" * 24
+    source.write_bytes(packed)
     native, bounded = tmp_path / "native", tmp_path / "bounded"
     native.mkdir()
     bounded.mkdir()

@@ -123,8 +123,10 @@ attach_acquisition_policy = attach_recording_contract
 def event_detection_kwargs(
     settings: Mapping[str, Any] | None = None, *, raw: Any = None,
     recording_contract: RecordingContract | None = None,
-) -> dict[str, bool]:
+) -> dict[str, bool | int]:
     """Resolve event semantics without leaking source-format tests downstream."""
+    if getattr(raw, "_fpvs_biosemi_epoch_samples", 0):
+        return {"mask": 0xFFFF}
     if recording_contract is not None:
         return recording_contract.event_kwargs
     if settings is not None:
@@ -139,6 +141,22 @@ def event_detection_kwargs(
         (geometry and geometry.get("geometry_version") == RECORDED_GEOMETRY_VERSION)
         or hasattr(raw, "_fpvs_brain_products_events")
     ) else {}
+
+
+def prepare_working_triggers(raw: Any, *, stim_channel: str) -> None:
+    """Clear system flags before MNE selects the first nonzero sample per window."""
+    prefix = getattr(raw, "_fpvs_biosemi_epoch_samples", 0)
+    if not prefix:
+        return
+    if raw.get_channel_types(picks=[stim_channel]) != ["stim"]:
+        raise ValueError("The verified trigger channel must retain its stimulus role.")
+    stop = max(0, prefix - raw.first_samp)
+    if stop:
+        values = raw.load_data()._data[raw.ch_names.index(stim_channel), :stop]
+        if values.min() < 65536:
+            raise ValueError("Recorded Status values differ from the imported epoch flag.")
+        values -= 65536
+    del raw._fpvs_biosemi_epoch_samples
 
 
 def freeze_retained_geometry(

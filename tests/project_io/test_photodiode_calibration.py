@@ -11,6 +11,29 @@ from tests.test_brain_products_reader import _write_bvcdf, _write_bvrf
 pytestmark = [pytest.mark.processing, pytest.mark.project_io]
 
 
+@pytest.mark.parametrize("pause", [False, True])
+def test_status_inputs_and_epoch_continuity_across_read_blocks(tmp_path, monkeypatch, pause):
+    from Main_App.io import photodiode_recording
+
+    monkeypatch.setattr(photodiode_recording, "_MAX_CHANNEL_VALUES", 4)
+    status = [65536, 65591, 65591, 55, 65536 if pause else 0, 0, 65535, 0]
+    path = write_bdf(
+        tmp_path / "epoch.bdf", variant="BDF", eeg_names=("PD",), record_onsets=("0",),
+        samples_per_record=8, record_duration=".008",
+        signal_values={"PD": [[0, 0, 0, 0, 10, 10, 10, 10]], "Status": [status]},
+    )
+    settings = dict(channel="PD", low_uv=1, high_uv=9, polarity="rising", min_delay_ms=0, max_delay_ms=4)
+    assert inspect_photodiode_source(path, include_marker_codes=True).marker_codes == (55, 65535)
+    with pytest.raises(ValueError, match="65535"):
+        review_photodiode(path, marker_code=65591, **settings)
+    if pause:
+        with pytest.raises(ValueError, match="epoch"):
+            review_photodiode(path, marker_code=55, **settings)
+    else:
+        match, = review_photodiode(path, marker_code=55, **settings).matches
+        assert (match.marker_sample, match.edge_sample, match.latency_ms) == (1, 4, 3)
+
+
 @pytest.mark.parametrize(("unit", "physical"), [
     ("V", (0.00001, 0.00011)), ("mV", (0.01, 0.11)), ("uV", (10, 110)),
 ])

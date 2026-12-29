@@ -716,6 +716,14 @@ conversion to volts for BioSemi scalp and selected reference channels.
 A normalized unit label alone cannot prove the reader scaled the samples.
 The Unicorn recorder correction remains restricted to its own profile.
 
+For BioSemi the [16 trigger inputs](https://www.biosemi.com/faq/trigger_signals.htm)
+are the low two bytes of Status. MNE retains one more bit, the
+[START EPOCH flag](https://www.biosemi.nl/forum/viewtopic.php?t=1415).
+Decode triggers without this flag for BIDS and event discovery. Remove it
+from the working copy before resampling so it cannot occupy an event window.
+The raw samples stay intact. A rise after sample zero indicates a resume
+after a pause. Reject the discontinuity for both classic BDF and BDF+C.
+
 For BDF+C, use the native annotation clock in every record before a
 reader can discard or compress a discontinuity. A fractional initial offset
 is valid. Each next record must start one record duration later. Treat

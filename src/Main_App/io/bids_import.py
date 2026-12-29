@@ -31,7 +31,7 @@ import mne
 import numpy as np
 
 from Main_App.io.atomic_write import rename_with_retry
-from Main_App.io.bdf_format import validate_bdf_record_extent
+from Main_App.io.bdf_format import decode_biosemi_status, validate_bdf_record_extent
 from Main_App.io.recording_sources import recording_content_identity, source_hashes_by_file
 from Main_App.io.safe_file import regular_file_info
 
@@ -193,6 +193,7 @@ def _metadata(raw: mne.io.BaseRaw, target: Path, settings: Mapping, *, source: P
               for onset, duration, label in zip(raw.annotations.onset, raw.annotations.duration, raw.annotations.description, strict=True)]
     from Main_App.io.pipeline_events import canonical_recording_events, snapshot_canonical_event_metadata
     canonical = canonical_recording_events(raw)
+    epoch_samples = 0
     if canonical is not None:
         events.extend({"onset": repr(int(sample) / raw.info["sfreq"]), "duration": "0",
                        "trial_type": f"Event/{int(code)}", "value": int(code), "sample": int(sample)}
@@ -205,6 +206,7 @@ def _metadata(raw: mne.io.BaseRaw, target: Path, settings: Mapping, *, source: P
             with owned_recording_lazy_read(raw, stim_channel=stim, status_only=True,
                                            require_bounded_status=settings.get("_fpvs_preflight_bounded_status") is True):
                 values = raw.get_data(picks=[stim])[0].astype(np.int64)
+            epoch_samples = decode_biosemi_status(values)
             changes = _nonzero_status_transition_indices(values)
             events.extend({"onset": repr(int(sample) / raw.info["sfreq"]), "duration": "0",
                            "trial_type": f"Status/{int(values[sample])}", "value": int(values[sample]), "sample": int(sample)}
@@ -213,8 +215,8 @@ def _metadata(raw: mne.io.BaseRaw, target: Path, settings: Mapping, *, source: P
     events.sort(key=lambda item: (item["sample"], item["trial_type"]))
     _tsv(folder / f"{stem}_events.tsv", ("onset", "duration", "trial_type", "value", "sample"), events)
     _json(folder / f"{stem}_events.json", {
-        "trial_type": {"Description": "Original annotation description or explicitly decoded canonical event." if canonical is not None else "Original annotation description or unmasked Status-channel value."},
-        "value": {"Description": "Canonical code under the declared event policy; n/a for original annotation rows." if canonical is not None else "Unmasked recorded Status value; n/a for source annotations."},
+        "trial_type": {"Description": "Original annotation description or explicitly decoded canonical event." if canonical is not None else "Original annotation description or Status trigger input."},
+        "value": {"Description": "Canonical code under the declared event policy; n/a for original annotation rows." if canonical is not None else "Status trigger inputs (bits 0–15) or n/a for source annotations."},
         "sample": {"Description": "Zero-based sample relative to recording start."},
     })
     result = {"annotations": _annotation_identity(raw), "channel_names": raw.ch_names,
@@ -236,6 +238,8 @@ def _metadata(raw: mne.io.BaseRaw, target: Path, settings: Mapping, *, source: P
         result["canonical_events_schema_version"] = evidence["schema_version"]
         result["canonical_events_sha256"] = evidence["sha256"]
         result["mobile_import"] = raw._fpvs_mobile_import
+    elif source.suffix.lower() == ".bdf":
+        result["biosemi_epoch_samples"] = epoch_samples
     return result
 
 
@@ -338,6 +342,8 @@ def _valid_publication(folder: Path, identity: tuple[dict, ...], key: str, *, mo
         layout = _publication_layout(Path(identity[0]["path"]), key)
         if (manifest["subject"], manifest["representation"], manifest["extension"]) != layout[:3]:
             return None
+        if layout[2] == ".bdf" and not mobile and "biosemi_epoch_samples" not in metadata:
+            return None  # Republish older Status tables that included the epoch bit.
         if not _verified_outputs(folder, manifest["outputs"], _required_output_paths(identity, layout, mobile=mobile)):
             return None
         return manifest
@@ -561,6 +567,10 @@ def read_bids_recording(recording: BidsRecording, *, preload: bool | str = False
                     name for name, kind in zip(metadata["channel_names"], metadata["channel_types"], strict=True)
                     if kind == "stim"
                 ] or None
+            else:
+                prefix = metadata.get("biosemi_epoch_samples")
+                if type(prefix) is not int or not 0 <= prefix <= metadata["n_times"]:
+                    raise ValueError("Reimport the BDF to verify BioSemi epoch boundaries.")
         raw = read_raw_bids(recording.bids_path, extra_params=params, verbose=False)
     owns_preload = False
     try:
@@ -616,6 +626,8 @@ def read_bids_recording(recording: BidsRecording, *, preload: bool | str = False
             raw._fpvs_canonical_events = events
             raw._fpvs_canonical_events_sfreq = metadata["canonical_events_sfreq"]
             raw._fpvs_mobile_import = metadata["mobile_import"]
+        elif source_suffix == ".bdf" and prefix:
+            raw._fpvs_biosemi_epoch_samples = prefix
         if include is not None:
             raw.pick([name for name in raw.ch_names if name in include])
         if source_suffix == ".bdf" and preload is not False:

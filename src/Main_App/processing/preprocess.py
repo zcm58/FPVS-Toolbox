@@ -43,6 +43,7 @@ from Main_App.io.recorded_eeg_geometry import (
 from Main_App.io.acquisition_metadata import (
     attach_recording_contract,
     freeze_retained_geometry,
+    prepare_working_triggers,
     resolve_recording_contract,
 )
 from Main_App.io.recording_contract import RecordingContract
@@ -1764,6 +1765,7 @@ def perform_preprocessing(
                 recording_contract=policy,
             )
         params["_fpvs_kurtosis_checkpoint_status"] = "miss" if checkpoint is not None else "disabled"
+        prepare_working_triggers(raw, stim_channel=stim_ch)
         orig_ch_names = list(raw.info["ch_names"])
         orig_sfreq = float(raw.info["sfreq"])
         log_func(

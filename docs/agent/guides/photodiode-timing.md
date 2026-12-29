@@ -63,8 +63,9 @@ crossed the threshold before the recorded trigger.
   that leave room for noise. The delay window includes both endpoints. A
   negative lower bound allows a light change before the marker.
 - BioSemi uses nonzero `Status` changes on the recording's sample grid, including
-  an active code at sample zero. The code includes the low 17 bits used by
-  Toolbox, so a recorder flag can change the number shown. This review supports
+  an active code at sample zero. The 16 trigger inputs give codes 1–65535.
+  A recorder flag at the start leaves codes intact. A resume after a pause
+  stops the review because the gap duration is unknown. This review supports
   classic BDF recordings with a common channel sampling rate. BDF+ and
   mixed-rate channels are outside this workflow.
 - For BrainVision, choose the stimulus marker number (for example, enter

@@ -1,5 +1,6 @@
 """Check native time evidence before BioSemi imports can flatten the samples."""
 
+import csv
 import json
 
 import pytest
@@ -95,6 +96,41 @@ def test_inverted_physical_range_keeps_negative_gain(tmp_path):
     recording = prepare_bids_recording(source, project_root=tmp_path)
     with read_bids_recording(recording) as raw:
         assert raw.get_data(picks=["Fz"])[0, 0] == pytest.approx(-9e-6)
+
+
+def test_epoch_flag_cannot_split_a_held_code_in_bids_or_invalidate_raw_bytes(tmp_path):
+    from Main_App.io.bids_import import prepare_bids_recording, read_bids_recording
+
+    status = [65536, 65591, 55, 0, 65535]
+    source = write_bdf(tmp_path / "start.bdf", variant="BDF", record_onsets=("0",), samples_per_record=5,
+                       signal_values={"Status": [status]})
+    prepared = prepare_bids_recording(source, project_root=tmp_path)
+    assert prepared.header_path.read_bytes() == source.read_bytes()
+    table, = prepared.header_path.parent.glob("*_events.tsv")
+    with table.open(encoding="utf-8", newline="") as stream:
+        entries = [(int(row["sample"]), int(row["value"])) for row in csv.DictReader(stream, delimiter="\t")]
+    assert entries == [(1, 55), (4, 65535)]
+    reused = prepare_bids_recording(source, project_root=tmp_path)
+    assert reused.reused
+    with read_bids_recording(reused) as raw:
+        assert raw.get_data(picks=["Status"])[0].tolist() == status
+    receipt = json.loads(prepared.manifest_path.read_bytes())
+    assert receipt["recording"].pop("biosemi_epoch_samples") == 2
+    prepared.manifest_path.write_text(json.dumps(receipt), encoding="utf-8")
+    with pytest.raises(ValueError, match="Reimport"):
+        read_bids_recording(prepared)
+    assert not prepare_bids_recording(source, project_root=tmp_path).reused
+
+
+@pytest.mark.parametrize("variant", ["BDF", "BDF+C"])
+def test_start_epoch_after_pause_is_not_continuous(tmp_path, variant):
+    from Main_App.io.bids_import import prepare_bids_recording
+
+    values = [[65536, 0, 55, 0], [65591, 65536, 0, 0]]
+    source = write_bdf(tmp_path / "pause.bdf", variant=variant, samples_per_record=4,
+                       signal_values={"Status": values})
+    with pytest.raises(BdfFormatError, match="epoch"):
+        prepare_bids_recording(source, project_root=tmp_path)
 
 
 @pytest.mark.parametrize("missing,params,error", [

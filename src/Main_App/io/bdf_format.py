@@ -21,6 +21,24 @@ class BdfFormatError(ValueError):
     """The source cannot be interpreted without losing format evidence."""
 
 
+def decode_biosemi_status(values, *, initial_epoch: bool = True) -> int:
+    """Strip START EPOCH from a detached MNE Status block and return its prefix length.
+
+    MNE retains 17 bits. Only bits 0–15 carry triggers. A rise of bit 16
+    after recording starts marks a resume with an unknown time gap.
+    """
+    flags = values >= 65536
+    if not flags.any():
+        return 0
+    stop = int(flags.argmin())
+    if flags[stop]:
+        stop = len(values)
+    if not initial_epoch or flags[stop:].any():
+        raise BdfFormatError("New BioSemi epoch after a pause. A continuous recording is required.")
+    values[:stop] -= 65536
+    return stop
+
+
 @dataclass(frozen=True)
 class BdfSignal:
     label: str

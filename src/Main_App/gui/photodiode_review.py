@@ -241,7 +241,7 @@ class PhotodiodeReview(AppDialog):
         self._source = source
         if source is not None:
             is_bdf = source.path.suffix.lower() == ".bdf"
-            self.code_validator.setTop(131071 if is_bdf else 16777215)
+            self.code_validator.setTop(65535 if is_bdf else 16777215)
             self.channel.addItems(source.channels)
             self.channel.setCurrentIndex(-1)
             self.code.addItems([str(code) for code in source.marker_codes])

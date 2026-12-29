@@ -32,6 +32,7 @@ from Main_App.io import load_utils
 from Main_App.io.pipeline_events import canonical_recording_events
 from Main_App.io.acquisition_metadata import (
     configured_channel_limit,
+    event_detection_kwargs,
     resolve_recording_contract,
     source_load_kwargs,
     validate_loaded_geometry,
@@ -529,6 +530,7 @@ def _find_raw_events(raw: Any, *, stim_channel: str) -> tuple[np.ndarray, str]:
             stim_channel=stim_channel,
             shortest_event=1,
             verbose=False,
+            **event_detection_kwargs(raw=raw),
         )
         source = "stim"
     except (RuntimeError, ValueError):

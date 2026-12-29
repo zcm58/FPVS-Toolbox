@@ -11,7 +11,7 @@ import re
 
 import numpy as np
 
-from Main_App.io.bdf_format import _read_header
+from Main_App.io.bdf_format import _read_header, decode_biosemi_status
 from Main_App.io.brain_products import (
     _require_continuous_source, decode_brain_products_events, open_brain_products_recording,
 )
@@ -177,8 +177,7 @@ def _preview_bdf_codes(source: PhotodiodeSource) -> tuple[int, ...]:
             if len(packed) != 3 * count:
                 raise ValueError("The BDF Status preview is incomplete.")
             octets = np.frombuffer(packed, dtype=np.uint8).reshape(-1, 3).astype(np.uint32)
-            # MNE exposes the low 17 bits of a BioSemi Status sample.
-            words = octets[:, 0] | (octets[:, 1] << 8) | ((octets[:, 2] & 1) << 16)
+            words = octets[:, 0] | (octets[:, 1] << 8)
             codes.update(map(int, np.unique(words)))
             remaining -= count
             if not remaining or len(codes) > 128:
@@ -225,8 +224,8 @@ def review_photodiode(
         if expected_source is not None and expected_source != source:
             raise ValueError("The selected recording changed. Inspect it again before review.")
         is_bdf = source.path.suffix.lower() == ".bdf"
-        if is_bdf and marker_code > 131071:
-            raise ValueError("BioSemi BDF uses MNE Status values from 1 to 131071.")
+        if is_bdf and marker_code > 65535:
+            raise ValueError("BioSemi BDF uses trigger input codes from 1 to 65535.")
         match_edges((), (), sfreq=source.sfreq, min_delay_ms=min_delay_ms, max_delay_ms=max_delay_ms)
         markers = [] if is_bdf else decode_brain_products_events(raw, [marker_code])[:, 0].tolist()
         if len(markers) > _MAX_MARKERS:
@@ -251,6 +250,7 @@ def review_photodiode(
         def blocks():
             nonlocal minimum, maximum
             previous = 0
+            initial_epoch = True
             # Multiplexed readers may unpack every channel for a selected slice.
             step = max(1, min(65_536, _MAX_CHANNEL_VALUES // width))
             for start in range(0, source.n_samples, step):
@@ -260,6 +260,7 @@ def review_photodiode(
                     # The Toolbox BIDS Status table retains each nonzero change,
                     # including sample zero. Carry the previous value across reads.
                     status = data[1]
+                    initial_epoch = decode_biosemi_status(status, initial_epoch=initial_epoch) == len(status)
                     active = status == marker_code
                     active[1:] &= status[:-1] != marker_code
                     active[0] &= previous != marker_code

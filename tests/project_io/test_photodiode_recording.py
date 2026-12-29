@@ -29,12 +29,12 @@ def _run(path, channel="Diode", code=4, **opts):
 
 def test_bdf_preview_suggests_only_observed_status_words_and_allows_later_codes(tmp_path):
     records = 32
-    status = [[0xFF0007, 0, 0, 5]] * 30 + [[0, 22, 0, 0]] * 2
+    status = [[0xFF0007, 0, 0, 5]] + [[0xFE0007, 0, 0, 5]] * 29 + [[0, 22, 0, 0]] * 2
     path = write_bdf(tmp_path / "preview.bdf", variant="BDF", eeg_names=("Diode",),
                      samples_per_record=4, record_onsets=tuple(map(str, range(records))),
                      signal_values={"Status": status})
     source = review.inspect_photodiode_source(path, include_marker_codes=True)
-    assert source.marker_codes == (5, 0x10007)
+    assert source.marker_codes == (5, 7)
     assert review.inspect_photodiode_source(path).marker_codes == ()
     late = _run(path, code=22, expected_source=source)
     assert [m.marker_sample for m in late.matches] == [121, 125]

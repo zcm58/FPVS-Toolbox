@@ -235,6 +235,38 @@ def test_generated_hardware_bids_pipeline_and_cache(tmp_path, case, retain_impor
     }, indent=2), encoding="utf-8")
 
 
+@pytest.mark.parametrize("platform", ["biosemi", "biosemi_active_three"])
+def test_epoch_flag_never_supplies_a_trigger_or_consumes_a_downsample_window(tmp_path, platform):
+    from Main_App.processing.kurtosis_review_scan import _find_raw_events
+
+    status = np.zeros(200, dtype=np.int64)
+    status[13:17], status[45], status[52:55], status[125] = 1, 55, 65535, 55
+    status[:54] |= 1 << 16  # START EPOCH falls during a held trigger.
+    legacy = platform == "biosemi"
+    names = [*BIOSEMI64_CHANNELS, "EXG1", "EXG2"] if legacy else ["Fz", "Cz", "Pz", "Oz"]
+    path = write_bdf(tmp_path / "epoch.bdf", variant="BDF", eeg_names=names, samples_per_record=100,
+                     signal_values={"Status": status.reshape(2, 100).tolist()})
+    settings = _settings(path, preload_in_memory=True)
+    settings.update(hardware_platform=platform, high_pass=None, low_pass=None, downsample_rate=25)
+    if legacy:
+        settings.update(electrode_montage="biosemi64", ref_channel1="EXG1", ref_channel2="EXG2")
+    expected = np.array([[13, 0, 1], [45, 0, 55], [52, 0, 65535], [125, 0, 55]])
+    with open_preflight_eeg_file(SimpleNamespace(log=lambda _: None), str(path), acquisition_settings=settings) as raw:
+        np.testing.assert_array_equal(_find_preflight_events(raw, stim_channel="Status")[0], expected)
+        if legacy:
+            np.testing.assert_array_equal(_find_raw_events(raw, stim_channel="Status")[0], expected)
+        working = raw.copy().load_data()
+        processed, _ = perform_preprocessing(
+            working, settings, lambda _: None, str(path), recording_contract=raw._fpvs_recording_contract,
+        )
+        assert processed is not None, settings.get("_fpvs_preprocessing_error")
+        assert processed.info["sfreq"] == 25
+        expected[:, 0] = [3, 11, 13, 31]
+        np.testing.assert_array_equal(_find_preflight_events(processed, stim_channel="Status")[0], expected)
+        np.testing.assert_array_equal(raw.get_data(picks=["Status"])[0], status)
+        processed.close()
+
+
 @pytest.mark.parametrize("variant", ["BDF", "BDF+C"])
 def test_adjacent_repeated_mobile_markers_survive_bids_and_preprocessing(tmp_path, variant):
     codes = [1, 1, 2, 1, 255, *range(1, 256)]
