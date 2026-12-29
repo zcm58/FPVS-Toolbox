@@ -25,7 +25,7 @@ from Main_App.projects.studio_archive import archive_reviewed_result, studio_evi
 from Main_App.projects.studio_handoff import (
     STUDIO_MARKER_DIAGNOSTICS, STUDIO_RECORDER_PLATFORMS, StudioRecordingSelection, studio_recording_selection,
     StudioCadenceDifference, studio_completed_frame_count, studio_visit_cadence_difference,
-    validate_studio_marker_code_map,
+    validate_studio_image_markers, validate_studio_marker_code_map,
 )
 
 FORMAT = "fpvs-study-handoff"
@@ -478,6 +478,7 @@ def review_study(imported, folder: Path, existing=None, *, hardware: str | None 
                         run, event_map[run["condition_name"].strip()], oddball, conditions[run["condition_id"]],
                         visit.get("compiled_refresh_hz"),
                     )
+                    validate_studio_image_markers(source["setups"][setup_id], run)
                 if hardware and platform != hardware:
                     reason = f"Recorded hardware {platform or 'unknown'} differs from project hardware {hardware}"
                 elif selection and existing and not selection.matches(existing.preprocessing):

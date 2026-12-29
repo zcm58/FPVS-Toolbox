@@ -51,6 +51,50 @@ def _set_visit_grid(source, index, hz, step):
     return run
 
 
+@pytest.mark.parametrize("fault", [None, "revision", "failure", "early", "projection", "collision", "boolean count"])
+def test_cohort_checks_full_fixation_log_beside_compact_markers(tmp_path, fault):
+    source = make_source()
+    setup = next(iter(source["setups"].values()))
+    setup["toolbox"]["image_markers"] = {"schema_version": 1, "mode": "standard",
+                                          "fixation_lead_in_code": 101, "base_codes": {}}
+    key = digest(setup)
+    source["setups"] = {key: setup}
+    for visit in source["visits"]:
+        visit["setup_id"] = key
+    run = _set_visit_grid(source, 0, 60, 10)
+    plan = run["planned_markers"]
+    mapping = [{"code": 1, "label": "condition_start"}, {"code": 55, "label": "oddball_onset"}]
+    attempts = [[i + 1, *m, m[0] / 60, "sent"] for i, m in enumerate(plan)]
+    run.update(code_map=mapping, attempted_markers=attempts, planned_event_count=len(plan),
+               sent_events=len(plan), error_events=0)
+    lead = [-120, 101, "fixation_lead_in"]
+    ext = run["image_marker_evidence"] = {
+        "format_version": 2, "analysis_view": "condition_starts_and_oddballs",
+        "code_map": [{"label": lead[2], "code": 101}, *mapping], "planned_markers": [lead, *deepcopy(plan)],
+        "attempted_markers": [[0, *lead, None, "sent"], *deepcopy(attempts)],
+        "planned_event_count": len(plan) + 1, "sent_events": len(plan) + 1, "error_events": 0,
+    }
+    if fault == "revision":
+        ext["format_version"] = 1
+    elif fault == "failure":
+        ext["attempted_markers"][0][-1] = "error"
+    elif fault == "early":
+        ext["planned_markers"][0][0] = ext["attempted_markers"][0][1] = 0
+    elif fault == "projection":
+        ext["planned_markers"][2][0] = ext["attempted_markers"][2][1] = 41
+    elif fault == "collision":
+        ext["planned_markers"][0][1] = ext["attempted_markers"][0][2] = 55
+    elif fault == "boolean count":
+        ext["error_events"] = False
+    imported = write_source(tmp_path, source)
+    (tmp_path / "P001.bdf").write_bytes(b"synthetic")
+    row = review_study(imported, tmp_path).rows[0]
+    if fault is None:
+        assert row.status == "clear"
+    else:
+        assert "marker" in row.problem and row.status != "clear"
+
+
 def test_manually_assigned_visit_stays_an_exception_and_retains_its_reason(tmp_path):
     from Main_App.projects.project import Project
 

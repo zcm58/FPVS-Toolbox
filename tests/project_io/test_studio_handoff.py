@@ -149,7 +149,8 @@ def test_unsupported_scientific_designs_have_specific_errors(handoff, kind):
 
 
 @pytest.mark.parametrize("field,value", [("project_title", "Other"), ("event_map", {"Faces": 2}),
-                                        ("oddball_trigger_code", 88)])
+                                        ("event_map", {"Faces": True}), ("event_map", {"Faces": 1.0}),
+                                        ("oddball_trigger_code", 88), ("oddball_trigger_code", 55.0)])
 def test_redundant_toolbox_summary_cannot_disagree(handoff, field, value):
     handoff["toolbox"] = {field: value}
     with pytest.raises(ValueError, match="conflicts"):
@@ -194,6 +195,90 @@ def test_studio_summary_without_a_marker_log_keeps_the_plan_unbound(handoff):
     run = completed["acquisition_evidence"]["runs"][0]
     run.update(code_map=[], planned_event_count=0, attempted_events=[])
     assert normalize_studio_handoff(handoff) == handoff
+
+
+def test_image_marker_plans_still_have_to_match_without_a_sender_log(handoff):
+    handoff["conditions"][0]["oddball_cycle_repeats_per_sequence"] = 1
+    handoff["toolbox"] = {"image_markers": {"schema_version": 1, "mode": "standard", "fixation_lead_in_code": 101}}
+    completed = _completion(handoff)
+    del completed["acquisition_evidence"]
+    planned = completed["ordered_runs"][0]
+    events = planned["trigger_events"] = [
+        {"frame_index": 0, "code": 1, "label": "condition_start"},
+        {"frame_index": 40, "code": 55, "label": "oddball_onset"},
+    ]
+    planned["image_marker_evidence"] = {
+        "format_version": 2, "analysis_view": "condition_starts_and_oddballs",
+        "trigger_events": [{"frame_index": -120, "code": 101, "label": "fixation_lead_in"}, *deepcopy(events)],
+    }
+    assert normalize_studio_handoff(handoff) == handoff
+    events[-1]["frame_index"] += 1
+    with pytest.raises(ValueError, match="marker"):
+        normalize_studio_handoff(handoff)
+
+
+@pytest.mark.parametrize("fault", [
+    None, "failed", "order", "transport", "count", "projection", "boolean frame", "unknown version",
+    "code map", "missing extension", "missing base", "setup code", "callback", "identity", "missing plan",
+])
+def test_completed_image_markers_must_support_the_analysis_list(handoff, fault):
+    handoff["conditions"][0]["oddball_cycle_repeats_per_sequence"] = 2
+    settings = {"schema_version": 1, "mode": "every_image", "base_codes": {"faces": 20}}
+    handoff["toolbox"] = {"image_markers": settings}
+    completed = _completion(handoff)
+    planned, run = completed["ordered_runs"][0], completed["acquisition_evidence"]["runs"][0]
+    codes = {"condition_start": 1, "base_onset": 20, "oddball_onset": 55}
+    plan = []
+    for i in range(10):
+        role = "condition_start" if not i else "oddball_onset" if (i + 1) % 5 == 0 else "base_onset"
+        plan.append({"frame_index": 10 * i, "code": codes[role], "label": role})
+    attempts = [dict(row, trigger_index=i + 11, backend_name="serial", status="sent", time_s=i / 6)
+                for i, row in enumerate(plan)]
+    mapping = [{"label": k, "code": v} for k, v in codes.items()]
+    full = dict(run, code_map=mapping, attempted_events=attempts, planned_event_count=10)
+    ext = {"format_version": 1, "analysis_view": "condition_starts_and_oddballs",
+           "trigger_events": plan, "acquisition_run": full}
+    planned.update(image_marker_evidence=ext, trigger_events=[dict(plan[i]) for i in (0, 4, 9)])
+    run.update(code_map=mapping[::2], planned_event_count=3, attempted_events=[
+        dict(attempts[i], trigger_index=n + 11) for n, i in enumerate((0, 4, 9))
+    ])
+    if fault is None:
+        assert normalize_studio_handoff(handoff) == handoff
+        return
+    if fault == "failed":
+        attempts[1]["status"] = "error"
+    elif fault == "order":
+        attempts[2]["trigger_index"] -= 1
+    elif fault == "transport":
+        attempts[1]["backend_name"] = "unicorn_udp"
+    elif fault == "count":
+        full["planned_event_count"] = 9
+    elif fault == "projection":
+        plan[4]["frame_index"] = attempts[4]["frame_index"] = 41
+    elif fault == "boolean frame":
+        plan[0]["frame_index"] = False
+    elif fault == "unknown version":
+        ext["format_version"] = True
+    elif fault == "code map":
+        mapping[1]["code"] = 55
+    elif fault == "missing extension":
+        del planned["image_marker_evidence"]
+    elif fault == "missing plan":
+        del planned["trigger_events"]
+    elif fault == "missing base":
+        plan.pop(2)
+        attempts.pop(2)
+        for event in attempts[2:]:
+            event["trigger_index"] -= 1
+        full["planned_event_count"] -= 1
+    elif fault == "setup code":
+        settings["base_codes"]["faces"] = 1
+    elif fault == "callback":
+        attempts[4]["time_s"] += 0.01
+    else:
+        full["run_id"] = "other"
+    with pytest.raises(ValueError, match="marker"):
+        normalize_studio_handoff(handoff)
 
 
 @pytest.mark.parametrize("partial", [

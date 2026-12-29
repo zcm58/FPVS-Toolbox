@@ -15,7 +15,7 @@ from fractions import Fraction
 from math import floor, isfinite
 from typing import Any
 
-from Main_App.io.studio_acquisition_evidence import validate_session_markers
+from Main_App.io.studio_acquisition_evidence import STUDIO_SESSION_MARKERS, validate_session_markers
 from Main_App.projects.hardware import (
     ACTICAP_GACS_64, ACTICAP_GACS_128, BIOSEMI128_MONTAGE, UNICORN_FACTORY_MAPPING_PROFILE,
     confirm_hardware_selection, supported_electrode_montages, unicorn_acquisition_profile,
@@ -519,11 +519,31 @@ def _validate_toolbox_summary(data: Mapping[str, Any]) -> None:
             _text(item.get("name"), "condition.name"): item.get("trigger_code")
             for item in data["conditions"]
         }
-        if summary["event_map"] != event_map:
+        if summary["event_map"] != event_map or any(type(code) is not int for code in summary["event_map"].values()):
             raise ValueError("toolbox.event_map conflicts with the condition trigger map.")
     triggers = _object(data.get("triggers", {}), "triggers")
-    if "oddball_trigger_code" in summary and summary["oddball_trigger_code"] != triggers.get("oddball_trigger_code", 55):
+    if "oddball_trigger_code" in summary and (
+        type(summary["oddball_trigger_code"]) is not int or summary["oddball_trigger_code"] != triggers.get("oddball_trigger_code", 55)
+    ):
         raise ValueError("toolbox.oddball_trigger_code conflicts with triggers.oddball_trigger_code.")
+    if "image_markers" in summary:
+        markers = _object(summary["image_markers"], "toolbox.image_markers")
+        if (type(markers.get("schema_version")) is not int or markers["schema_version"] != 1
+                or markers.get("mode") not in ("standard", "every_image")):
+            raise ValueError("Unsupported Studio image marker settings.")
+        bases = _object(markers.get("base_codes", {}), "image marker base_codes")
+        if not bases.keys() <= {c.get("condition_id") for c in data["conditions"]}:
+            raise ValueError("Studio image marker refers to an unknown condition.")
+        for code in bases.values():
+            _marker_code(code, "Studio base marker")
+        taken = {55, *STUDIO_SESSION_MARKERS, triggers.get("oddball_trigger_code", 55),
+                 *(c.get("trigger_code") for c in data["conditions"])}
+        active = list(bases.values()) if markers["mode"] == "every_image" else []
+        if markers.get("fixation_lead_in_code") is not None:
+            _marker_code(markers["fixation_lead_in_code"], "Studio fixation marker")
+            active.append(markers["fixation_lead_in_code"])
+        if len(set(active)) != len(active) or taken.intersection(active):
+            raise ValueError("Studio image marker codes are shared or reserved.")
 
 
 def _validate_completion(data: Mapping[str, Any], *, strict: bool) -> None:
@@ -552,6 +572,10 @@ def _validate_completion(data: Mapping[str, Any], *, strict: bool) -> None:
     evidence = completed.get("acquisition_evidence")
     if evidence is not None:
         _validate_acquisition_identity(data, completed, _object(evidence, "acquisition_evidence"))
+    elif isinstance(completed.get("ordered_runs"), list):
+        for planned in completed["ordered_runs"]:
+            if isinstance(planned, Mapping) and "image_marker_evidence" in planned:
+                _check_image_plan(planned)
 
 
 def _validate_acquisition_identity(
@@ -630,6 +654,7 @@ def _validate_acquisition_identity(
             actual, expected.get("trigger_events"), recording["effective_backend"],
             conditions[condition_id], (data.get("triggers") or {}).get("oddball_trigger_code", 55),
         )
+        validate_studio_image_markers(data, actual, planned=expected, backend=recording["effective_backend"])
 
 
 def studio_completed_frame_count(
@@ -717,6 +742,138 @@ def _validate_completed_markers(
             if (type(planned.get("frame_index")) is not int or type(planned.get("code")) is not int
                     or (planned["frame_index"], planned["code"], planned.get("label")) != (frame, code, label)):
                 raise ValueError("A Studio marker attempt conflicts with the compiled frame, code or label.")
+
+
+def _image_extension(planned: Mapping, problem: str) -> Mapping:
+    ext = _object(planned["image_marker_evidence"], problem)
+    if (type(ext.get("format_version")) is not int or ext["format_version"] not in (1, 2)
+            or ext.get("analysis_view") != "condition_starts_and_oddballs"):
+        raise ValueError(f"{problem} has an unsupported revision or analysis view.")
+    return ext
+
+
+def _image_event(value: Any, problem: str) -> list:
+    item = _object(value, problem)
+    if type(item.get("frame_index")) is not int or type(item.get("code")) is not int:
+        raise ValueError(f"{problem} requires integer marker frames and codes.")
+    return [item["frame_index"], item["code"], _text(item.get("label"), problem)]
+
+
+def _check_image_plan(planned: Mapping) -> None:
+    """An archived plan can verify its analysis subset without proving any sends."""
+    problem = "Studio image marker schedule"
+    ext = _image_extension(planned, problem)
+    full, sparse = ext.get("trigger_events"), planned.get("trigger_events")
+    if "acquisition_run" in ext or not isinstance(full, list) or not isinstance(sparse, list) or not sparse:
+        raise ValueError(f"{problem} conflicts with the plan-only handoff.")
+    events = [_image_event(event, problem) for event in full]
+    labels = {event[2] for event in events}
+    anchors = [event for event in events if event[2] not in ("base_onset", "fixation_lead_in")]
+    if (("fixation_lead_in" in labels) != (ext["format_version"] == 2)
+            or len(anchors) == len(events) or anchors != [_image_event(item, problem) for item in sparse]):
+        raise ValueError(f"{problem} conflicts with its revision or analysis markers.")
+
+
+def _image_attempts(receipt: Mapping, backend: str | None) -> list:
+    """Use the cohort row layout for both forms of the Studio sender log."""
+    events = receipt.get("attempted_events" if backend else "attempted_markers")
+    if not isinstance(events, list) or not events:
+        raise ValueError("Studio image marker receipt is incomplete.")
+    if not backend:
+        return events
+    rows = []
+    for event in events:
+        if not isinstance(event, dict) or event.get("backend_name") != backend:
+            raise ValueError("Studio image marker has a conflicting transport.")
+        rows.append([event.get(k) for k in ("trigger_index", "frame_index", "code", "label", "time_s", "status")])
+    return rows
+
+
+def validate_studio_image_markers(
+    setup: Mapping, run: Mapping, *, planned: Mapping | None = None, backend: str | None = None,
+) -> None:
+    """Check full sender evidence against the already validated analysis anchors."""
+    settings = (setup.get("toolbox") or {}).get("image_markers") or {}
+    base = settings.get("base_codes", {}).get(run["condition_id"]) if settings.get("mode") == "every_image" else None
+    if planned is None:
+        planned = run  # Cohorts keep the plan and attempts in a single row.
+    problem = f"Studio image marker evidence for {run['run_id']}"
+    every = (setup.get("protocol") or {}).get("oddball_every_n")
+    if "image_marker_evidence" not in planned:
+        if base is not None and (run.get("attempted_events") or run.get("attempted_markers")):
+            # A single two-image cycle has only the condition and oddball codes.
+            if every != 2 or run.get("planned_event_count") != 2:
+                raise ValueError(f"{problem} is missing.")
+        return
+    ext = _image_extension(planned, problem)
+    version = ext["format_version"]
+    if ((version == 1 and base is None) or (version == 2 and not settings.get("fixation_lead_in_code"))
+            or type(every) is not int or every < 2):
+        raise ValueError(f"{problem} conflicts with the setup.")
+    full = _object(ext.get("acquisition_run"), problem) if backend else ext
+    plan = ext.get("trigger_events" if backend else "planned_markers")
+    if backend:
+        studio_completed_frame_count(full.get("completed_frames"), problem)
+        if not planned.get("trigger_events"):
+            raise ValueError(f"{problem} lacks its analysis schedule.")
+        identity = ("run_id", "condition_id", "condition_name", "state", "completed_frames")
+        if any(full.get(k) != run.get(k) for k in identity):
+            raise ValueError(f"{problem} refers to a different run.")
+    rows = _image_attempts(full, backend)
+    anchors = _image_attempts(run, backend)
+    lead = int(version == 2)
+    count = lead + ((len(anchors) - 1) * every if base is not None else len(anchors))
+    if (len(rows) != count or type(full.get("planned_event_count")) is not int or full["planned_event_count"] != count
+            or (not backend and (type(full.get("sent_events")) is not int or full["sent_events"] != count
+                                 or type(full.get("error_events")) is not int or full["error_events"] != 0))):
+        raise ValueError(f"{problem} has incomplete or failed sends.")
+    if (plan is not None or backend or "planned_markers" in planned) and (
+        not isinstance(plan, list) or len(plan) != count
+    ):
+        raise ValueError(f"{problem} has an incomplete schedule.")
+    codes = {"condition_start": anchors[0][2], "oddball_onset": anchors[-1][2]}
+    if base is not None:
+        codes["base_onset"] = base
+    if lead:
+        codes["fixation_lead_in"] = settings["fixation_lead_in_code"]
+    declared = validate_studio_marker_code_map(full.get("code_map"), codes, problem)
+    last_frame, last_time = None, 0.0
+    # Studio renumbers the retained anchors consecutively from the first
+    # non-supplemental index. The full log preserves all original indices.
+    offset = anchors[0][0] - lead
+    retained = 0
+    for i, row in enumerate(rows):
+        if not isinstance(row, list) or len(row) != 6:
+            raise ValueError(f"{problem} has a malformed attempt.")
+        index, frame, code, role, elapsed, status = row
+        position = i - lead
+        if position < 0:
+            expected = "fixation_lead_in"
+        elif position == 0:
+            expected = "condition_start"
+        elif base is not None and (position + 1) % every:
+            expected = "base_onset"
+        else:
+            expected = "oddball_onset"
+        if (type(index) is not int or index < 0 or index != offset + i or status != "sent"
+                or type(frame) is not int or (last_frame is not None and frame <= last_frame)
+                or type(code) is not int or role != expected or role not in declared or code != codes[role]):
+            raise ValueError(f"{problem} has an inconsistent {expected} attempt.")
+        last_frame = frame
+        if elapsed is not None:
+            if (type(elapsed) not in (float, int) or (type(elapsed) is float and not isfinite(elapsed))
+                    or elapsed < last_time):
+                raise ValueError(f"{problem} has an invalid callback time.")
+            last_time = elapsed
+        if plan is not None:
+            item = _image_event(plan[i], problem) if backend else plan[i]
+            if (not isinstance(item, list) or item != [frame, code, role]
+                    or type(item[0]) is not int or type(item[1]) is not int):
+                raise ValueError(f"{problem} conflicts with its schedule.")
+        if role in ("condition_start", "oddball_onset"):
+            if row[1:] != anchors[retained][1:]:
+                raise ValueError(f"{problem} conflicts with the analysis markers.")
+            retained += 1
 
 
 def _recording_backend(value: Any, field: str) -> str:

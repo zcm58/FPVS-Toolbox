@@ -377,6 +377,15 @@ For a historical completed-session summary, Studio can also write an empty
 code map, zero planned events and an empty attempt list together. This records
 no send log. A retained frame schedule alone cannot confirm delivery.
 
+For completed sessions and cohort visits, compare the supplemental
+`image_marker_evidence` with the setup and the shorter analysis list.
+Revision 1 carries base-image events. Revision 2 adds a fixation lead-in
+before frame zero, with or without base-image events. The first base image
+uses the condition code. Check all sends in original order and compare
+the renumbered condition and oddball entries with the analysis anchors.
+A failed supplemental send still needs review. Only the analysis anchors
+define the imported event map.
+
 Studio reserves 58 (early stop) and 59 (linked restart). An optional ordered
 `session_markers` array travels with the acquisition receipt, completed-session
 evidence and whole-study visits. It records sender attempts separately from
