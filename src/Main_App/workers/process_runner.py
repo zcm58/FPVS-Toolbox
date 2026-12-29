@@ -1775,6 +1775,7 @@ def _run_full_pipeline_for_file(
             "stage": "done",
             "elapsed_ms": elapsed_ms,
             "audit": audit_after,
+            "source_revision": source_revision,
             **({"source_sha256_by_file": admitted_hashes} if admitted_hashes is not None else {}),
             "problems": problems,
             "events_info": events_info,

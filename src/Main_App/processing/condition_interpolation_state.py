@@ -12,6 +12,7 @@ from pathlib import Path
 import tempfile
 
 from Main_App.io.atomic_write import replace_with_retry
+from Main_App.io.recording_sources import recording_revision
 from Main_App.projects import project_manifest_transaction
 from Main_App.projects.studio_recording_identity import studio_source_approval, studio_source_approvals
 
@@ -92,7 +93,7 @@ def queue_condition_interpolation_decisions(
         ledger_identity = next((key for key in entries if key.casefold() == identity.casefold()), identity)
         existing_identity = next((key for key in state["requests"] if key.casefold() == identity.casefold()), ledger_identity)
         entry = entries.get(ledger_identity, {})
-        source = {key: entry[key] for key in ("raw_file", "raw_size", "raw_mtime_ns") if key in entry}
+        source = {key: entry[key] for key in ("raw_file", "raw_size", "raw_mtime_ns", "source_revision") if key in entry}
         approved = studio_source_approval(approvals, source["raw_file"]) if source.get("raw_file") else None
         if approved is not None:
             source["source_sha256_by_file"] = entry.get("source_sha256_by_file")
@@ -160,7 +161,8 @@ def _source_is_current(source: Mapping, approvals: Mapping | None = None) -> boo
             if source.get("recording_sources") != companion_identity(path).get("recording_sources"):
                 return False
         stat = path.stat()
-        return stat.st_size == source["raw_size"] and stat.st_mtime_ns == source["raw_mtime_ns"]
+        return (stat.st_size == source["raw_size"] and stat.st_mtime_ns == source["raw_mtime_ns"]
+                and ("source_revision" not in source or source["source_revision"] == recording_revision(path)))
     except (KeyError, TypeError, OSError):
         return False
 

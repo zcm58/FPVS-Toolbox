@@ -4,6 +4,7 @@ from copy import deepcopy
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field, replace
 import json
+import os
 from threading import Event
 from types import SimpleNamespace
 
@@ -15,11 +16,14 @@ from Main_App.processing.condition_electrode_interpolation import CONDITION_INTE
 from Main_App.processing.processing_ledger import load_ledger, save_ledger, raw_file_metadata
 
 
-def _project(tmp_path, identity="P01"):
+def _project(tmp_path, identity="P01", *, revision=False):
     (tmp_path / "project.json").write_text('{"tools": {"other_tool": {"keep": true}}}')
     raw = tmp_path / "recording.bdf"
     raw.write_bytes(b"original source")
     source = raw_file_metadata(raw)
+    if revision:
+        from Main_App.io.recording_sources import recording_revision
+        source["source_revision"] = recording_revision(raw)
     save_ledger(tmp_path, {"entries": {identity: {**source, "processing_fingerprint": "processing-1"}}})
     manifest = json.loads((tmp_path / "project.json").read_text())
     decision = {"decision": state_api.REPAIR_DECISION, "recording_id": identity.upper(),
@@ -110,6 +114,26 @@ def test_nonrepair_decision_does_not_require_repair_qualification(tmp_path):
     assert manifest == before
     with pytest.raises(ValueError, match="not qualified"):
         state_api.queue_condition_interpolation_decisions(manifest, [decision], report)
+
+
+def test_same_size_rewrite_with_restored_timestamp_retires_reviewed_repair(tmp_path):
+    raw, _source, _decision, _report = _project(tmp_path, revision=True)
+    assert state_api.active_condition_interpolation_requests(tmp_path) == {"P01": {"Faces": ["O2"]}}
+    before = raw.stat()
+    raw.write_bytes(b"modified source")
+    assert raw.stat().st_size == before.st_size
+    os.utime(raw, ns=(before.st_atime_ns, before.st_mtime_ns))
+    assert state_api.active_condition_interpolation_requests(tmp_path) == {}
+    requests, warnings = state_api.reconcile_condition_interpolation_sources(tmp_path)
+    assert requests == {} and warnings
+
+
+def test_repair_worker_must_report_the_same_recording_revision(tmp_path):
+    _raw, source, *_ = _project(tmp_path, revision=True)
+    snapshot = {"settings": {}}
+    assert executor._repair_source_matches(snapshot, source, source)
+    assert not executor._repair_source_matches(snapshot, source, {})
+    assert not executor._repair_source_matches(snapshot, source, {"source_revision": []})
 
 
 def test_replaced_raw_retires_old_approval_without_losing_audit(tmp_path):
@@ -280,7 +304,7 @@ class _Plan:
     retained_export_fingerprints: dict = field(default_factory=dict)
 
 
-@pytest.mark.parametrize("concurrent_review", [None, "new_recording", "same_recording"])
+@pytest.mark.parametrize("concurrent_review", [None, "new_recording", "same_recording", "changed_source"])
 def test_failed_repair_retries_without_rewriting_other_condition_and_adopts_normal_receipts(
     tmp_path, monkeypatch, concurrent_review,
 ):
@@ -288,7 +312,7 @@ def test_failed_repair_retries_without_rewriting_other_condition_and_adopts_norm
     from Main_App.processing import recording_condition_outcomes as outcomes_api
     from Main_App.io import condition_data, spectral_data
 
-    _raw, source, decision, report = _project(tmp_path, "p01_visit2")
+    _raw, source, decision, report = _project(tmp_path, "p01_visit2", revision=concurrent_review == "changed_source")
     output = tmp_path / "1 - Excel Data Files"
     output.mkdir()
     faces, objects = output / "Faces.fpvs", output / "Objects.fpvs"
@@ -369,6 +393,11 @@ def test_failed_repair_retries_without_rewriting_other_condition_and_adopts_norm
         faces.write_bytes(b"repaired Faces")
         if len(calls) == 1:
             raise RuntimeError("simulated export interruption")
+        if concurrent_review == "changed_source":
+            before = _raw.stat()
+            _raw.write_bytes(b"modified source")
+            os.utime(_raw, ns=(before.st_atime_ns, before.st_mtime_ns))
+            return {"export_receipts": [receipt("Faces", faces, True)], "source_revision": source["source_revision"]}
         if concurrent_review:
             # A separate writer must be free to accept QC while EEG work runs.
             with ThreadPoolExecutor(max_workers=1) as pool:
@@ -380,6 +409,14 @@ def test_failed_repair_retries_without_rewriting_other_condition_and_adopts_norm
         executor.execute_pending_condition_interpolations(tmp_path)
     assert state_api.load_condition_interpolation_state(tmp_path)["pending"]
     assert (objects.read_bytes(), objects.stat().st_mtime_ns) == untouched
+    if concurrent_review == "changed_source":
+        before = load_ledger(tmp_path)
+        with pytest.raises(ValueError, match="Raw recording no longer matches"):
+            executor.execute_pending_condition_interpolations(tmp_path)
+        assert load_ledger(tmp_path) == before
+        assert state_api.load_condition_interpolation_state(tmp_path)["pending"]
+        assert (objects.read_bytes(), objects.stat().st_mtime_ns) == untouched
+        return
     if concurrent_review:
         with pytest.raises(state_api.ConditionInterpolationStateConflictError, match="preserved"):
             executor.execute_pending_condition_interpolations(tmp_path)

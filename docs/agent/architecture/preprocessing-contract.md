@@ -193,7 +193,8 @@ completion publication; validation threads cannot publish later recordings.
 Normal runs save their snapshot in the background and can supply completed repair
 receipts directly, avoiding a second processing run.
 
-Approvals bind to the reviewed raw path/size/timestamp. Replaced or missing raw
+Approvals bind to the reviewed path, size, timestamp and source revision.
+The repair worker must confirm that revision before publishing results. Replaced or missing raw
 sources retire the old requests into audit history with a warning. Explicit
 condition/recording exclusions suspend repairs without erasing their history;
 missing condition inputs do not silently suspend them. Each repaired condition
@@ -233,7 +234,8 @@ Callers should not depend on private helpers or split-stage internals.
 ## Processing Route
 
 The [oddball-locked waveform tool](../guides/oddball-waveforms.md) requests signed
-run samples through `prepare_waveform_recording`. It shares processing and cache
+run samples through `prepare_waveform_recording`. It checks the recording against
+the review and processing ledger before and after preparation. It shares processing and cache
 validation through the realized target-span and event checks. Its worker then
 reduces individual marker windows and returns to the tool before spectral
 export. The native marker map, approved crop, reviewed repairs and reference
@@ -473,7 +475,15 @@ The key includes the revision of each original recording file. The worker
 checks those revisions again after loading or preprocessing. The cache
 records the revision of every generated FIF part and checks the full list
 on read. Successful cache reads and writes validate electrode geometry once.
-It writes double-precision FIF samples for ordinary and condition-repaired
+
+The processing ledger stores the worker's observed source revision separately
+from the original path, size and modification time. Incremental processing
+compares it when available. Before reusing native results, check both rates,
+the requested and applied references and whether FIR filtering ran. Results
+with analyzed-span receipts but no reference evidence require reprocessing.
+Workbook-only imports retain their historical checks.
+
+The cache writes double-precision FIF samples for ordinary and condition-repaired
 recordings. Older disposable entries miss and rebuild when the recording next
 runs. Existing published outputs retain their normal incremental ledger
 validation through `processing_fingerprint_v13_v3_trigger_alignment`. The

@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from multiprocessing import get_context
 from pathlib import Path
 
+from Main_App.io.recording_sources import recording_revision
 from Main_App.processing.condition_interpolation_snapshot import (
     ConditionInterpolationProcessingRequired,
     load_condition_interpolation_run_snapshot,
@@ -65,7 +66,12 @@ def inventory(root):
             raise ValueError(f"Ambiguous processed condition for {owner}: {w.condition}")
         if any(entry.get(k) != v for k, v in record["raw_file_identity"].items()):
             raise ValueError(f"{owner}: raw recording identity differs from the completed processing ledger.")
+        if ("source_revision" in entry and "source_revision" in record
+                and entry["source_revision"] != record["source_revision"]):
+            raise ValueError(f"{owner}: the review and processed recording differ. Refresh Processing.")
         cells[key] = {**record, "companions": entry.get("recording_sources")}
+        if "source_revision" in entry:
+            cells[key]["source_revision"] = entry["source_revision"]
         channels.update(entry.get("geometry", {}).get("retained_scalp_channels", ()))
     if not cells:
         raise ValueError("Run Processing to prepare reviewed waveform inputs for this project.")
@@ -75,9 +81,9 @@ def inventory(root):
 def source_matches(record):
     source = Path(record["info"]["path"])
     identity = raw_file_metadata(source)
-    if any(identity.get(k) != v for k, v in record["raw_file_identity"].items()) or (
-        record.get("companions") != identity.get("recording_sources")
-    ):
+    if (any(identity.get(k) != v for k, v in record["raw_file_identity"].items())
+            or record.get("companions") != identity.get("recording_sources")
+            or ("source_revision" in record and record["source_revision"] != recording_revision(source))):
         raise ValueError(f"{source.name} has changed since marker review. Refresh Processing.")
     return source
 

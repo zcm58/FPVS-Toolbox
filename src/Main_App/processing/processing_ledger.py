@@ -246,7 +246,12 @@ def _string_list(value: Any) -> list[str]:
 
 def _worker_source_evidence(result: Mapping[str, Any]) -> dict[str, object]:
     hashes = result.get("source_sha256_by_file")
-    return {"source_sha256_by_file": dict(hashes)} if isinstance(hashes, Mapping) and hashes else {}
+    evidence: dict[str, object] = {}
+    if isinstance(hashes, Mapping) and hashes:
+        evidence["source_sha256_by_file"] = dict(hashes)
+    if "source_revision" in result:
+        evidence["source_revision"] = result["source_revision"]
+    return evidence
 
 
 def _export_receipts_payload(
@@ -739,6 +744,17 @@ def raw_file_metadata(file_path: Path) -> dict[str, Any]:
     }
 
 
+def _entry_matches_source(entry: Mapping, metadata: Mapping) -> bool:
+    from Main_App.io.recording_sources import recording_revision
+
+    # Older ledgers have only the legacy fields. Never invent a revision for
+    # a historical run or promote a newly observed file into its receipt.
+    return (
+        all(entry.get(key) == metadata.get(key) for key in ("raw_file", "raw_size", "raw_mtime_ns", "recording_sources"))
+        and ("source_revision" not in entry or entry["source_revision"] == recording_revision(Path(metadata["raw_file"])))
+    )
+
+
 def entry_matches_studio_approval(approvals: Mapping, path: Path, entry: Mapping) -> bool:
     """Require actual worker evidence for decisions made from a Studio recording."""
     if not approvals or (entry.get("status") == "excluded"
@@ -900,13 +916,40 @@ def _preprocessing_qc_required_entries(
         yield identity, entry
 
 
-def _stored_filter_problem(settings: Mapping, entry: Mapping) -> str:
-    from Main_App.processing.temporal_filters import validate_recording_filter
+def _stored_signal_problem(settings: Mapping, entry: Mapping) -> str:
+    from math import isfinite
+    from Main_App.io.acquisition_metadata import resolve_recording_contract
+    from Main_App.processing.onset_epochs import uses_acquired_reference
+    from Main_App.processing.temporal_filters import fir_requested, validate_recording_filter
 
     try:
         validate_recording_filter(settings, entry.get("native_sampling_rate_hz"))
     except (ValueError, TypeError, OverflowError) as exc:
         return f"Review the recording's filter settings: {exc}"
+    native = _float_or_none(entry.get("native_sampling_rate_hz"))
+    observed = _float_or_none(entry.get("analysis_sampling_rate_hz"))
+    if native is not None and observed is not None:
+        requested = _float_or_none(settings.get("downsample_rate", settings.get("downsample")))
+        expected = min(native, requested) if requested else native
+        if observed != expected or expected <= 0 or not isfinite(observed) or not isfinite(native):
+            return "The saved sampling rate does not match the requested processing grid. Run Processing again."
+    # Legacy workbook-only projects have no record of individual signal stages.
+    requires_proof = (
+        "average_reference_applied" in entry
+        or ("fir_applied" in entry and native is not None and observed is not None)
+        or any(receipt.get("source_analysis_span_plan_fingerprint") for receipt in _export_receipts_payload(entry))
+    )
+    if not requires_proof:
+        return ""
+    if native is None or observed is None:
+        return "The saved sampling rates are missing or invalid. Run Processing again."
+    if entry.get("average_reference_applied") is not True:
+        return "The saved result lacks a verified final average reference. Run Processing again."
+    initial = not uses_acquired_reference(settings) and bool(resolve_recording_contract(settings).initial_reference_channels)
+    if entry.get("reference_requested") is not initial or entry.get("ref_applied") is not initial:
+        return "The saved result lacks the selected initial reference. Run Processing again."
+    if entry.get("fir_applied") is not fir_requested(settings):
+        return "The saved result lacks verified FIR filtering. Run Processing again."
     return ""
 
 
@@ -943,7 +986,7 @@ def require_current_preprocessing_qc_settings(
     for identity, entry in _preprocessing_qc_required_entries(
         root, manifest, entries, required_processing_ids,
     ):
-        if entry.get("status") == "completed" and (problem := _stored_filter_problem(manifest.get("preprocessing") or {}, entry)):
+        if entry.get("status") == "completed" and (problem := _stored_signal_problem(manifest.get("preprocessing") or {}, entry)):
             raise PreprocessingQcSettingsChangedError(f"{identity}: {problem}")
         stored = entry.get("preprocessing_qc_settings")
         if stored is None:
@@ -1078,7 +1121,7 @@ def classify_processing_inputs(
             continue
 
         entry_status = str(entry.get("status") or "incomplete")
-        if entry_status == "completed" and (problem := _stored_filter_problem(settings, entry)):
+        if entry_status == "completed" and (problem := _stored_signal_problem(settings, entry)):
             states.append(ProcessingInputState(
                 info=info, participant_id=participant_id, status="changed_settings",
                 reason=problem, expected_outputs=expected_outputs,
@@ -1103,12 +1146,7 @@ def classify_processing_inputs(
             original_settings, scoped_settings[processing_id],
         )
         if entry_status == "excluded":
-            if (
-                entry.get("raw_file") != raw_meta["raw_file"]
-                or entry.get("raw_size") != raw_meta["raw_size"]
-                or entry.get("raw_mtime_ns") != raw_meta["raw_mtime_ns"]
-                or entry.get("recording_sources") != raw_meta.get("recording_sources")
-            ):
+            if not _entry_matches_source(entry, raw_meta):
                 states.append(
                     ProcessingInputState(
                         info=info,
@@ -1294,18 +1332,13 @@ def classify_processing_inputs(
             )
             continue
 
-        if (
-            entry.get("raw_file") != raw_meta["raw_file"]
-            or entry.get("raw_size") != raw_meta["raw_size"]
-            or entry.get("raw_mtime_ns") != raw_meta["raw_mtime_ns"]
-                or entry.get("recording_sources") != raw_meta.get("recording_sources")
-        ):
+        if not _entry_matches_source(entry, raw_meta):
             states.append(
                 ProcessingInputState(
                     info=info,
                     participant_id=participant_id,
                     status="changed_raw",
-                    reason="Raw file path, size, or mtime changed.",
+                    reason="Raw recording or companion identity changed.",
                     expected_outputs=expected_outputs,
                 )
             )
@@ -1521,12 +1554,7 @@ def _state_still_matches_ledger(
     if not entry_matches_studio_approval(approvals, state.info.path, entry):
         return False
     raw_meta = raw_file_metadata(state.info.path)
-    if (
-        entry.get("raw_file") != raw_meta["raw_file"]
-        or entry.get("raw_size") != raw_meta["raw_size"]
-        or entry.get("raw_mtime_ns") != raw_meta["raw_mtime_ns"]
-                or entry.get("recording_sources") != raw_meta.get("recording_sources")
-    ):
+    if not _entry_matches_source(entry, raw_meta):
         return False
 
     if state.status == "excluded":
@@ -2113,6 +2141,9 @@ def record_processing_results(
             "group_id": state.info.group,
             **raw_meta,
             **_worker_source_evidence(result),
+            **{key: audit[key] for key in (
+                "fir_applied", "average_reference_applied", "reference_requested", "ref_applied",
+            ) if key in audit},
             "native_sampling_rate_hz": (audit.get("source_analysis_span_plan") or {}).get("source_grid", {}).get("sfreq_hz"),
             "analysis_sampling_rate_hz": (audit.get("realized_analysis_span_plan") or {}).get("target_grid", {}).get("sfreq_hz"),
             "processing_fingerprint_version": PROCESSING_FINGERPRINT_VERSION,

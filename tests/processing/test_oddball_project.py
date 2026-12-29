@@ -1,6 +1,7 @@
 """Exercise the project index, reviewed native BDF, spawned worker and cache."""
 
 import json
+import os
 from threading import Event
 
 import mne
@@ -17,7 +18,7 @@ from Main_App.workers import process_runner
 from Main_App.processing.preflight_qc_plan import plan_preflight_qc_events
 from Main_App.processing.processing_ledger import raw_file_metadata
 from Main_App.projects import FrequencyProtocol, EXPECTED_CYCLES_SOURCE_MANUAL
-from Tools.Oddball_Waveforms.project import inventory, prepare
+from Tools.Oddball_Waveforms.project import inventory, prepare, source_matches
 from tests.processing.test_kurtosis_review_process_parity import _small_bdf
 from tests.project_io.test_project_dataset_index import _workbook, _write_project
 
@@ -274,3 +275,16 @@ def test_unchanged_metadata_cannot_override_damaged_warm_samples(monkeypatch, tm
     assert regenerated.evidence["preprocessed_cache_status"] == "stored"
     assert prepare().evidence["preprocessed_cache_status"] == "hit"
     np.testing.assert_array_equal(original.total, regenerated.total)
+
+
+def test_same_size_bdf_rewrite_with_restored_mtime_blocks_waveform_replay(tmp_path):
+    path = reviewed_project(tmp_path)
+    record = next(iter(inventory(tmp_path).cells.values()))
+    assert source_matches(record) == path
+    before = path.stat()
+    original = bytearray(path.read_bytes())
+    original[-1] ^= 1
+    path.write_bytes(original)
+    os.utime(path, ns=(before.st_atime_ns, before.st_mtime_ns))
+    with pytest.raises(ValueError, match="changed"):
+        source_matches(record)

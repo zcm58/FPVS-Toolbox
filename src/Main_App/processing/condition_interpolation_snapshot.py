@@ -8,6 +8,7 @@ from dataclasses import asdict
 import json
 from pathlib import Path
 
+from Main_App.io.recording_sources import recording_revision
 from Main_App.processing.condition_interpolation_state import (
     SNAPSHOT_VERSION, ConditionInterpolationPendingError, atomic_json,
     condition_run_snapshot_path, project_processing_identity,
@@ -84,6 +85,7 @@ def persist_condition_interpolation_run_snapshot(project_root, snapshot) -> None
     for record in payload["records"]:
         source = Path(record["info"]["path"]).resolve()
         stat = source.stat()
+        record["source_revision"] = recording_revision(source)
         record["raw_file_identity"] = {
             "raw_file": str(source), "raw_size": stat.st_size, "raw_mtime_ns": stat.st_mtime_ns,
         }

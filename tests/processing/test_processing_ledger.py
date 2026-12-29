@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -2697,3 +2698,89 @@ def test_cleanup_removes_coexisting_anchors_without_reviving_legacy(tmp_path, cl
     assert set(removed) == {native, legacy, *companions}
     assert all(not path.exists() for path in removed)
     assert unrelated.exists()
+
+
+@pytest.mark.parametrize("target,proof,expected", [
+    (256, True, "completed"),
+    (256, False, "changed_settings"),
+    (256, None, "changed_settings"),
+    (512, True, "changed_settings"),
+    (512, None, "changed_settings"),
+])
+def test_incremental_recording_needs_correct_grid_and_final_reference(tmp_path, target, proof, expected):
+    project, info = _project_with_raw(tmp_path)
+    settings = _settings()
+    plan = classify_processing_inputs(project, [info], settings, project.event_map)
+    _write_expected_outputs(plan)
+    audit = {
+        "source_analysis_span_plan": {"source_grid": {"sfreq_hz": 512}},
+        "realized_analysis_span_plan": {"target_grid": {"sfreq_hz": target}},
+        "fir_applied": True,
+    }
+    if proof is not None:
+        audit.update(average_reference_applied=proof, reference_requested=True, ref_applied=True)
+    record_processing_results(
+        project, plan,
+        [{"status": "ok", "geometry": biosemi64_geometry_identity(),
+          "file": str(info.path), "audit": audit}],
+        run_mode="Batch", user_choice="incremental", cancelled=False,
+    )
+    check = classify_processing_inputs(project, [info], settings, project.event_map)
+    assert check.states[0].status == expected
+    if expected != "completed":
+        assert ("sampling" if target == 512 else "reference") in check.states[0].reason
+
+
+@pytest.mark.parametrize("field, value, message", [
+    ("native_sampling_rate_hz", None, "sampling"),
+    ("analysis_sampling_rate_hz", "bad", "sampling"),
+    ("reference_requested", False, "initial reference"),
+    ("reference_requested", 1, "initial reference"),
+    ("ref_applied", False, "initial reference"),
+    ("fir_applied", False, "FIR"),
+])
+def test_incomplete_recording_evidence_blocks_reuse_and_release(tmp_path, field, value, message):
+    settings = _settings()
+    project, info = _project_with_raw(tmp_path, preprocessing=settings)
+    plan = classify_processing_inputs(project, [info], settings, project.event_map)
+    _write_expected_outputs(plan)
+    audit = {
+        "source_analysis_span_plan": {"source_grid": {"sfreq_hz": 512}},
+        "realized_analysis_span_plan": {"target_grid": {"sfreq_hz": 256}},
+        "fir_applied": True, "average_reference_applied": True,
+        "reference_requested": True, "ref_applied": True,
+    }
+    record_processing_results(
+        project, plan, [{"status": "ok", "file": str(info.path), "audit": audit,
+                         "geometry": biosemi64_geometry_identity()}],
+        run_mode="Batch", user_choice="incremental", cancelled=False,
+    )
+    verify = processing_ledger_module.require_current_preprocessing_qc_settings
+    verify(project.project_root, required_processing_ids=("P01",))
+    ledger = ledger_store.load_ledger(project.project_root)
+    ledger["entries"]["P01"][field] = value
+    save_ledger(project.project_root, ledger)
+    state, = classify_processing_inputs(project, [info], settings, project.event_map).states
+    assert state.status == "changed_settings" and message in state.reason
+    with pytest.raises(processing_ledger_module.PreprocessingQcSettingsChangedError, match=message):
+        verify(project.project_root, required_processing_ids=("P01",))
+
+
+def test_recorded_source_revision_invalidates_incremental_reuse_after_same_stat_rewrite(tmp_path):
+    from Main_App.io.recording_sources import recording_revision
+
+    project, info = _project_with_raw(tmp_path)
+    settings = _settings()
+    plan = classify_processing_inputs(project, [info], settings, project.event_map)
+    _write_expected_outputs(plan)
+    record_processing_results(
+        project, plan,
+        [{"status": "ok", "geometry": biosemi64_geometry_identity(), "file": str(info.path),
+          "source_revision": recording_revision(info.path), "audit": {"fir_applied": True}}],
+        run_mode="Batch", user_choice="incremental", cancelled=False,
+    )
+    assert classify_processing_inputs(project, [info], settings, project.event_map).states[0].status == "completed"
+    before = info.path.stat()
+    info.path.write_bytes(b"new")
+    os.utime(info.path, ns=(before.st_atime_ns, before.st_mtime_ns))
+    assert classify_processing_inputs(project, [info], settings, project.event_map).states[0].status == "changed_raw"

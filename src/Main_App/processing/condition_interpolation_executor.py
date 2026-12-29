@@ -11,6 +11,7 @@ from queue import SimpleQueue
 
 import psutil
 
+from Main_App.io.recording_sources import recording_revision
 from Main_App.processing.condition_interpolation_state import (
     SNAPSHOT_VERSION as SNAPSHOT_VERSION,
     ConditionInterpolationPendingError, artifact_identity,
@@ -204,8 +205,11 @@ def execute_pending_condition_interpolations(project_root, *, log_func=None) -> 
             raise ConditionInterpolationProcessingRequired(
                 f"The reviewed inputs for {identity} differ from its approved Studio source. Run Processing again."
             )
-        stat = Path(raw["raw_file"]).stat()
-        if stat.st_size != raw["raw_size"] or stat.st_mtime_ns != raw["raw_mtime_ns"]:
+        path = Path(raw["raw_file"])
+        stat = path.stat()
+        revision = recording_revision(path)
+        if (stat.st_size != raw["raw_size"] or stat.st_mtime_ns != raw["raw_mtime_ns"]
+                or any("source_revision" in item and item["source_revision"] != revision for item in (record, entry))):
             raise ConditionInterpolationProcessingRequired(f"The source recording changed for {identity}. Run Processing again.")
     # Persist intent before any output changes. Errors/cancellation leave it pending.
     for identity in needed:
@@ -245,7 +249,7 @@ def execute_pending_condition_interpolations(project_root, *, log_func=None) -> 
         result = _run_recording(root, snapshot, records[identity.casefold()], {identity: active}, log_func=log)
         if not _repair_source_matches(snapshot, state["source_identities"].get(identity, {}), result):
             raise ConditionInterpolationProcessingRequired(
-                f"The repair did not attest the approved Studio recording for {identity}. Run Processing again."
+                f"The repair did not verify the approved recording for {identity}. Run Processing again."
             )
         receipts = result.get("export_receipts") or result.get("audit", {}).get("export_receipts") or []
         if not _receipts_match_requests(receipts, active, expected):
@@ -273,9 +277,9 @@ def execute_pending_condition_interpolations(project_root, *, log_func=None) -> 
             if key in result:
                 entry[key] = result[key]
         ledger[RECORDING_CONDITION_OUTCOME_LEDGER_KEY] = {**outcomes.to_payload(), "reconciliation_status": "complete"}
-        save_ledger(root, ledger)
         _complete_receipts(root, identity, state, expected, receipts,
                            records[identity.casefold()]["raw_file_identity"])
+        save_ledger(root, ledger)
         save_condition_interpolation_state(root, state, expected_state=baseline)
         baseline = deepcopy(state)
     return True
@@ -284,6 +288,8 @@ def execute_pending_condition_interpolations(project_root, *, log_func=None) -> 
 def _repair_source_matches(snapshot, source, evidence) -> bool:
     approved = source.get("source_sha256_by_file")
     if not source.get("raw_file"):
+        return False
+    if "source_revision" in source and evidence.get("source_revision") != source["source_revision"]:
         return False
     saved = studio_source_approval(snapshot["settings"].get(STUDIO_SOURCE_APPROVALS_KEY), source["raw_file"])
     return saved == approved and (approved is None or evidence.get("source_sha256_by_file") == approved)
@@ -311,7 +317,9 @@ def _complete_receipts(root, identity, state, expected, receipts, raw):
 
     raw_path = Path(raw["raw_file"])
     stat = raw_path.stat()
-    if stat.st_size != raw["raw_size"] or stat.st_mtime_ns != raw["raw_mtime_ns"]:
+    source = state["source_identities"][identity]
+    if (stat.st_size != raw["raw_size"] or stat.st_mtime_ns != raw["raw_mtime_ns"]
+            or ("source_revision" in source and source["source_revision"] != recording_revision(raw_path))):
         raise ValueError("Raw recording no longer matches the completed repair.")
     state["completed"][identity] = {
         "request_fingerprint": request_fingerprint(state["requests"][identity]),
