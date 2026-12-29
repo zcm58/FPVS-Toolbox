@@ -568,6 +568,68 @@ def _validate_toolbox_summary(data: Mapping[str, Any]) -> None:
             raise ValueError("Studio image marker codes are shared or reserved.")
 
 
+def validate_studio_run_order(
+    runs: list, summary: Mapping, *, check_positions: bool = False,
+) -> None:
+    """Reconcile saved block order and repeated presentations without replaying the RNG."""
+    summary = _object(summary, "Studio session randomization")
+    blocks = summary.get("block_orders", [])
+    if not isinstance(blocks, list) or any(not isinstance(block, list) or not block for block in blocks):
+        raise ValueError("Invalid Studio block order.")
+    if blocks or summary.get("ordering_policy") is not None:
+        if not blocks or sum(map(len, blocks)) != len(runs):
+            raise ValueError("Studio block order and completed run count disagree.")
+        position = 0
+        for block_index, block in enumerate(blocks):
+            for within, condition in enumerate(block):
+                run = _object(runs[position], "Studio completed run")
+                expected = {"global_order_index": position, "block_index": block_index,
+                            "index_within_block": within}
+                if _text(condition, "Studio block condition") != run.get("condition_id") or (
+                    check_positions and any(type(run.get(k)) is not int or run[k] != v for k, v in expected.items())
+                ):
+                    raise ValueError(f"Studio run {position + 1} conflicts with the saved block order.")
+                position += 1
+
+    seeds = summary.get("randomization_seeds")
+    if any(summary.get("randomization_" + key) is not None for key in ("seeds", "mode", "modes", "algorithm_version")):
+        seeds = _object(seeds, "Studio randomization seeds")
+        if (not {"condition_order_seed", "stimulus_seed", "fixation_seed"} <= seeds.keys()
+                or type(summary.get("session_seed")) is not int or summary["session_seed"] != seeds["condition_order_seed"]
+                or type(summary.get("randomization_algorithm_version")) is not int
+                or summary.get("randomization_mode") not in ("fixed", "new")
+                or any(type(value) is not int or value < 0 for value in seeds.values())):
+            raise ValueError("Studio session randomization or its seeds are inconsistent.")
+    last = {}
+    for entry in runs:
+        run = _object(entry, "Studio completed run")
+        number = run.get("presentation_number")
+        if run.get("randomization") is not None or seeds is not None:
+            randomization = _object(run.get("randomization"), "Studio run randomization")
+            index = randomization.get("condition_presentation_index")
+            _positive_int(index, "Studio randomized presentation index")
+            if number is not None and number != index:
+                raise ValueError("Studio presentation number conflicts with the randomized run.")
+            number = index
+            if seeds is not None and (
+                any(randomization.get(key) != summary.get("randomization_" + key)
+                    for key in ("seeds", "mode", "modes", "algorithm_version"))
+                or type(randomization.get("algorithm_version")) is not int
+                or any(type(value) is not int for value in randomization["seeds"].values())
+                or type(run.get("random_seed")) is not int
+                or type(randomization.get("stimulus_order_seed")) is not int
+                or randomization["stimulus_order_seed"] != run["random_seed"]
+            ):
+                raise ValueError("Studio run randomization conflicts with the saved session seeds.")
+        if number is not None:
+            _positive_int(number, "Studio presentation number")
+            condition = _text(run.get("condition_id"), "Studio run condition")
+            # Continuations and recovered runs retain their original occurrence numbers.
+            if condition in last and number != last[condition] + 1:
+                raise ValueError("Studio presentation numbers must be consecutive within each condition.")
+            last[condition] = number
+
+
 def _validate_completion(data: Mapping[str, Any], *, strict: bool) -> None:
     completed = data.get("completed_session")
     if strict and (data["kind"] == "completed_session") != (completed is not None):
@@ -591,6 +653,10 @@ def _validate_completion(data: Mapping[str, Any], *, strict: bool) -> None:
             _text(electrode, "completed_session.manual_removed_electrodes entry")
         if completed.get("participant_number") is None:
             raise ValueError("Completed removed electrodes require the Studio participant_number.")
+    runs = completed.get("ordered_runs", [])
+    if not isinstance(runs, list):
+        raise ValueError("Studio completed_session.ordered_runs must be an array.")
+    validate_studio_run_order(runs, completed, check_positions=strict)
     evidence = completed.get("acquisition_evidence")
     if evidence is not None:
         _validate_acquisition_identity(data, completed, _object(evidence, "acquisition_evidence"))
@@ -613,7 +679,7 @@ def _validate_acquisition_identity(
     if evidence.get("project_id") != project.get("project_id") or not evidence.get("project_id"):
         raise ValueError("Studio acquisition evidence belongs to a different project.")
     for field in ("session_id", "execution_id", "participant_number", "participant_session_number"):
-        if completed.get(field) != evidence.get(field):
+        if type(completed.get(field)) is not type(evidence.get(field)) or completed.get(field) != evidence.get(field):
             raise ValueError(f"Studio acquisition evidence conflicts with completed_session.{field}.")
     for field in ("session_id", "execution_id", "participant_number"):
         _text(evidence.get(field), f"acquisition_evidence.{field}")

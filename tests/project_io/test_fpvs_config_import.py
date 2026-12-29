@@ -852,7 +852,11 @@ def test_compiled_studio_cadence_uses_completed_refresh_and_reports_partial_run_
     payload["display"]["preferred_refresh_hz"] = 60.0
     completed = payload["completed_session"]
     first_run = completed["ordered_runs"][0]
-    second_run = {**first_run, "run_id": "run-without-schedule", "trigger_events": []}
+    completed["ordering_policy"] = "randomized_blocks"
+    completed["block_orders"].append([first_run["condition_id"]])
+    second_run = {**first_run, "run_id": "run-without-schedule", "trigger_events": [],
+                  "block_index": 1, "global_order_index": 1,
+                  "randomization": {**first_run["randomization"], "condition_presentation_index": 2}}
     completed["ordered_runs"].append(second_run)
     evidence_runs = completed["acquisition_evidence"]["runs"]
     evidence_runs.append({**evidence_runs[0], "run_id": second_run["run_id"]})
@@ -889,6 +893,7 @@ def test_completed_studio_cadence_requires_matching_planned_frames(tmp_path, iss
         run["trigger_events"][2]["code"] = 56
     else:
         run["condition_id"] = "unknown"
+        payload["completed_session"]["block_orders"] = [["unknown"]]
     payload["display"]["preferred_refresh_hz"] = 60.0
     source.write_text(json.dumps(payload), encoding="utf-8")
 

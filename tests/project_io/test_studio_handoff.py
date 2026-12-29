@@ -176,6 +176,34 @@ def _completion(handoff):
     return completed
 
 
+@pytest.mark.parametrize("change", [
+    "condition", "position", "boolean", "missing", "truncated", "structure", "visit_bool",
+])
+def test_completed_run_order_must_agree_with_saved_blocks(handoff, change):
+    completed = _completion(handoff)
+    completed.update(block_orders=[["faces"]], ordering_policy="pooled_no_adjacent")
+    run = completed["ordered_runs"][0]
+    run.update(global_order_index=0, block_index=0, index_within_block=0)
+    normalize_studio_handoff(handoff)
+    if change == "condition":
+        completed["block_orders"] = [["other"]]
+    elif change == "position":
+        run["index_within_block"] = 1
+    elif change == "boolean":
+        run["block_index"] = False
+    elif change == "missing":
+        del completed["block_orders"]
+    elif change == "truncated":
+        completed["block_orders"].append(["faces"])
+    elif change == "structure":
+        completed["block_orders"] = ["faces"]
+    else:
+        completed["participant_session_number"] = 1
+        completed["acquisition_evidence"]["participant_session_number"] = True
+    with pytest.raises(ValueError, match="block|participant_session_number"):
+        normalize_studio_handoff(handoff)
+
+
 @pytest.mark.parametrize("electrodes", [None, [], ["Oz", "P9"]])
 def test_completed_identity_and_electrode_states_are_preserved_unbound(handoff, electrodes):
     completed = _completion(handoff)

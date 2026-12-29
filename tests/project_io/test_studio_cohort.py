@@ -38,6 +38,50 @@ def write_source(tmp, source):
     return read_fpvs_config(dest)
 
 
+@pytest.mark.parametrize("change", [
+    None, "block", "short", "duplicate", "gap", "index", "seed", "boolean", "missing seeds",
+])
+def test_visit_reconciles_block_order_and_retained_presentation_numbers(tmp_path, change):
+    source = make_source()
+    visit = source["visits"][0]
+    visit["session_id"] = "continuation-2"
+    run = visit["runs"][0]
+    seeds = {"condition_order_seed": 4, "stimulus_seed": 7, "fixation_seed": 10}
+    meta = visit["session_randomization"] = {
+        "ordering_policy": "randomized_blocks", "block_orders": [[run["condition_id"]]] * 2,
+        "session_seed": 4, "randomization_mode": "new", "randomization_algorithm_version": 1,
+        "randomization_seeds": seeds,
+    }
+    runs = visit["runs"]
+    runs.append(dict(run, run_id="next"))
+    for index, entry in enumerate(runs, 3):
+        entry.update(presentation_number=index, random_seed=index + 8, randomization={
+            "condition_presentation_index": index, "stimulus_order_seed": index + 8,
+            "mode": "new", "algorithm_version": 1, "seeds": dict(seeds),
+        })
+    if change == "block":
+        meta["block_orders"][0] = ["wrong"]
+    elif change == "short":
+        runs.pop()
+    elif change == "duplicate":
+        runs[1]["presentation_number"] = runs[1]["randomization"]["condition_presentation_index"] = 3
+    elif change == "gap":
+        runs[1]["presentation_number"] = runs[1]["randomization"]["condition_presentation_index"] = 5
+    elif change == "index":
+        runs[0]["presentation_number"] = 2
+    elif change == "seed":
+        runs[1]["randomization"]["seeds"]["fixation_seed"] += 1
+    elif change == "boolean":
+        runs[1]["randomization"]["algorithm_version"] = True
+    elif change == "missing seeds":
+        del meta["randomization_seeds"]
+    (tmp_path / "P001.bdf").write_bytes(b"synthetic")
+    row = review_study(write_source(tmp_path, source), tmp_path).rows[0]
+    assert row.status == ("exception" if change else "clear")
+    if change:
+        assert "Studio" in row.problem
+
+
 def _set_visit_grid(source, index, hz, step):
     visit = source["visits"][index]
     visit["compiled_refresh_hz"] = hz

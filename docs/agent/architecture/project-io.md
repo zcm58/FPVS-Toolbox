@@ -520,6 +520,14 @@ cohort. Review resolves each shared setup per recorder. On revision, only
 an exact match to an older Unicorn approval on the 256 Hz grid permits
 updating its automatic window. Manual cycle choices remain in force.
 Changing an existing project's cap requires an explicit decision.
+
+For both completed sessions and whole-study visits, compare any saved block
+order with the observed condition sequence. Completed session positions are
+zero-based. When randomization evidence is present, reconcile the run seeds
+and per-condition occurrence numbers with the session. A continuation can
+start above presentation one. Repeated presentations remain consecutive
+within each condition. Older handoffs may omit these fields.
+
 Each completed run needs a condition ID and matching name from its captured
 setup. When the roster includes planned markers, attempts, counts or a code
 map, review checks them against that run's own condition and oddball codes
