@@ -118,7 +118,8 @@ def test_create_project_from_fpvs_config_saves_toolbox_project(tmp_path) -> None
     )
 
 
-def test_create_project_from_fpvs_config_seeds_manual_removed_electrodes(tmp_path) -> None:
+@pytest.mark.parametrize("platform", [None, "biosemi", "biosemi_active_three", "brain_products"])
+def test_create_project_from_fpvs_config_seeds_manual_removed_electrodes(tmp_path, platform) -> None:
     config_path = tmp_path / "project.fpvsconfig"
     _write_fpvs_config(config_path)
     payload = json.loads(config_path.read_text(encoding="utf-8"))
@@ -128,7 +129,7 @@ def test_create_project_from_fpvs_config_seeds_manual_removed_electrodes(tmp_pat
     }
     config_path.write_text(json.dumps(payload), encoding="utf-8")
 
-    project = create_project_from_fpvs_config(tmp_path / "projects", config_path)
+    project = create_project_from_fpvs_config(tmp_path / "projects", config_path, confirmed_platform=platform)
 
     assert project.preprocessing["removed_electrode_detection_mode"] == "off"
     assert project.preprocessing["auto_detect_removed_electrodes"] is False
@@ -697,6 +698,40 @@ def test_real_studio_producer_fixture_creates_toolbox_project(tmp_path, filename
         assert saved["handoff"]["completed_session"] == source_payload["completed_session"]
         assert receipt["completed_session_review"]["manual_removed_electrodes"] == ["P9", "P10"]
         assert project.preprocessing["manual_removed_electrodes"] == {}
+
+
+@pytest.mark.parametrize("platform", ["unicorn", "biosemi"])
+def test_direct_import_without_cap_keeps_recorder_unconfirmed(tmp_path, platform):
+    from Main_App.projects.hardware import require_hardware_ready, resolve_hardware
+
+    config = STUDIO_FIXTURES / f"v2-completed-{platform}.fpvsconfig"
+    project = create_project_from_fpvs_config(tmp_path / "projects", config)
+    settings = project.preprocessing
+    choice = resolve_hardware(settings)
+    assert choice.platform == platform and not choice.confirmed and choice.source == "fpvs_studio_import"
+    assert settings["downsample"] == project.frequency_protocol.analysis_window.target_sampling_rate_hz
+    assert settings["electrode_mapping_profile"] == "anatomical_labels"
+    with pytest.raises(ValueError, match="Confirm"):
+        require_hardware_ready(settings)
+
+
+@pytest.mark.parametrize("declared", [True, False])
+@pytest.mark.parametrize("electrodes", [[], ["Oz"]])
+def test_unicorn_import_cannot_discard_requested_removals(tmp_path, declared, electrodes):
+    config = tmp_path / "setup.fpvsconfig"
+    payload = _write_current_studio_config(config)
+    if declared:
+        payload["recording"] = {"recording_backend": "unicorn_udp"}
+    payload["manual_removed_electrodes"] = {"003": electrodes}
+    config.write_text(json.dumps(payload), encoding="utf-8")
+    root = tmp_path / "projects"
+    if electrodes:
+        with pytest.raises(FPVSConfigImportError, match="Unicorn.*eight"):
+            create_project_from_fpvs_config(root, config, confirmed_platform="unicorn")
+        assert not list(root.rglob("project.json"))
+    else:
+        project = create_project_from_fpvs_config(root, config, confirmed_platform="unicorn")
+        assert not project.preprocessing[MANUAL_REMOVED_ELECTRODES_ENABLED_KEY]
 
 
 def test_real_studio_frequency_fixture_reports_scientific_limit(tmp_path):

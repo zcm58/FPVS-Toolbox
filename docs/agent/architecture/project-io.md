@@ -363,6 +363,10 @@ recorder, montage, decoder, reference policy and versions, even if the
 cap field is missing. Studio uses the sample-wise Unicorn decoder and the
 [factory channel order](https://github.com/gtec-neurotechnology/unicorn-suite-hybrid-black-user-manual/blob/main/UnicornHybridBlack.md).
 Historical files without a cap keep the manual hardware-selection workflow.
+Direct imports without that confirmation retain the declared recorder as
+unconfirmed until review. Legacy participant removal lists apply after
+hardware selection. A nonempty list conflicts with Unicorn's required
+eight channels and stops import. Completed-session notes remain review only.
 Readers that strictly validate older field sets require an update to accept
 a declaration. [Built-in cap templates](eeg-loading-contract.md#built-in-cap-templates)
 

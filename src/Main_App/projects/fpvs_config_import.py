@@ -26,7 +26,7 @@ from Main_App.processing.removed_electrode_detection import (
     parse_electrode_list,
 )
 from Main_App.projects.project import Project
-from Main_App.projects.hardware import confirm_hardware_selection
+from Main_App.projects.hardware import confirm_hardware_selection, hardware_evidence
 from Main_App.projects.grouping import GroupConfigurationError, is_windows_device_name, validate_condition_output_names
 from Main_App.projects.frequency_protocol import (
     EXPECTED_CYCLES_SOURCE_FPVS_STUDIO_IMPORT,
@@ -248,6 +248,12 @@ def _create_imported_project(
     settings = new_project_preprocessing_settings()
     if imported.recording_selection:
         settings = imported.recording_selection.apply(settings)
+    elif confirmed_platform is not None:
+        settings = confirm_hardware_selection(settings, confirmed_platform, confirmed_change=True)
+    elif imported.declared_recording_platform:
+        evidence = hardware_evidence(imported.declared_recording_platform, source="fpvs_studio_import")
+        settings = confirm_hardware_selection(settings, evidence.platform, confirmed_change=True, source=evidence.source)
+        settings["hardware_confirmed"] = evidence.confirmed
     project = Project.load(
         project_root,
         manifest={"preprocessing": settings},
@@ -261,7 +267,12 @@ def _create_imported_project(
             source=ODDBALL_MARKER_SOURCE_FPVS_STUDIO_IMPORT,
         )
     project.update_frequency_protocol(imported_protocol)
-    if imported.manual_removed_electrodes:
+    if settings.get("hardware_platform") == "unicorn":
+        if any(imported.manual_removed_electrodes.values()):
+            raise FPVSConfigImportError(
+                "Unicorn processing requires all eight scalp channels. Check the removed electrodes in the Studio export."
+            )
+    elif imported.manual_removed_electrodes:
         project.confirm_removed_electrode_detection_choice(
             REMOVED_ELECTRODE_DETECTION_MODE_MANUAL,
             source=REMOVED_ELECTRODE_DETECTION_CHOICE_SOURCE_FPVS_STUDIO_IMPORT,
@@ -273,10 +284,6 @@ def _create_imported_project(
                 "manual_removed_electrodes": imported.manual_removed_electrodes,
             }
         )
-    if confirmed_platform is not None and imported.recording_selection is None:
-        project.update_preprocessing(confirm_hardware_selection(
-            project.preprocessing, confirmed_platform, confirmed_change=True,
-        ))
     if input_folder is not None:
         project.input_folder = input_folder
     if imported.provenance.get("format") == "fpvs-study-handoff":
