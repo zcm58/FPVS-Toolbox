@@ -9,6 +9,7 @@ from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
 from fractions import Fraction
 import hashlib
+from itertools import chain
 import json
 import math
 import os
@@ -75,7 +76,7 @@ def marker_integer(value: Any, field_name: str) -> int:
     """Keep signed sample origins and integer-valued event codes exact."""
     try:
         number = int(value)
-    except (TypeError, ValueError, OverflowError) as exc:
+    except (TypeError, ValueError, OverflowError, np.ma.MaskError) as exc:
         raise MarkerIntegrityError(f"{field_name} must be an integer.") from exc
     if isinstance(value, (bool, np.bool_)) or number != value:
         raise MarkerIntegrityError(f"{field_name} must be an integer.")
@@ -102,13 +103,36 @@ def _fraction_text(value: Fraction) -> str:
     return str(value.numerator) if value.denominator == 1 else str(value)
 
 
-def _normalized_events(events: np.ndarray) -> np.ndarray:
-    array = np.asarray(events)
-    if array.size == 0:
+def marker_event_rows(events: np.ndarray, *, exact_columns: bool = False) -> np.ndarray:
+    """Validate event triples before sorting or matching them on either sample grid."""
+    if type(events) is np.ndarray:
+        array = events
+    elif (isinstance(events, (list, tuple)) and set(map(type, events)) <= {list, tuple}
+          and set(map(len, events)) == {3}):
+        # Keep plain triples uncoerced. Numeric promotion can turn True into
+        # code 1 or round a large integer sample through float64.
+        array = np.fromiter(chain.from_iterable(events), dtype=object, count=3 * len(events)).reshape(-1, 3)
+    else:
+        wrapped = np.ma.asarray(events, dtype=None if isinstance(events, np.ndarray) else object)
+        if np.ma.is_masked(wrapped):
+            raise MarkerIntegrityError("Marker samples and codes must be unmasked integers.")
+        array = wrapped.data
+    if array.size == 0 and (not exact_columns or array.shape == (0, 3)):
         return np.empty((0, 3), dtype=np.int64)
-    if array.ndim != 2 or array.shape[1] < 3:
+    if array.ndim != 2 or array.shape[1] < 3 or (exact_columns and array.shape[1] != 3):
         raise MarkerIntegrityError("events must have shape (n_events, 3).")
     values = array[:, :3]
+    if values.dtype.kind == "O" and not isinstance(events, np.ndarray):
+        try:
+            if set(map(type, values.ravel())) == {int}:
+                values = values.astype(np.int64)
+            else:
+                values = np.fromiter(
+                    (marker_integer(value, "Marker sample or code") for value in values.flat),
+                    dtype=np.int64, count=values.size,
+                ).reshape(values.shape)
+        except OverflowError as exc:
+            raise MarkerIntegrityError("Marker samples and codes exceed the signed 64-bit integer range.") from exc
     # Never let truncation or wraparound turn a different event into a reviewed sample/code.
     if values.dtype.kind != "i":
         if values.dtype.kind not in "uf" or (values.dtype.kind == "f" and (
@@ -118,9 +142,13 @@ def _normalized_events(events: np.ndarray) -> np.ndarray:
         bounds = np.iinfo(np.int64)
         if int(values.min()) < bounds.min or int(values.max()) > bounds.max:
             raise MarkerIntegrityError("Marker samples and codes exceed the signed 64-bit integer range.")
-    normalized = np.asarray(values, dtype=np.int64)
+    return np.asarray(values, dtype=np.int64)
+
+
+def _normalized_events(events: np.ndarray) -> np.ndarray:
+    normalized = marker_event_rows(events)
     order = np.argsort(normalized[:, 0], kind="stable")
-    return np.ascontiguousarray(normalized[order])
+    return normalized.take(order, axis=0)
 
 
 def _event_digest(events: np.ndarray) -> str:

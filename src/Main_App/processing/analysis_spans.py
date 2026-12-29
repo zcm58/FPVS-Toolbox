@@ -18,6 +18,7 @@ import numpy as np
 
 from Main_App.processing.marker_integrity import (
     MarkerIntegrityError,
+    marker_event_rows,
     marker_recording_identity,
     validate_approved_event_plan,
 )
@@ -748,16 +749,11 @@ def validate_target_analysis_span_markers(
         != _fingerprint(_without_fingerprint(target_plan))
     ):
         raise AnalysisSpanPlanError("Realized analysis-span plan is missing or stale.")
-    event_array = np.asarray(events)
-    if event_array.ndim != 2 or event_array.shape[1] != 3:
-        raise AnalysisSpanPlanError("Target marker events must have shape (n, 3).")
-    marker_starts = {
-        (
-            _integer(row[0], field_name="target_marker_sample"),
-            _integer(row[2], field_name="target_marker_code"),
-        )
-        for row in event_array
-    }
+    try:
+        event_array = marker_event_rows(events, exact_columns=True)
+    except MarkerIntegrityError as exc:
+        raise AnalysisSpanPlanError(f"Invalid target marker events: {exc}") from exc
+    marker_starts = set(zip(event_array[:, 0], event_array[:, 2], strict=True))
     for span in _sequence_of_mappings(target_plan.get("spans"), field_name="target spans"):
         marker_code = _integer(
             span.get("oddball_marker_code"), field_name="oddball_marker_code"

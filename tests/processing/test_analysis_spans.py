@@ -637,6 +637,14 @@ def test_target_marker_validation_requires_exact_project_code_and_sample() -> No
     )
     assert target_plan["spans"][0]["oddball_marker_code"] == 55
     validate_target_analysis_span_markers(target_plan, np.asarray([[55, 0, 55]]))
+    for events in (
+        np.ma.array([[55, 0, 55]], mask=[[False, False, True]]),
+        [[55, 0, 55], [70, 0, True]],
+        [[55, 0, 55], [70, 0, 2**63]],
+        np.asarray([[55, 0, 55, 90]]),
+    ):
+        with pytest.raises(AnalysisSpanPlanError, match="integer|shape"):
+            validate_target_analysis_span_markers(target_plan, events)
     for events in (np.asarray([[55, 0, 54]]), np.asarray([[56, 0, 55]])):
         with pytest.raises(AnalysisSpanPlanError, match="was not shifted"):
             validate_target_analysis_span_markers(target_plan, events)

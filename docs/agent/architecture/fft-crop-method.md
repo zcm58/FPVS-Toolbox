@@ -104,8 +104,9 @@ for that condition are treated as oddball events. The normal runner uses the
 project's declared code or condition map and the reviewed marker plan. Base
 image and fixation markers do not determine the oddball code. The compatibility
 helper accepts an explicit code or mapping and defaults to global code `55`.
-Preflight and approval checks require finite integer event rows within the
-signed 64-bit range before sorting and comparing the sample and code pairs.
+Preflight, approval and resampled marker checks require unmasked integer
+events within the signed 64-bit range. A Boolean cannot represent a code
+or sample. Validate the original values before combining numeric types.
 The saved event count, event digest and occurrence records must agree with
 the current recording. Approved span boundaries are integer samples.
 

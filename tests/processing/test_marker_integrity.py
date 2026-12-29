@@ -1118,20 +1118,39 @@ def test_runner_rejects_conflicting_preflight_sample_grid(key, value):
         )
 
 
-@pytest.mark.parametrize("column,value", [(0, 10.5), (2, 55.5), (0, np.nan), (2, np.inf), (0, 2**63)])
+@pytest.mark.parametrize("column,value", [
+    (0, 10.5), (2, 55.5), (0, np.nan), (2, np.inf), (0, 2**63),
+    (2, True), (2, np.bool_(True)), (2, np.ma.masked),
+])
 def test_noninteger_marker_evidence_cannot_reuse_an_approved_plan(column, value):
     protocol = _protocol()
     original = _events([10, 16, 22, 28, 34])
     options = dict(event_map={"Faces": 1}, n_times=60)
     plan = plan_preflight_qc_events(events=original, sfreq=12, frequency_protocol=protocol, **options)
-    events = original.astype(np.uint64 if value == 2**63 else float)
-    events[1, column] = value
+    if value is np.ma.masked:
+        events = np.ma.array(original, mask=False)
+        events.mask[1, column] = True
+    elif isinstance(value, (bool, np.bool_)):
+        events = original.tolist()
+        events[0][column] = value
+    else:
+        events = original.astype(np.uint64 if value == 2**63 else float)
+        events[1, column] = value
     with pytest.raises(MarkerIntegrityError, match="integer"):
         plan_preflight_qc_events(events=events, sfreq=12, frequency_protocol=protocol, **options)
     with pytest.raises(MarkerIntegrityError, match="integer"):
         validate_approved_event_plan(
             event_plan_payload=plan.to_payload(), events=events, sampling_rate_hz=12, protocol=protocol, **options,
         )
+
+
+def test_mixed_numeric_rows_keep_exact_signed_samples_before_conversion():
+    sample = 2**53 + 1
+    expected = marker_module.marker_event_digest(np.array([[sample, 0, 55]], dtype=np.int64))
+    assert marker_module.marker_event_digest([[sample, 0.0, 55]]) == expected
+    for rows in ([[-2**63 - 1, 0.0, 55]], [[0, 0, np.ma.masked]], [np.ma.array([0, 0, 55], mask=[0, 0, 1])]):
+        with pytest.raises(MarkerIntegrityError, match="integer"):
+            marker_module.marker_event_digest(rows)
 
 
 def test_exactly_integral_event_values_preserve_marker_identity():
