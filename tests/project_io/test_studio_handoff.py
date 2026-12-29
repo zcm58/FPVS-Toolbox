@@ -220,12 +220,14 @@ def test_image_marker_plans_still_have_to_match_without_a_sender_log(handoff):
 @pytest.mark.parametrize("fault", [
     None, "failed", "order", "transport", "count", "projection", "boolean frame", "unknown version",
     "code map", "missing extension", "missing base", "setup code", "callback", "identity", "missing plan",
+    "shifted base",
 ])
 def test_completed_image_markers_must_support_the_analysis_list(handoff, fault):
     handoff["conditions"][0]["oddball_cycle_repeats_per_sequence"] = 2
     settings = {"schema_version": 1, "mode": "every_image", "base_codes": {"faces": 20}}
     handoff["toolbox"] = {"image_markers": settings}
     completed = _completion(handoff)
+    completed["refresh_hz"] = 60.02
     planned, run = completed["ordered_runs"][0], completed["acquisition_evidence"]["runs"][0]
     codes = {"condition_start": 1, "base_onset": 20, "oddball_onset": 55}
     plan = []
@@ -255,6 +257,8 @@ def test_completed_image_markers_must_support_the_analysis_list(handoff, fault):
         full["planned_event_count"] = 9
     elif fault == "projection":
         plan[4]["frame_index"] = attempts[4]["frame_index"] = 41
+    elif fault == "shifted base":
+        plan[1]["frame_index"] = attempts[1]["frame_index"] = 11
     elif fault == "boolean frame":
         plan[0]["frame_index"] = False
     elif fault == "unknown version":

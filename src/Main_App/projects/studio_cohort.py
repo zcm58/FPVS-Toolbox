@@ -478,7 +478,10 @@ def review_study(imported, folder: Path, existing=None, *, hardware: str | None 
                         run, event_map[run["condition_name"].strip()], oddball, conditions[run["condition_id"]],
                         visit.get("compiled_refresh_hz"),
                     )
-                    validate_studio_image_markers(source["setups"][setup_id], run)
+                    validate_studio_image_markers(
+                        source["setups"][setup_id], run, conditions[run["condition_id"]],
+                        compiled_refresh=visit.get("compiled_refresh_hz"),
+                    )
                 if hardware and platform != hardware:
                     reason = f"Recorded hardware {platform or 'unknown'} differs from project hardware {hardware}"
                 elif selection and existing and not selection.matches(existing.preprocessing):

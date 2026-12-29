@@ -422,8 +422,12 @@ refresh yields an estimated frame schedule. For a completed run with an identifi
 condition and regular compiled oddball events, the importer derives its planned
 base and oddball rates from the compiled refresh and event frame spacing. For
 example, 60.02 Hz across 10 frames per stimulus and 50 frames per oddball gives
-6.002 and 1.2004 Hz. A completed run with inadequate or inconsistent schedule
-evidence has no inferred cadence. In cohort review, an otherwise clear match
+6.002 and 1.2004 Hz. A plan alone with inadequate or inconsistent schedule
+evidence has no inferred cadence. When the sender log and compiled clock
+are available, check oddball and base-image positions independently of
+the stored plan. The final stimulus must fit in full. A contradictory
+frame count, image period or duty cycle blocks a single-session import
+or marks that visit for review. In cohort review, an otherwise clear match
 stays visible with **Check timing** when the recorded frame plan gives
 different rates from the requested FFT targets. Select it to compare the
 base and oddball rates. The details count verified runs if only some have

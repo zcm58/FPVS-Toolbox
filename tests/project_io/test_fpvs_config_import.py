@@ -227,7 +227,8 @@ def test_nonportable_project_title_keeps_its_original_display_name(tmp_path, tit
 
 @pytest.mark.parametrize("problem", ["failed", "transport", "duplicate_index", "missing", "frame", "wrong_plan_code",
                                      "boolean_code", "code_map", "shortened_run", "coincident", "clock_reversal", "late_start",
-                                     "zero_frames", "negative_frames", "boolean_frames", "after_end"])
+                                     "zero_frames", "negative_frames", "boolean_frames", "after_end",
+                                     "moved_both", "changed_rate", "short_tail"])
 def test_contradictory_marker_evidence_cannot_create_a_completed_project(tmp_path, problem):
     source = tmp_path / "completed.fpvsconfig"
     payload = json.loads((STUDIO_FIXTURES / "v2-completed-biosemi.fpvsconfig").read_bytes())
@@ -245,6 +246,12 @@ def test_contradictory_marker_evidence_cannot_create_a_completed_project(tmp_pat
         attempts.pop(4)
     elif problem == "frame":
         attempts[2]["frame_index"] += 1
+    elif problem == "moved_both":
+        attempts[2]["frame_index"] = planned[2]["frame_index"] = 91
+    elif problem == "changed_rate":
+        payload["protocol"]["base_hz"] = 1.5
+    elif problem == "short_tail":
+        run["completed_frames"] = attempts[-1]["frame_index"] + 1
     elif problem == "coincident":
         attempts[1]["frame_index"] = planned[1]["frame_index"] = 0
     elif problem == "late_start":
@@ -681,6 +688,26 @@ def test_studio_export_selects_processing_montage_on_reopen(tmp_path, filename, 
     assert saved["hardware_platform"] == platform
     assert saved["electrode_montage"] == montage
     assert resolve_recording_contract(saved).montage_id == montage
+
+
+@pytest.mark.parametrize("base, step", [(3.24, 18), (4.44, 13), (1.08, 55)])
+def test_studio_refresh_uses_the_producers_half_frame_decision(tmp_path, base, step):
+    source = tmp_path / "half-frame.fpvsconfig"
+    payload = json.loads((STUDIO_FIXTURES / "v2-completed-unicorn-60-02.fpvsconfig").read_bytes())
+    payload["protocol"]["base_hz"] = base
+    completed = payload["completed_session"]
+    completed["refresh_hz"] = payload["display"]["preferred_refresh_hz"] = 59.94
+    plan = completed["ordered_runs"][0]["trigger_events"]
+    actual = completed["acquisition_evidence"]["runs"][0]
+    for i, (event, sent) in enumerate(zip(plan[1:], actual["attempted_events"][1:], strict=True), 1):
+        sent["frame_index"] = event["frame_index"] = (i * 5 - 1) * step
+    actual["completed_frames"] = (len(plan) - 1) * 5 * step
+    source.write_text(json.dumps(payload), encoding="utf-8")
+    imported = read_fpvs_config(source)
+    cadence = imported.presentation_cadence
+    assert float(imported.frequency_protocol.presentation_rate_hz) == base
+    assert cadence["configured_schedule"]["frames_per_stimulus"] == step
+    assert cadence["compiled_runs"][0]["frames_per_stimulus"] == step
 
 
 def test_compiled_studio_cadence_is_retained_separately_from_fft_protocol(tmp_path):

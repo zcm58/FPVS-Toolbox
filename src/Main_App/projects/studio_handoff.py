@@ -12,7 +12,7 @@ from collections.abc import Mapping
 from copy import deepcopy
 from dataclasses import dataclass
 from fractions import Fraction
-from math import floor, isfinite
+from math import floor, isclose, isfinite
 from typing import Any
 
 from Main_App.io.studio_acquisition_evidence import STUDIO_SESSION_MARKERS, validate_session_markers
@@ -362,12 +362,16 @@ def _optional_cadence_rate(value: Any) -> Fraction | None:
 
 
 def _studio_frames_per_stimulus(refresh: Fraction, base: Fraction) -> int | None:
-    # Match Studio's rounding for its native regular stream. A shorter
-    # requested period cannot show one complete stimulus on this display.
-    ratio = refresh / base
-    if ratio < 1 - Fraction(1, 1_000_000):
+    # Studio's frame_validation.frames_per_stimulus divides binary floats
+    # before rounding. At 59.94 / 3.24 the compiler produces 18 frames.
+    # Only the display calculation uses this convention, never the FFT grid.
+    try:
+        ratio = float(refresh) / float(base)
+    except (OverflowError, ZeroDivisionError):
         return None
-    return floor(ratio + Fraction(1, 2))
+    if not isfinite(ratio) or (ratio < 1 and not isclose(ratio, 1, abs_tol=1e-6)):
+        return None
+    return floor(ratio + 0.5)
 
 
 def _cadence_for_frames(refresh: Fraction, frames: int, every: int) -> dict[str, Any]:
@@ -654,7 +658,10 @@ def _validate_acquisition_identity(
             actual, expected.get("trigger_events"), recording["effective_backend"],
             conditions[condition_id], (data.get("triggers") or {}).get("oddball_trigger_code", 55),
         )
-        validate_studio_image_markers(data, actual, planned=expected, backend=recording["effective_backend"])
+        validate_studio_image_markers(
+            data, actual, conditions[condition_id], compiled_refresh=completed.get("refresh_hz"),
+            planned=expected, backend=recording["effective_backend"],
+        )
 
 
 def studio_completed_frame_count(
@@ -789,10 +796,53 @@ def _image_attempts(receipt: Mapping, backend: str | None) -> list:
     return rows
 
 
+def _recorded_image_step(setup, run, condition, refresh, backend) -> int | None:
+    """Compare actual submissions with Studio's whole-frame clock, independently of the planned list."""
+    attempts = run.get("attempted_events" if backend else "attempted_markers")
+    protocol = setup.get("protocol")
+    if not attempts or not protocol:
+        return None  # A plan or historical summary alone cannot establish a send.
+    display = {} if backend else run.get("display") or {}
+    if refresh is None:
+        refresh = display.get("refresh_hz")
+    problem = f"Studio marker evidence for {run['condition_name']} ({run['run_id']})"
+    step = display.get("frames_per_stimulus")
+    if "frames_per_stimulus" in display:
+        _positive_int(step, f"{problem} frames_per_stimulus")
+    if refresh is not None:
+        expected = _studio_frames_per_stimulus(_rate(refresh, problem), _rate(protocol.get("base_hz"), problem))
+        if expected is None or (step is not None and step != expected):
+            raise ValueError(f"{problem} disagrees with the compiled refresh and base rate.")
+        step = expected
+    if step is None:
+        return None
+    every = protocol.get("oddball_every_n")
+    _positive_int(every, f"{problem} oddball_every_n")
+    limit = studio_completed_frame_count(run.get("completed_frames"), problem, planned=display.get("total_frames"))
+    if limit is not None and limit != (len(attempts) - 1) * every * step:
+        raise ValueError(f"{problem} does not cover the full stimulus stream.")
+    for n, event in enumerate(attempts):
+        if n and (event["frame_index"] if backend else event[1]) != (n * every - 1) * step:
+            raise ValueError(f"{problem} places an oddball outside the compiled stimulus grid.")
+    mode = condition.get("duty_cycle_mode", display.get("duty_cycle_mode"))
+    if mode is not None:
+        on = step // 2 if mode == "blank_50" else step
+        if (display.get("duty_cycle_mode", mode) != mode or (mode == "blank_50" and step % 2)
+                or (mode == "sinusoidal" and step < 4)
+                or any(type(display.get(k, n)) is not int or display.get(k, n) != n
+                       for k, n in (("on_frames", on), ("off_frames", step - on)))
+                or type(display.get("duty_cycle", 1)) not in (int, float)
+                or display.get("duty_cycle", on / step) != on / step):
+            raise ValueError(f"{problem} conflicts with the captured duty cycle.")
+    return step
+
+
 def validate_studio_image_markers(
-    setup: Mapping, run: Mapping, *, planned: Mapping | None = None, backend: str | None = None,
+    setup: Mapping, run: Mapping, condition: Mapping, *, compiled_refresh: Any,
+    planned: Mapping | None = None, backend: str | None = None,
 ) -> None:
     """Check full sender evidence against the already validated analysis anchors."""
+    step = _recorded_image_step(setup, run, condition, compiled_refresh, backend)
     settings = (setup.get("toolbox") or {}).get("image_markers") or {}
     base = settings.get("base_codes", {}).get(run["condition_id"]) if settings.get("mode") == "every_image" else None
     if planned is None:
@@ -857,6 +907,7 @@ def validate_studio_image_markers(
             expected = "oddball_onset"
         if (type(index) is not int or index < 0 or index != offset + i or status != "sent"
                 or type(frame) is not int or (last_frame is not None and frame <= last_frame)
+                or (base is not None and position >= 0 and step is not None and frame != position * step)
                 or type(code) is not int or role != expected or role not in declared or code != codes[role]):
             raise ValueError(f"{problem} has an inconsistent {expected} attempt.")
         last_frame = frame

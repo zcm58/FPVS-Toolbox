@@ -353,7 +353,9 @@ def test_one_physical_signal_cannot_be_selected_twice_even_under_different_names
                                    "out-of-order send", "missing index", "wrong code map", "truncated run",
                                    "short frame count", "zero frames", "boolean frames", "invalid total", "late start",
                                    "marker after end", "wrong refresh", "invalid refresh", "invalid visit rate",
-                                   "interrupted", "not_started", "bad attempt", "bad presentation", "clean"])
+                                   "interrupted", "not_started", "bad attempt", "bad presentation", "clean",
+                                   "shift both", "truncated last image", "wrong step", "boolean step",
+                                   "wrong on frames", "wrong duty", "wrong off frames", "wrong mode"])
 def test_each_cohort_run_must_agree_with_its_own_condition_and_recorded_sends(tmp_path, fault):
     source = make_source()
     setup = next(iter(source["setups"].values()))
@@ -367,7 +369,7 @@ def test_each_cohort_run_must_agree_with_its_own_condition_and_recorded_sends(tm
     runs = source["visits"][0]["runs"]
     runs.append(dict(runs[0], run_id="run-2", condition_name="Faces", condition_id="faces"))
     for code, run in enumerate(runs, start=1):
-        markers = [[0, code, "condition_start"], *[[10 * n, 55, "oddball_onset"] for n in range(1, 13)]]
+        markers = [[0, code, "condition_start"], *[[50 * n - 10, 55, "oddball_onset"] for n in range(1, 13)]]
         # Studio keeps session-wide trigger indices and permits missing callback times.
         offset = 0 if code == 1 else 13
         run.update(planned_markers=markers, attempted_markers=[[offset + n, *m, n * 0.2 if n else None, "sent"]
@@ -376,7 +378,9 @@ def test_each_cohort_run_must_agree_with_its_own_condition_and_recorded_sends(tm
                    planned_event_count=len(markers), sent_events=len(markers), error_events=0)
     # A saved target may differ from the compiled rate. Only compare as-run evidence.
     source["visits"][0].update(compiled_refresh_hz=60.02, display={"refresh_hz": 60})
-    runs[1].update(completed_frames=130, display={"total_frames": 130, "refresh_hz": 60.02},
+    runs[1].update(completed_frames=600, display={"total_frames": 600, "refresh_hz": 60.02,
+                   "frames_per_stimulus": 10, "duty_cycle_mode": "continuous", "on_frames": 10,
+                   "off_frames": 0, "duty_cycle": 1.0},
                    completion_status="completed", presentation_number=1, attempt_number=2)
     if fault == "short frame count":
         runs[1]["completed_frames"] -= 1
@@ -387,7 +391,23 @@ def test_each_cohort_run_must_agree_with_its_own_condition_and_recorded_sends(tm
     elif fault == "invalid total":
         runs[1]["display"]["total_frames"] = -1
     elif fault == "marker after end":
-        runs[1]["planned_markers"][-1][0] = runs[1]["attempted_markers"][-1][1] = 130
+        runs[1]["planned_markers"][-1][0] = runs[1]["attempted_markers"][-1][1] = 600
+    elif fault == "shift both":
+        runs[1]["planned_markers"][1][0] = runs[1]["attempted_markers"][1][1] = 41
+    elif fault == "truncated last image":
+        runs[1]["completed_frames"] = runs[1]["display"]["total_frames"] = 599
+    elif fault == "wrong step":
+        runs[1]["display"]["frames_per_stimulus"] = 9
+    elif fault == "boolean step":
+        runs[1]["display"]["frames_per_stimulus"] = True
+    elif fault == "wrong on frames":
+        runs[1]["display"]["on_frames"] = 9
+    elif fault == "wrong off frames":
+        runs[1]["display"]["off_frames"] = False
+    elif fault == "wrong duty":
+        runs[1]["display"]["duty_cycle"] = True
+    elif fault == "wrong mode":
+        runs[1]["display"]["duty_cycle_mode"] = "sinusoidal"
     elif fault == "wrong refresh":
         runs[1]["display"]["refresh_hz"] = 60
     elif fault == "invalid refresh":
