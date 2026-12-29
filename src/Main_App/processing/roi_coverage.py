@@ -2076,14 +2076,15 @@ def require_current_final_release(
         load_recording_condition_outcomes,
     )
     from Main_App.processing.raw_registration_state import (
-        require_registered_raw_processing_complete,
+        require_registered_raw_processing_complete, require_studio_scope,
     )
 
     root = _resolved_project_root(project_root)
-    require_registered_raw_processing_complete(root)
+    manifest = require_registered_raw_processing_complete(root)
     cache_key = (str(root), str(expected_decision_fingerprint))
     cached = cached_validation("final_release", cache_key)
     if cached is not CACHE_MISS:
+        require_studio_scope(manifest, cached[0])
         return cached
     scoped = validation_scope_active()
     ledger_files = (
@@ -2101,6 +2102,7 @@ def require_current_final_release(
         raise RoiCoverageGateError(
             "QC-20 final release requires a current recording-condition output ledger."
         )
+    require_studio_scope(manifest, outcomes)
     try:
         require_current_preprocessing_qc_settings(
             root, ledger=ledger,

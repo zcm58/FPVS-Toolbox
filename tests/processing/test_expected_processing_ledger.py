@@ -1284,6 +1284,54 @@ def test_successive_incremental_additions_keep_the_origin_of_each_export(tmp_pat
     assert [cell.export_receipt for cell in final.cells[:2]] == [cell.export_receipt for cell in middle.cells]
 
 
+def test_studio_subset_reconciles_only_the_retained_visit_without_rewriting_exports(tmp_path):
+    from Main_App.processing.incremental_recording_plan import RetainedStudioBatch
+    from Main_App.processing.processing_ledger import load_ledger
+    from Main_App.processing.recording_condition_outcomes import load_recording_condition_outcomes
+    from Main_App.projects.studio_cohort import StudioVisitOrder
+
+    project, matrix, first, markers = _incremental_fixture(tmp_path, "repeated")
+    old, added = matrix.states
+    both = build_expected_recording_condition_plan(
+        processing_plan=matrix, frequency_protocol=_protocol(), event_map=project.event_map,
+        approved_event_plans={added.processing_id: markers}, prior_ledger=load_ledger(tmp_path),
+    )
+    save_expected_recording_condition_plan(tmp_path, both)
+    _publish_incremental_record(project, matrix, both, added)
+    ledger = load_ledger(tmp_path)
+    visit = StudioVisitOrder("a" * 64, (1,))
+    ledger["entries"][old.processing_id]["studio_visit_sha256"] = visit.evidence_sha256
+    save_ledger(tmp_path, ledger)
+    cohort = {
+        "versions": ["v1"], "previous_processing_run": both.run_id, "raw_folder": str(tmp_path),
+        "visits": {
+            "one": {"decision": "matched", "recording_id": old.processing_id, "raw_file": old.info.path.name,
+                    "protocol_version_id": "v1", "evidence_sha256": visit.evidence_sha256},
+            "two": {"decision": "awaiting_eeg"},
+        },
+    }
+    path = tmp_path / "project.json"
+    manifest = json.loads(path.read_bytes())
+    manifest.setdefault("tools", {})["studio_cohort"] = cohort
+    project.manifest = manifest
+    path.write_text(json.dumps(manifest), encoding="utf-8")
+    retained = replace(old, info=replace(old.info, studio_order=visit))
+    batch = RetainedStudioBatch(replace(matrix, states=(retained,)), {"frequency_protocol": _protocol()}, project.event_map)
+    original = {s.expected_outputs[0]: s.expected_outputs[0].read_bytes() for s in matrix.states}
+    with pytest.raises(ValueError, match="roster"):
+        replace(batch, plan=matrix).prepare(project)
+    assert load_ledger(tmp_path) == ledger
+    batch.prepare(project)
+    after = load_ledger(tmp_path)
+    reviewed = load_recording_condition_outcomes(after)
+    assert reviewed.is_pre_review_ready and reviewed.expected_plan_run_id != both.run_id
+    cell, = reviewed.cells
+    assert cell.processing_id == old.processing_id and cell.export_receipt["run_id"] == first.run_id
+    assert all(p.read_bytes() == data for p, data in original.items())
+    batch.prepare(project)
+    assert load_ledger(tmp_path) == after
+
+
 def test_new_explicit_condition_exclusion_cannot_reuse_previous_written_cell(tmp_path):
     from Main_App.processing.processing_ledger import load_ledger
     from Main_App.processing.recording_condition_outcomes import CELL_BLOCKED, CELL_EXCLUDED, load_recording_condition_outcomes
@@ -1550,7 +1598,9 @@ def test_studio_registration_skips_source_proof_only_for_planned_exclusions(tmp_
     raw = recording.raw_file_identity
     key = recording.processing_id
     manifest["tools"]["studio_cohort"] = {
-        "versions": ["v1"], "visits": {"visit": {
+        "versions": ["v1"], "visits": {"other": {
+            "decision": "matched", "recording_id": plan.recordings[0].processing_id, "protocol_version_id": "v1",
+        }, "visit": {
             "decision": "matched", "recording_id": key, "protocol_version_id": "v1",
             "file_identity": [raw["raw_size"], raw["raw_mtime_ns"]],
         }},
@@ -1561,6 +1611,44 @@ def test_studio_registration_skips_source_proof_only_for_planned_exclusions(tmp_
     else:
         with pytest.raises(RawRegistrationPendingError, match="Studio"):
             require_registered_raw_processing_complete(tmp_path, manifest=manifest, ledger=ledger)
+
+
+def test_smaller_studio_cohort_never_releases_a_previous_superset(tmp_path):
+    from Main_App.processing.raw_registration_state import (
+        RawRegistrationPendingError, record_registered_raw_processing_completion, require_registered_raw_processing_complete,
+    )
+    from Main_App.processing.roi_coverage import require_current_final_release
+
+    manifest, plan, outcomes, ledger = _registration_fixture(tmp_path, repeated=True, exclude=True)
+    visits = {}
+    for row in plan.recordings:
+        raw = row.raw_file_identity
+        visits[row.processing_id] = {
+            "decision": "matched", "recording_id": row.processing_id, "protocol_version_id": "v1",
+            "file_identity": [raw["raw_size"], raw["raw_mtime_ns"]],
+        }
+        ledger["entries"][row.processing_id] = {"status": "excluded", "exclusion_reason": "manual_recording_exclusion"}
+    save_ledger(tmp_path, ledger)
+    state = manifest["tools"]["studio_cohort"] = {"versions": ["v1"], "visits": visits}
+    path = tmp_path / "project.json"
+    path.write_text(json.dumps(manifest), encoding="utf-8")
+    assert record_registered_raw_processing_completion(tmp_path)
+    completed = json.loads(path.read_bytes())
+    key = plan.recordings[0].processing_id
+    for doc in (manifest, completed):
+        doc["tools"]["studio_cohort"]["visits"][key]["decision"] = "awaiting_eeg"
+        path.write_text(json.dumps(doc), encoding="utf-8")
+        with pytest.raises(RawRegistrationPendingError, match="reviewed Studio cohort"):
+            require_current_final_release(tmp_path, expected_decision_fingerprint="prior")
+        with pytest.raises(RawRegistrationPendingError, match="reviewed Studio cohort"):
+            require_registered_raw_processing_complete(tmp_path, ledger=ledger, outcome_ledger=outcomes)
+    path.write_text(json.dumps(manifest), encoding="utf-8")
+    with pytest.raises(RawRegistrationPendingError, match="reviewed Studio cohort"):
+        record_registered_raw_processing_completion(tmp_path)
+    visits[key]["decision"] = "matched"
+    state["previous_processing_run"] = plan.run_id
+    with pytest.raises(RawRegistrationPendingError, match="reviewed Studio cohort"):
+        require_registered_raw_processing_complete(tmp_path, manifest=manifest, ledger=ledger, outcome_ledger=outcomes)
 
 
 def test_registration_metadata_accounting_does_not_weaken_normal_artifact_release(tmp_path):

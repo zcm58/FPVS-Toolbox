@@ -31,6 +31,7 @@ class PostProcessingPipelineWorker(QObject):
         selection_metadata: Mapping[str, object] | None = None,
         previous_selection_fingerprint: str | None = None,
         provisional_cache: Any | None = None,
+        retained_batch: Any | None = None,
     ) -> None:
         super().__init__()
         self._pipeline = PostProcessingPipeline(
@@ -39,6 +40,7 @@ class PostProcessingPipelineWorker(QObject):
             selection_metadata=selection_metadata,
             previous_selection_fingerprint=previous_selection_fingerprint,
             provisional_cache=provisional_cache,
+            retained_batch=retained_batch,
             progress_callback=self.progress.emit,
             phase_progress_callback=self.phase_progress.emit,
             log_callback=self.log_message.emit,

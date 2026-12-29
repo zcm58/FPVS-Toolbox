@@ -305,7 +305,10 @@ def test_resume_action_is_locked_before_start_and_finalizer_restores_start(start
     )
     captured = []
 
-    def start(_host, *, on_finished):
+    batch = object()
+
+    def start(_host, *, on_finished, retained_batch):
+        assert retained_batch is batch
         assert button.text == "Preparing Outputs…"
         assert button.enabled is False
         assert host._run_active and host.busy
@@ -319,7 +322,7 @@ def test_resume_action_is_locked_before_start_and_finalizer_restores_start(start
     )
     resume = _load_function("src/Main_App/gui/processing_workflows.py", "resume_post_processing", namespace)
     finished = Mock()
-    resume(host, on_finished=finished)
+    resume(host, on_finished=finished, retained_batch=batch)
     namespace["_review_interpolation_burden_before_post_processing"].assert_called_once_with(host)
     if started:
         finished.assert_not_called()

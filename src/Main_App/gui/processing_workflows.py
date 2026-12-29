@@ -524,6 +524,7 @@ def _start_post_processing_pipeline_after_processing(
     on_finished: Callable[[], None],
     completed_phase_floor: int = 0,
     provisional_cache: Any | None = None,
+    retained_batch: Any | None = None,
 ) -> bool:
     if os.getenv("FPVS_TEST_MODE") or os.getenv("PYTEST_CURRENT_TEST"):
         return False
@@ -551,7 +552,7 @@ def _start_post_processing_pipeline_after_processing(
     thread = QThread(host)
     if provisional_cache is None:
         provisional_cache = ProvisionalHarmonicCache()
-    worker = PostProcessingPipelineWorker(project, provisional_cache=provisional_cache)
+    worker = PostProcessingPipelineWorker(project, provisional_cache=provisional_cache, retained_batch=retained_batch)
     worker.moveToThread(thread)
     host._post_processing_pipeline_thread = thread
     host._post_processing_pipeline_worker = worker
@@ -849,6 +850,7 @@ def resume_post_processing(
     host: Any,
     *,
     on_finished: Callable[[], None] | None = None,
+    retained_batch: Any | None = None,
 ) -> None:
     if not getattr(host, "currentProject", None):
         QMessageBox.warning(host, "No Project", "Load a project before resuming post-processing.")
@@ -900,7 +902,7 @@ def resume_post_processing(
             except Exception:
                 logger.exception("post_processing_resume_callback_failed")
 
-    if not _start_post_processing_pipeline_after_processing(host, on_finished=_finish_resume):
+    if not _start_post_processing_pipeline_after_processing(host, on_finished=_finish_resume, retained_batch=retained_batch):
         _finish_resume()
 
 
@@ -1294,7 +1296,12 @@ def start_processing(host: Any, *, log: logging.Logger = logger) -> None:
                 if is_frequency_domain_output_stale(root) or published_workbooks_need_rebuild(
                     root, repeated_session=project_recording_context(project).is_repeated_session
                 ):
-                    resume_post_processing(host)
+                    retained = None
+                    if (getattr(project, "manifest", {}).get("tools") or {}).get("studio_cohort"):
+                        from Main_App.processing.incremental_recording_plan import RetainedStudioBatch
+
+                        retained = RetainedStudioBatch(chosen_plan, settings, event_map)
+                    resume_post_processing(host, retained_batch=retained)
             return
         missing = additional_preflight_infos_for_chosen_scope(chosen_plan, settings)
         reviewed_paths: set[Path] = set()

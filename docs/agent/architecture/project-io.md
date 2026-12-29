@@ -646,6 +646,10 @@ The batch fingerprint covers the full design. A reviewed Studio recording's
 reuse check covers its own registration, session, source and file assignments
 along with shared analysis settings. Adding a participant or another session
 does not by itself require preprocessing unchanged visits again.
+When a revision removes a visit, Batch Processing can verify and retain
+every remaining recording without launching EEG workers. The background
+task reconciles a new condition matrix before group analysis. Release
+requires the exact active roster, including when reading cached results.
 
 Studio receipts and previous workbooks use regular files under
 `.fpvs_imports/studio`. Each parent must resolve within the project.

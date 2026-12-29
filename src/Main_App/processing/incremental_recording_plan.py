@@ -1,6 +1,8 @@
 """Carry reviewed per-recording plans and original exports into an incremental run."""
 
-from dataclasses import replace
+from dataclasses import dataclass, replace
+import json
+from pathlib import Path
 from typing import Any, Mapping
 
 from Main_App.processing.expected_processing_ledger import (
@@ -12,12 +14,18 @@ from Main_App.processing.expected_processing_ledger import (
     ExpectedRecordingConditionPlan,
     ExpectedRecordingConditionPlanError,
     ExpectedRecordingPlan,
+    build_expected_recording_condition_plan,
+    save_expected_recording_condition_plan,
 )
 from Main_App.processing.processing_ledger import (
     ProcessingInputState,
     ProcessingPlan,
+    _state_still_matches_ledger,
     entry_matches_studio_approval,
+    load_ledger,
     raw_file_metadata,
+    record_processing_results,
+    refresh_skipped_ledger_fingerprints,
 )
 from Main_App.processing.recording_condition_outcomes import (
     CELL_BLOCKED,
@@ -25,6 +33,47 @@ from Main_App.processing.recording_condition_outcomes import (
     RecordingConditionOutcomeError,
     load_recording_condition_outcomes,
 )
+
+
+@dataclass(frozen=True)
+class RetainedStudioBatch:
+    """Reconcile a reviewed roster change when no EEG worker needs to run."""
+
+    plan: ProcessingPlan
+    settings: Mapping
+    event_map: Mapping
+
+    def prepare(self, project) -> None:
+        from Main_App.projects.studio_cohort import selected_recording_ids
+
+        root = Path(project.project_root)
+        manifest = json.loads((root / "project.json").read_bytes())
+        selected = selected_recording_ids(manifest)
+        cohort = manifest["tools"]["studio_cohort"]
+        if (not selected or self.plan.run_files or selected != {s.processing_id for s in self.plan.states}
+                or cohort != project.manifest["tools"]["studio_cohort"]):
+            raise ValueError("The Studio roster changed. Check the current Batch Processing inputs again.")
+        ledger = load_ledger(root)
+        prior = load_recording_condition_outcomes(ledger)
+        if (prior is not None and prior.expected_plan_run_id != cohort.get("previous_processing_run")
+                and {c.processing_id for c in prior.cells} == selected):
+            return
+        for state in self.plan.states:
+            if not _state_still_matches_ledger(
+                project, state, ledger["entries"], approvals=self.plan.studio_source_approvals,
+            ):
+                raise ValueError(f"Processing evidence changed for {state.processing_id}. Run Processing again.")
+        expected = build_expected_recording_condition_plan(
+            processing_plan=self.plan, event_map=self.event_map,
+            frequency_protocol=self.settings.get("frequency_protocol"),
+            approved_event_plans=self.settings.get("_fpvs_preflight_event_plans_by_file", {}),
+            planning_settings=self.settings, prior_ledger=ledger,
+        )
+        if expected.retained_export_fingerprints.keys() != selected:
+            raise ValueError("The reviewed Studio cohort lacks verified processing evidence. Run Processing again.")
+        save_expected_recording_condition_plan(root, expected)
+        refresh_skipped_ledger_fingerprints(project, self.plan)
+        record_processing_results(project, self.plan, (), run_mode="Batch", user_choice="incremental", cancelled=False)
 
 
 def _cell_route(cell: ExpectedRecordingConditionCell) -> tuple:

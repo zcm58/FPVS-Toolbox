@@ -279,14 +279,28 @@ def _pending_ids(root: Path, manifest: Mapping) -> tuple[str, ...]:
     return tuple(pending)
 
 
+def require_studio_scope(manifest: Mapping, outcomes, *, partial: bool = False) -> None:
+    """A Single run can enroll part of the roster, never a deferred recording."""
+    cohort = (manifest.get("tools") or {}).get("studio_cohort")
+    if cohort is None:
+        return
+    from Main_App.projects.studio_cohort import selected_recording_ids
+
+    selected = selected_recording_ids(manifest)
+    processed = {cell.processing_id for cell in outcomes.cells}
+    if (processed - selected or (not partial and processed != selected)
+            or outcomes.expected_plan_run_id == cohort.get("previous_processing_run")):
+        raise RawRegistrationPendingError("Run Batch Processing for the current reviewed Studio cohort.")
+
+
 def require_registered_raw_processing_complete(
     project_root: str | Path,
     *,
     manifest: Mapping | None = None,
     ledger: Mapping | None = None,
     outcome_ledger: object | None = None,
-) -> None:
-    """Reject release until current processing accounts for every registered addition.
+) -> Mapping:
+    """Return the checked manifest once processing accounts for every addition.
 
     No receipt means no behavior change for existing projects. This guard does
     not require raw files to remain mounted after processing; canonical source
@@ -295,9 +309,11 @@ def require_registered_raw_processing_complete(
     root = Path(project_root).expanduser().resolve(strict=False)
     current_manifest = _read_manifest(root) if manifest is None else manifest
     ids = _pending_ids(root, current_manifest)
-    if not ids:
-        return
-    _validate_accounting(root, current_manifest, ids, ledger=ledger, outcome_ledger=outcome_ledger)
+    if ids:
+        _validate_accounting(root, current_manifest, ids, ledger=ledger, outcome_ledger=outcome_ledger)
+    elif outcome_ledger is not None:
+        require_studio_scope(current_manifest, outcome_ledger)
+    return current_manifest
 
 
 def _validate_accounting(
@@ -327,6 +343,7 @@ def _validate_accounting(
             raise RawRegistrationPendingError("The current plan and outcomes do not belong to the same processing run.")
         if outcome_ledger is not None and outcomes != outcome_ledger:
             raise RawRegistrationPendingError("The supplied outcomes are stale; reload the current processing run.")
+        require_studio_scope(manifest, outcomes, partial=not require_all)
         by_id = {recording.processing_id: recording for recording in plan.recordings}
         missing = [identity for identity in ids if identity not in by_id]
         if missing and require_all:
@@ -461,5 +478,5 @@ def record_registered_raw_processing_completion(
 __all__ = [
     "REGISTRATION_STATE_KEY", "REGISTRATION_STATE_VERSION", "RawRegistrationPendingError",
     "registration_tool_updates", "require_registered_raw_processing_complete",
-    "record_registered_raw_processing_completion",
+    "record_registered_raw_processing_completion", "require_studio_scope",
 ]

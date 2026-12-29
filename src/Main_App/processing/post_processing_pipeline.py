@@ -130,6 +130,7 @@ class PostProcessingPipeline:
         selection_metadata: Mapping[str, object] | None = None,
         previous_selection_fingerprint: str | None = None,
         provisional_cache: Any | None = None,
+        retained_batch: Any | None = None,
         progress_callback: Callable[[str], None] | None = None,
         phase_progress_callback: Callable[[str, int, int, str], None] | None = None,
         log_callback: Callable[[str, int], None] | None = None,
@@ -139,6 +140,7 @@ class PostProcessingPipeline:
         self._on_log = _progress_observer(log_callback)
         self._project = project
         self._provisional_cache = provisional_cache
+        self._retained_batch = retained_batch
         self._resume_from_selection = bool(resume_from_selection)
         self._dataset_index: Any | None = None
         self._harmonic_selection_metadata: dict[str, object] | None = (
@@ -181,6 +183,8 @@ class PostProcessingPipeline:
 
             project_root = Path(self._project.project_root).expanduser().resolve()
             self._requires_recording_aware_export = self._is_repeated_session_project()
+            if self._retained_batch is not None:
+                self._retained_batch.prepare(self._project)
             # Accepted repairs must publish EEG-derived outputs before any
             # downstream index, selection or source identity is captured.
             repaired = execute_pending_condition_interpolations(
