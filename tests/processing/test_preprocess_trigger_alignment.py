@@ -193,6 +193,86 @@ def test_native_sample_encoding_validates_actual_marker_without_resampling(remov
         assert raw.info["sfreq"] == 100.0
 
 
+@pytest.mark.parametrize("gap", [0, 1])
+@pytest.mark.parametrize("epoch", [False, True])
+def test_studio_status_byte_changes_survive_native_and_downsampled_review(gap, epoch):
+    from Main_App.io.acquisition_metadata import attach_recording_contract, prepare_working_triggers
+    from Main_App.processing.kurtosis_review_scan import _find_raw_events as review_events
+    from Main_App.processing.preflight_qc import _find_preflight_events
+    from Main_App.workers.process_runner import _find_raw_events
+
+    status = np.zeros(512)
+    status[74:78 - gap] = 101
+    status[78:82] = 11
+    status[156:160] = 55
+    raw = mne.io.RawArray(
+        status[None, :], mne.create_info(["Status"], 512, ["stim"]), verbose=False,
+    )
+    if epoch:
+        raw._data[0, :125] += 65536
+        raw._fpvs_biosemi_epoch_samples = 125
+    protocol = FrequencyProtocol.from_recurrence(
+        6, 5, oddball_marker_code=55, oddball_marker_code_source="fpvs_studio_import",
+    )
+    attach_recording_contract(raw, {"frequency_protocol": protocol.to_manifest()})
+    expected = [[74, 101], [78, 11], [156, 55]]
+    for extract in (_find_preflight_events, review_events):
+        events, source = extract(raw, stim_channel="Status")
+        assert source == "stim"
+        assert events[:, [0, 2]].tolist() == expected
+    prepare_working_triggers(raw, stim_channel="Status")
+    events, _ = _find_raw_events(raw, mne_module=mne, stim_channel="Status")
+    assert events[:, [0, 2]].tolist() == expected
+    # The two codes can become adjacent even if a low sample was recorded.
+    raw.resample(256, verbose=False)
+    events, _ = _find_raw_events(raw, mne_module=mne, stim_channel="Status")
+    assert events[:, [0, 2]].tolist() == [[37, 101], [39, 11], [78, 55]]
+
+
+def test_saved_studio_raw_retains_adjacent_starts_on_reload(tmp_path):
+    from Main_App.io.acquisition_metadata import restore_processed_geometry
+    from Main_App.workers.process_runner import _find_raw_events
+
+    raw, _ = _recording()
+    raw._data[-1, 7:10] = 101
+    raw.drop_channels(["EXG1", "EXG2"])
+    path = tmp_path / "saved_raw.fif"
+    raw.save(path, verbose=False)
+    protocol = FrequencyProtocol.from_recurrence(
+        6, 5, oddball_marker_code=55, oddball_marker_code_source="fpvs_studio_import",
+    )
+    with mne.io.read_raw_fif(path, preload=False, verbose=False) as restored:
+        restore_processed_geometry(restored, {"frequency_protocol": protocol}, {})
+        events, _ = _find_raw_events(restored, mne_module=mne, stim_channel="Status")
+        assert events[:2, [0, 2]].tolist() == [[7, 101], [10, 1]]
+
+
+def test_studio_status_read_failure_cannot_turn_notes_into_events():
+    from Main_App.io.acquisition_metadata import attach_recording_contract
+    from Main_App.processing.kurtosis_review_scan import _find_raw_events as review_events
+    from Main_App.processing.preflight_qc import _find_preflight_events
+    from Main_App.workers.process_runner import _find_raw_events
+
+    raw, _ = _recording()
+    raw.drop_channels(["Status"])
+    raw.set_annotations(mne.Annotations([0.3, 0.6], [0.01, 0.01], ["visit", "note"]))
+    protocol = FrequencyProtocol.from_recurrence(
+        6, 5, oddball_marker_code=55, oddball_marker_code_source="fpvs_studio_import",
+    )
+    attach_recording_contract(raw, {"frequency_protocol": protocol})
+    for extract in (_find_preflight_events, review_events, _find_raw_events):
+        extra = {"mne_module": mne} if extract is _find_raw_events else {}
+        with pytest.raises(ValueError, match="(?i)stim|Status|channel"):
+            extract(raw, stim_channel="Status", **extra)
+
+
+def test_time_lock_report_retains_nonzero_changes_without_recounting_held_codes():
+    raw, _ = _recording()
+    raw._data[-1, 7:10] = 101
+    events, _ = event_time_lock_report._extract_events(raw, "Status", 1)
+    assert events[:2, [0, 2]].tolist() == [[7, 101], [10, 1]]
+
+
 def test_report_does_not_pair_repeated_triggers_after_a_missing_occurrence():
     pre = np.array([[13, 0, 55], [42, 0, 55], [125, 0, 55], [177, 0, 55]])
     post = np.array([[3, 0, 55], [31, 0, 55], [44, 0, 55]])

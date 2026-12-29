@@ -120,6 +120,18 @@ def test_other_participant_choices_keep_p1_full_cache_and_source_events(scan_fix
     _assert_same_evidence(first, second)
 
 
+def test_studio_code_transitions_invalidate_only_old_event_detection(scan_fixture, monkeypatch):
+    scan, reads, event_reads, _paths, _events = scan_fixture
+    original = scan().results[0]
+    monkeypatch.setattr(qc, "event_detection_kwargs", lambda **kwargs: {"consecutive": True})
+    revised = scan().results[0]
+    assert len(event_reads) == 2
+    assert len(reads) == 2
+    _assert_same_evidence(original, revised)
+    scan()
+    assert len(event_reads) == 2
+
+
 def test_reapproved_studio_source_bytes_invalidate_event_signal_and_occurrence_caches(scan_fixture, monkeypatch):
     scan, reads, event_reads, paths, _events = scan_fixture
     open_raw = qc.load_utils.open_preflight_eeg_file

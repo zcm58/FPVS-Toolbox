@@ -805,7 +805,7 @@ def _find_preflight_events(
             )
         source = "stim"
     except (RuntimeError, ValueError):
-        if require_bounded_status or event_kwargs.get("initial_event"):
+        if require_bounded_status or event_kwargs.get("consecutive"):
             raise
         events, _event_ids = mne.events_from_annotations(raw, verbose=False)
         source = "annotations"
@@ -1834,6 +1834,7 @@ def _scan_one_preflight_file_v2(
             "settings": {
                 "stim_channel": _configured_stim_channel(qc_settings),
                 "reference_pair": list(_configured_ref_pair(qc_settings)),
+                **event_detection_kwargs(raw=raw),
             },
             "method": {"event_extractor": "mne_shortest_1_annotation_fallback_v1", **cache_method},
             "event_plan": {

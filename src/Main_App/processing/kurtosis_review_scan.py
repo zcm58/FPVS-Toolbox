@@ -524,16 +524,19 @@ def _find_raw_events(raw: Any, *, stim_channel: str) -> tuple[np.ndarray, str]:
         if not len(canonical):
             raise KurtosisReviewScanError("No admitted markers found.")
         return canonical, "canonical"
+    event_kwargs = event_detection_kwargs(raw=raw)
     try:
         events = mne.find_events(
             raw,
             stim_channel=stim_channel,
             shortest_event=1,
             verbose=False,
-            **event_detection_kwargs(raw=raw),
+            **event_kwargs,
         )
         source = "stim"
     except (RuntimeError, ValueError):
+        if event_kwargs.get("consecutive"):
+            raise
         events, _event_ids = mne.events_from_annotations(raw, verbose=False)
         source = "annotations"
     result = np.asarray(events, dtype=np.int64)

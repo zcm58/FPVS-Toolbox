@@ -724,6 +724,15 @@ from the working copy before resampling so it cannot occupy an event window.
 The raw samples stay intact. A rise after sample zero indicates a resume
 after a pause. Reject the discontinuity for both classic BDF and BDF+C.
 
+Studio protocols assign an event to each change to a nonzero code. In
+preflight, electrode review and processing, use
+[`consecutive=True`](https://mne.tools/1.9/generated/mne.find_events.html)
+for these level-coded recordings. A held code counts once. A code already
+present at sample zero has no observed onset. Keep the manual mapping
+defaults and the separate BrainVision and Unicorn event rules. Cache the
+event detection options with the source and restore the recording contract
+after FIF reload. A failed Studio trigger read must stop the review.
+
 For BDF+C, use the native annotation clock in every record before a
 reader can discard or compress a discontinuity. A fractional initial offset
 is valid. Each next record must start one record duration later. Treat

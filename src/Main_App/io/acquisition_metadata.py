@@ -125,15 +125,16 @@ def event_detection_kwargs(
     recording_contract: RecordingContract | None = None,
 ) -> dict[str, bool | int]:
     """Resolve event semantics without leaking source-format tests downstream."""
-    if getattr(raw, "_fpvs_biosemi_epoch_samples", 0):
-        return {"mask": 0xFFFF}
+    mask = {"mask": 0xFFFF} if getattr(raw, "_fpvs_biosemi_epoch_samples", 0) else {}
     if recording_contract is not None:
-        return recording_contract.event_kwargs
+        return {**mask, **recording_contract.event_kwargs}
     if settings is not None:
-        return resolve_acquisition_policy(settings).event_kwargs
+        return {**mask, **resolve_acquisition_policy(settings).event_kwargs}
     attached = getattr(raw, RECORDING_CONTRACT_ATTRIBUTE, None) or getattr(raw, ACQUISITION_POLICY_ATTRIBUTE, None)
     if isinstance(attached, ResolvedAcquisitionPolicy):
-        return attached.event_kwargs
+        return {**mask, **attached.event_kwargs}
+    if mask:
+        return mask
     # Compatibility for existing callers that receive geometry-validated Raw
     # objects before the normalized import layer has attached the policy.
     geometry = read_raw_eeg_geometry(raw) if raw is not None else None
@@ -291,7 +292,14 @@ def resolve_recording_contract(
     settings: Mapping[str, Any], raw: Any = None,
 ) -> RecordingContract:
     """Resolve all acquisition choices into generic immutable processing inputs."""
+    from Main_App.projects.frequency_protocol import ODDBALL_MARKER_SOURCE_FPVS_STUDIO_IMPORT
+
     policy = _resolve_policy(settings)
+    protocol = settings.get("frequency_protocol")
+    marker_source = (
+        protocol.get("oddball_marker_code_source") if isinstance(protocol, Mapping)
+        else getattr(protocol, "oddball_marker_code_source", None)
+    )
     recorded = policy.recorded_channel_geometry
     refs = tuple(policy.initial_reference_channels) if recorded else (
         str(settings.get("ref_channel1") or settings.get("ref_chan1") or settings.get("ref_ch1") or "EXG1"),
@@ -300,6 +308,12 @@ def resolve_recording_contract(
     identity = read_raw_eeg_geometry(raw) if raw is not None else None
     return replace(
         policy,
+        # Each Studio byte marks an event. A sampled low interval may disappear
+        # between two pulses, especially after downsampling.
+        include_code_changes=(
+            policy.event_encoding == "edge" and not policy.marker_impulses
+            and marker_source == ODDBALL_MARKER_SOURCE_FPVS_STUDIO_IMPORT
+        ),
         montage_id=str(settings.get("electrode_montage") or policy.montage_id or ("recorded" if recorded else "biosemi64")),
         mapping_profile=str(settings.get("electrode_mapping_profile") or ("recorded_labels" if recorded else "anatomical_labels")),
         # Historical scientific fingerprints used these defaults for every
@@ -400,11 +414,13 @@ def attach_processed_geometry(raw: Any, settings: Mapping[str, Any]) -> dict[str
         return identity
     geometry_identity_for_channels(settings, list(raw.ch_names))
     present = set(raw.ch_names)
-    return attach_raw_biosemi64_geometry(
+    identity = attach_raw_biosemi64_geometry(
         raw, electrode_mapping_profile=settings.get("electrode_mapping_profile"),
         retained_channels=[name for name in BIOSEMI64_CHANNELS if name in present],
         stim_channel=contract.stim_channel if contract.stim_channel in present else None,
     )
+    attach_recording_contract(raw, recording_contract=contract)
+    return identity
 
 
 def restore_processed_geometry(

@@ -54,6 +54,12 @@ project frequencies before retaining the window. An alternative window
 must match both the duration and number of oddball cycles.
 [Timing checks](../architecture/fft-crop-method.md#marker-rate-and-fft-alignment)
 
+**Adjacent triggers.** For Studio imports, a change from 101 to 11 can
+mark the end of fixation and the start of a condition even if sampling
+missed the low interval. The timing report counts both codes. A held
+value counts once. If a code disappears during downsampling, compare
+the native recording with the Studio log before accepting the run.
+
 **Filter slope.** A forward-backward Butterworth filter has zero phase. The
 two passes leave approximately half of a sinusoid's amplitude at a nominal
 cutoff (−6 dB). For an isolated edge, the asymptotic roll-offs for orders

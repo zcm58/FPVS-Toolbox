@@ -136,7 +136,7 @@ def _extract_events(
 ) -> tuple[np.ndarray, EventExtractionResult]:
     # Substituting automatically numbered annotation text could hide a lost pulse.
     events = mne.find_events(
-        raw, stim_channel=stim_channel, shortest_event=shortest_event, verbose=False,
+        raw, stim_channel=stim_channel, shortest_event=shortest_event, consecutive=True, verbose=False,
     )
 
     counts = Counter(int(code) for code in (events[:, 2].tolist() if events.size else []))

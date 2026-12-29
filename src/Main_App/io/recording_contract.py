@@ -51,10 +51,13 @@ class RecordingContract:
     resampling_allowed: bool = True
     required_sfreq: float | None = None
     interpolation_allowed: bool = True
+    include_code_changes: bool = False
 
     @property
     def event_kwargs(self) -> dict[str, bool]:
-        return {"initial_event": True, "consecutive": True} if self.marker_impulses else {}
+        if self.marker_impulses:
+            return {"initial_event": True, "consecutive": True}
+        return {"consecutive": True} if self.include_code_changes else {}
 
     @property
     def provenance(self) -> dict[str, Any]:

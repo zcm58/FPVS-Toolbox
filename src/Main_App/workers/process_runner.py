@@ -169,7 +169,7 @@ def _find_raw_events(
         )
         source = "stim"
     except (RuntimeError, ValueError):
-        if event_kwargs.get("initial_event"):
+        if event_kwargs.get("consecutive"):
             raise
         events, _event_ids = mne_module.events_from_annotations(
             raw,
