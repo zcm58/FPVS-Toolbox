@@ -386,7 +386,9 @@ finish. The Unicorn comparison includes these attempts on the correct sides
 of the run events. No UTC timestamp establishes an EEG sample or delivery.
 
 Keep incomplete visits separate as exceptions even when a later visit
-finishes. Historical maps without boundary evidence retain their explicit
+finishes. Run `state` covers playback. When present, `completion_status` must
+also confirm completion of required tasks for a match. Optional presentation
+and attempt numbers start at one. Historical maps without boundary evidence retain their explicit
 codes. Reject new conflicting onset and oddball assignments on ordinary
 Studio project saves. Independent non-Studio maps retain their own semantics.
 

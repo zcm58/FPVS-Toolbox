@@ -168,10 +168,17 @@ def _visit_selection(source, visit) -> StudioRecordingSelection | None:
     return studio_recording_selection(source["setups"][visit["setup_id"]], as_run=visit.get("recording") or {})
 
 
-def _validate_run_markers(run, condition_code, oddball_code, condition, compiled_refresh):
-    """Reconcile the compact as-run marker records when a Studio roster carries them."""
+def _validate_run_evidence(run, condition_code, oddball_code, condition, compiled_refresh):
+    """Reconcile occurrence completion and compact markers for a candidate recording."""
+    identity = f"{run['condition_name']} ({run['run_id']})"
+    # Playback can finish before a required task is interrupted.
+    if "completion_status" in run and run["completion_status"] != "completed":
+        raise ValueError(f"Studio did not confirm completion of {identity} and its required tasks.")
+    for key in ("presentation_number", "attempt_number"):
+        if key in run and (type(run[key]) is not int or run[key] < 1):
+            raise ValueError(f"Studio run {identity} has an invalid {key}.")
     expected = {"condition_start": condition_code, "oddball_onset": oddball_code}
-    problem = f"Studio marker evidence for {run['condition_name']} ({run['run_id']})"
+    problem = f"Studio marker evidence for {identity}"
     display = run.get("display")
     if display is not None and not isinstance(display, dict):
         raise ValueError(f"{problem} has invalid compiled display evidence.")
@@ -467,7 +474,7 @@ def review_study(imported, folder: Path, existing=None, *, hardware: str | None 
                 (event_map, _, oddball), conditions = methods[setup_id]
                 selection = _visit_selection(source, visit)
                 for run in visit["runs"]:
-                    _validate_run_markers(
+                    _validate_run_evidence(
                         run, event_map[run["condition_name"].strip()], oddball, conditions[run["condition_id"]],
                         visit.get("compiled_refresh_hz"),
                     )

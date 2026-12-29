@@ -308,7 +308,8 @@ def test_one_physical_signal_cannot_be_selected_twice_even_under_different_names
 @pytest.mark.parametrize("fault", ["second condition code", "failed send", "missing attempt", "different frame",
                                    "out-of-order send", "missing index", "wrong code map", "truncated run",
                                    "short frame count", "zero frames", "boolean frames", "invalid total", "late start",
-                                   "marker after end", "wrong refresh", "invalid refresh", "invalid visit rate", "clean"])
+                                   "marker after end", "wrong refresh", "invalid refresh", "invalid visit rate",
+                                   "interrupted", "not_started", "bad attempt", "bad presentation", "clean"])
 def test_each_cohort_run_must_agree_with_its_own_condition_and_recorded_sends(tmp_path, fault):
     source = make_source()
     setup = next(iter(source["setups"].values()))
@@ -331,7 +332,8 @@ def test_each_cohort_run_must_agree_with_its_own_condition_and_recorded_sends(tm
                    planned_event_count=len(markers), sent_events=len(markers), error_events=0)
     # A saved target may differ from the compiled rate. Only compare as-run evidence.
     source["visits"][0].update(compiled_refresh_hz=60.02, display={"refresh_hz": 60})
-    runs[1].update(completed_frames=130, display={"total_frames": 130, "refresh_hz": 60.02})
+    runs[1].update(completed_frames=130, display={"total_frames": 130, "refresh_hz": 60.02},
+                   completion_status="completed", presentation_number=1, attempt_number=2)
     if fault == "short frame count":
         runs[1]["completed_frames"] -= 1
     elif fault == "zero frames":
@@ -348,6 +350,12 @@ def test_each_cohort_run_must_agree_with_its_own_condition_and_recorded_sends(tm
         runs[1]["display"]["refresh_hz"] = True
     elif fault == "invalid visit rate":
         source["visits"][0]["compiled_refresh_hz"] = True
+    elif fault in {"interrupted", "not_started"}:
+        runs[1]["completion_status"] = fault
+    elif fault == "bad attempt":
+        runs[1]["attempt_number"] = True
+    elif fault == "bad presentation":
+        runs[1]["presentation_number"] = 0
     elif fault == "second condition code":
         runs[1]["planned_markers"][0][1] = 1
         runs[1]["attempted_markers"][0][2] = 1
