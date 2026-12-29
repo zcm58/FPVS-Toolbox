@@ -173,6 +173,19 @@ def test_zero_difference_and_constant_nonzero_difference_do_not_emit_infinite_dz
     ).any()
 
 
+def test_constant_decimal_difference_reports_exact_zero_sd() -> None:
+    frame = pd.DataFrame({
+        "subject": ["S1", "S2", "S3"] * 2,
+        "condition": ["A"] * 3 + ["B"] * 3,
+        "value": [0.1] * 3 + [0.0] * 3,
+    })
+    _, result = run_posthoc_pairwise_tests(
+        frame, dv_col="value", factor_col="condition", subject_col="subject",
+    )
+    assert result.iloc[0]["sd_diff"] == 0.0
+    assert result.iloc[0]["ci95_low"] == result.iloc[0]["ci95_high"] == 0.1
+
+
 def test_default_pairwise_keeps_legacy_bh_aliases_and_adds_provenance() -> None:
     data = _interaction_data()
     one_roi = data[data["roi"] == "R1"]

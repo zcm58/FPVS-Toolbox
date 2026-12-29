@@ -8,6 +8,7 @@ from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional, Seque
 import numpy as np
 import pandas as pd
 
+from Tools.Stats.analysis.sample_moments import complete_roi_mean
 from Tools.Stats.data.bca_release import (
     released_roi_definitions,
     released_workbook_cells,
@@ -955,20 +956,9 @@ def _aggregate_bca_sum_harmonics_for_all_rois(
                 "used_electrodes": roi_channel_names,
             }
 
-        bca_vals = df_bca_roi.sum(axis=1, min_count=len(cols_to_sum))
-        bca_vals = pd.to_numeric(bca_vals, errors="coerce").replace(
-            [np.inf, -np.inf], np.nan
+        values[roi_name] = complete_roi_mean(
+            df_bca_roi.to_numpy(dtype=float), len(roi_channel_names), roi=roi_name,
         )
-        if len(bca_vals) != len(roi_channel_names) or not np.isfinite(
-            bca_vals.to_numpy(dtype=float)
-        ).all():
-            raise RuntimeError(
-                f"ROI {roi_name!r} did not produce one finite complete-harmonic "
-                f"sum per configured electrode in {file_path}."
-            )
-
-        out = float(bca_vals.mean(skipna=False))
-        values[roi_name] = out if np.isfinite(out) else np.nan
     return values, provenance
 
 

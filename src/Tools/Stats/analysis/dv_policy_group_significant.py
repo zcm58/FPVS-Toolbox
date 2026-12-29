@@ -15,6 +15,7 @@ from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional, Seque
 import numpy as np
 import pandas as pd
 
+from Tools.Stats.analysis.sample_moments import complete_roi_mean
 from Tools.Stats.data.bca_release import (
     released_roi_definitions,
     released_workbook_cells,
@@ -2987,16 +2988,9 @@ def _aggregate_bca_for_all_rois(
                 f"ROI {roi_name!r} has a nonfinite computable selected-harmonic "
                 f"BCA value in {file_path}; partial harmonic sums are forbidden."
             )
-        bca_vals = df_roi.sum(axis=1, min_count=len(cols_to_sum))
-        bca_vals = pd.to_numeric(bca_vals, errors="coerce").replace([np.inf, -np.inf], np.nan)
-        if len(bca_vals) != len(roi_chans) or not np.isfinite(
-            bca_vals.to_numpy(dtype=float)
-        ).all():
-            raise RuntimeError(
-                f"ROI {roi_name!r} did not produce one finite complete-harmonic "
-                f"sum per configured electrode in {file_path}."
-            )
-        values[roi_name] = float(bca_vals.mean(skipna=False))
+        values[roi_name] = complete_roi_mean(
+            df_roi.to_numpy(dtype=float), len(roi_chans), roi=roi_name,
+        )
         if provenance_enabled:
             provenance[roi_name] = {
                 "source_file": file_path,

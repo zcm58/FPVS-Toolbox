@@ -336,3 +336,29 @@ def test_result_bundle_exposes_primary_secondary_and_all_pair_audits() -> None:
     assert result.metadata.loc[0, "analysis_scope"] == (
         "complete_pair_per_declared_outcome"
     )
+
+
+@pytest.mark.parametrize("varying", [False, True])
+def test_welch_constant_deltas_do_not_create_spurious_variance(varying):
+    frame = _complete_data()
+    frame = frame.loc[frame.participant_id.isin(["B1", "B2", "B3", "C1", "C2", "C3"])].copy()
+    frame["summed_bca_uv"] = 0.0
+    visit2 = frame.visit_index.eq(2)
+    frame.loc[visit2, "summed_bca_uv"] = frame.loc[visit2, "group_id"].map(
+        {"birth_control": 0.1, "control": 0.2},
+    )
+    if varying:
+        frame.loc[visit2 & frame.participant_id.eq("C3"), "summed_bca_uv"] += 1e-10
+
+    result = run_repeated_session_analysis(frame, contract=_contract(), outcomes=OUTCOMES)
+    primary = result.primary_results
+    assert (primary.sd_delta_group_a == 0.0).all()
+    if varying:
+        assert (primary.sd_delta_group_b > 0.0).all()
+        assert np.isfinite(primary.welch_t).all()
+        np.testing.assert_allclose(primary.welch_df, 2.0)
+    else:
+        assert (primary.sd_delta_group_b == 0.0).all()
+        assert set(primary.status_code) == {"zero_or_invalid_standard_error"}
+        assert primary[["p_raw", "p_adjusted", "hedges_g", "welch_t"]].isna().all().all()
+        assert not primary.reject_adjusted.any()

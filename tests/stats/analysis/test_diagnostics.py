@@ -33,9 +33,10 @@ def test_finite_value_coercion_counts_each_invalid_class() -> None:
     assert summary.n_invalid == 3
 
 
-def test_shapiro_tiny_n_and_zero_variance_are_not_estimable() -> None:
+@pytest.mark.parametrize("constant_values", [[4.0] * 4, [0.1] * 3])
+def test_shapiro_tiny_n_and_zero_variance_are_not_estimable(constant_values) -> None:
     tiny = build_shapiro_diagnostic([1.0, 2.0])
-    constant = build_shapiro_diagnostic([4.0, 4.0, 4.0, 4.0])
+    constant = build_shapiro_diagnostic(constant_values)
 
     assert tiny.status is DiagnosticStatus.NOT_ESTIMABLE
     assert tiny.code == "tiny_n"
@@ -217,8 +218,9 @@ def test_residual_diagnostics_are_report_only_and_flag_extreme_tails() -> None:
     assert result["normality_role"].eq("diagnostic_only").all()
 
 
-def test_residual_and_influence_non_estimability_remain_explicit() -> None:
-    constant = build_residual_diagnostics([1.0, 1.0, 1.0])
+@pytest.mark.parametrize("value", [1.0, 0.1])
+def test_residual_and_influence_non_estimability_remain_explicit(value) -> None:
+    constant = build_residual_diagnostics([value] * 3)
     influence = build_influence_diagnostics(
         {"P01": 0.1, "P02": 1.5, "P03": np.nan},
         threshold=1.0,
@@ -228,6 +230,7 @@ def test_residual_and_influence_non_estimability_remain_explicit() -> None:
     by_participant = influence.set_index("participant_id")
     assert extremes["status"] == "not_estimable"
     assert extremes["code"] == "zero_variance"
+    assert constant.loc[constant["check"] == "residual_variance", "code"].item() == "zero_variance"
     assert by_participant.loc["P01", "code"] == "within_threshold"
     assert by_participant.loc["P02", "code"] == "influential_participant"
     assert by_participant.loc["P03", "status"] == "not_estimable"

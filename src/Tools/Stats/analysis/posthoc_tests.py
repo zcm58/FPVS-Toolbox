@@ -22,6 +22,7 @@ from Tools.Stats.analysis.inference_contracts import (
     FollowupProvenance,
 )
 from Tools.Stats.analysis.multiple_comparisons import apply_family_correction
+from Tools.Stats.analysis.sample_moments import sample_mean_sd
 
 
 Direction = Literal["condition_within_roi", "roi_within_condition", "both"]
@@ -55,8 +56,7 @@ def _paired_effect_size_and_ci(
     values = values[np.isfinite(values.to_numpy(dtype=float))].to_numpy(dtype=float)
     if values.size < 3:
         return np.nan, np.nan, np.nan
-    mean = float(np.mean(values))
-    sd = float(np.std(values, ddof=1))
+    mean, sd = sample_mean_sd(values)
     if not np.isfinite(sd):
         return np.nan, np.nan, np.nan
     if _effectively_zero_sd(sd, values):
@@ -86,8 +86,7 @@ def _difference_statistics(
     numeric = pd.to_numeric(pd.Series(diff), errors="coerce")
     finite = numeric[np.isfinite(numeric.to_numpy(dtype=float))].to_numpy(dtype=float)
     n = int(finite.size)
-    mean = float(np.mean(finite)) if n else np.nan
-    sd = float(np.std(finite, ddof=1)) if n >= 2 else np.nan
+    mean, sd = sample_mean_sd(finite)
     dz, ci_low, ci_high = _paired_effect_size_and_ci(finite, alpha=alpha)
     shapiro = build_shapiro_diagnostic(finite, alpha=alpha)
 

@@ -18,6 +18,7 @@ import numpy as np
 import pandas as pd
 
 from Tools.Stats.analysis.inference_contracts import HarmonicProvenance
+from Tools.Stats.analysis.sample_moments import sample_mean_variance
 
 
 RESAMPLING_SCHEMA_VERSION = 1
@@ -406,10 +407,10 @@ def _failure_result(
 
 
 def _studentized_one_sample(values: np.ndarray) -> np.ndarray:
-    means = np.mean(values, axis=0)
     if values.shape[0] < 2:
         return np.full(values.shape[1], np.nan, dtype=float)
-    standard_errors = np.std(values, axis=0, ddof=1) / np.sqrt(values.shape[0])
+    means, variance = sample_mean_variance(values)
+    standard_errors = np.sqrt(variance) / np.sqrt(values.shape[0])
     statistics = np.zeros(values.shape[1], dtype=float)
     positive = standard_errors > 0.0
     statistics[positive] = means[positive] / standard_errors[positive]
@@ -427,11 +428,9 @@ def _studentized_welch(
     values_b = values[~group_a_mask]
     if values_a.shape[0] < 2 or values_b.shape[0] < 2:
         return np.full(values.shape[1], np.nan, dtype=float)
-    means_a = np.mean(values_a, axis=0)
-    means_b = np.mean(values_b, axis=0)
+    means_a, variance_a = sample_mean_variance(values_a)
+    means_b, variance_b = sample_mean_variance(values_b)
     difference = means_a - means_b
-    variance_a = np.var(values_a, axis=0, ddof=1)
-    variance_b = np.var(values_b, axis=0, ddof=1)
     standard_errors = np.sqrt(
         variance_a / values_a.shape[0] + variance_b / values_b.shape[0]
     )
@@ -663,12 +662,8 @@ def run_one_sample_sign_flip_max_t(
 
     matrix = prepared.values
     n_participants = matrix.shape[0]
-    means = np.mean(matrix, axis=0)
-    sample_sd = (
-        np.std(matrix, axis=0, ddof=1)
-        if n_participants >= 2
-        else np.full(matrix.shape[1], np.nan)
-    )
+    means, variance = sample_mean_variance(matrix)
+    sample_sd = np.sqrt(variance)
     observed = _studentized_one_sample(matrix)
     estimable = (
         (n_participants >= 2)
@@ -932,26 +927,9 @@ def run_group_label_permutation_max_t(
     n_group_b = int(prepared.values.shape[0] - n_group_a)
     values_a = prepared.values[observed_group_a_mask]
     values_b = prepared.values[~observed_group_a_mask]
-    mean_a = (
-        np.mean(values_a, axis=0)
-        if n_group_a
-        else np.full(prepared.values.shape[1], np.nan)
-    )
-    mean_b = (
-        np.mean(values_b, axis=0)
-        if n_group_b
-        else np.full(prepared.values.shape[1], np.nan)
-    )
-    sd_a = (
-        np.std(values_a, axis=0, ddof=1)
-        if n_group_a >= 2
-        else np.full(prepared.values.shape[1], np.nan)
-    )
-    sd_b = (
-        np.std(values_b, axis=0, ddof=1)
-        if n_group_b >= 2
-        else np.full(prepared.values.shape[1], np.nan)
-    )
+    mean_a, variance_a = sample_mean_variance(values_a)
+    mean_b, variance_b = sample_mean_variance(values_b)
+    sd_a, sd_b = np.sqrt(variance_a), np.sqrt(variance_b)
     observed = _studentized_welch(prepared.values, observed_group_a_mask)
     estimable = (
         (n_group_a >= 2)

@@ -348,11 +348,10 @@ def test_invalid_matrix_returns_explicit_nonestimable_rows(
     ).any()
 
 
-def test_tiny_n_and_zero_variance_are_not_estimable_and_never_infinite() -> None:
+@pytest.mark.parametrize("value", [1.0, 0.1])
+def test_tiny_n_and_zero_variance_are_not_estimable_and_never_infinite(value) -> None:
     tiny = _long_one_sample(np.asarray([[1.0, 2.0]]))
-    constant = _long_one_sample(
-        np.asarray([[1.0, 2.0], [1.0, 2.0], [1.0, 2.0]])
-    )
+    constant = _long_one_sample(np.asarray([[value, 2.0]] * 3))
 
     tiny_result = run_one_sample_sign_flip_max_t(
         tiny,
@@ -371,6 +370,18 @@ def test_tiny_n_and_zero_variance_are_not_estimable_and_never_infinite() -> None
         assert not np.isinf(
             result.results.select_dtypes(include=[np.number]).to_numpy()
         ).any()
+
+
+def test_group_permutation_keeps_only_the_variable_cell() -> None:
+    matrix = np.asarray([[0.1, 0.1]] * 3 + [[0.2, 0.2]] * 3)
+    matrix[-1, 1] += 1e-10
+    result = run_group_label_permutation_max_t(
+        _long_group(matrix, ["A"] * 3 + ["B"] * 3),
+        dv_col="bca", subject_col="participant", group_col="group",
+    ).results.set_index("condition")
+    assert result.loc["face", "status_code"] == "zero_or_invalid_standard_error"
+    assert np.isnan(result.loc["face", "p_adjusted_max_t"])
+    assert np.isfinite(result.loc["word", "p_adjusted_max_t"])
 
 
 def test_same_sample_selection_stays_exploratory_without_nested_recomputation() -> None:

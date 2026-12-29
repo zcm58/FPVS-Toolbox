@@ -257,9 +257,10 @@ def test_group_omission_preserves_sorted_reduction_with_nonfinite_values() -> No
         assert row.omitted_participant_had_finite_value == (row.omitted_participant != "A9")
 
 
-def test_tiny_n_and_zero_variance_have_explicit_non_estimable_statuses() -> None:
+@pytest.mark.parametrize("value", [1.0, 0.1])
+def test_tiny_n_and_zero_variance_have_explicit_non_estimable_statuses(value) -> None:
     tiny = _one_sample_frame({"P1": 1.0})
-    zero_variance = _one_sample_frame({"P1": 1.0, "P2": 1.0, "P3": 1.0})
+    zero_variance = _one_sample_frame({"P1": value, "P2": value, "P3": value})
 
     tiny_result = run_one_sample_leave_one_out_stability(
         tiny,
@@ -291,9 +292,10 @@ def test_tiny_n_and_zero_variance_have_explicit_non_estimable_statuses() -> None
     assert not np.isinf(numeric).any()
 
 
-def test_group_tiny_n_and_zero_standard_error_are_non_estimable() -> None:
+@pytest.mark.parametrize("value", [1.0, 0.1])
+def test_group_tiny_n_and_zero_standard_error_are_non_estimable(value) -> None:
     tiny = _group_frame([1.0, 1.2], [0.4, 0.6, 0.8])
-    constant = _group_frame([1.0, 1.0, 1.0], [0.0, 0.0, 0.0])
+    constant = _group_frame([value] * 3, [0.0] * 3)
 
     tiny_result = run_two_group_leave_one_out_stability(
         tiny,

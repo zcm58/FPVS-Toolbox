@@ -10,6 +10,8 @@ import numpy as np
 import pandas as pd
 from scipy import stats
 
+from Tools.Stats.analysis.sample_moments import sample_mean_sd, sample_mean_variance
+
 
 STABILITY_SCHEMA_VERSION = 1
 ALLOWED_ANALYSIS_SCOPES = frozenset({"complete_core", "available_case"})
@@ -272,7 +274,7 @@ def _one_sample_statistics(
     alpha: float,
 ) -> dict[str, object]:
     n = int(values.size)
-    mean = float(np.mean(values)) if n else np.nan
+    mean, sample_sd = sample_mean_sd(values)
     estimate = mean - null_value if n else np.nan
     result: dict[str, object] = {
         "n": n,
@@ -288,7 +290,6 @@ def _one_sample_statistics(
     }
     if n < 2:
         return result
-    sample_sd = float(np.std(values, ddof=1))
     if not np.isfinite(sample_sd) or sample_sd <= 0.0:
         result["status_code"] = "zero_or_invalid_variance"
         return result
@@ -326,8 +327,8 @@ def _welch_statistics(
 ) -> dict[str, object]:
     n_a = int(values_a.size)
     n_b = int(values_b.size)
-    mean_a = float(np.mean(values_a)) if n_a else np.nan
-    mean_b = float(np.mean(values_b)) if n_b else np.nan
+    mean_a, variance_a = map(float, sample_mean_variance(values_a))
+    mean_b, variance_b = map(float, sample_mean_variance(values_b))
     estimate = mean_a - mean_b if n_a and n_b else np.nan
     result: dict[str, object] = {
         "n_group_a": n_a,
@@ -345,8 +346,6 @@ def _welch_statistics(
     }
     if n_a < 2 or n_b < 2:
         return result
-    variance_a = float(np.var(values_a, ddof=1))
-    variance_b = float(np.var(values_b, ddof=1))
     term_a = variance_a / n_a
     term_b = variance_b / n_b
     standard_error_squared = term_a + term_b

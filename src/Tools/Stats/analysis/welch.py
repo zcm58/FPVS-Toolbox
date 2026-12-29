@@ -3,6 +3,8 @@
 import numpy as np
 from scipy import stats
 
+from Tools.Stats.analysis.sample_moments import sample_mean_sd
+
 
 def _hedges_g(
     mean_difference: float,
@@ -37,10 +39,8 @@ def welch_statistics(
     """Compare two samples; visit-change reports use paired-count and delta labels."""
     n_a = int(values_a.size)
     n_b = int(values_b.size)
-    mean_a = float(np.mean(values_a)) if n_a else np.nan
-    mean_b = float(np.mean(values_b)) if n_b else np.nan
-    sd_a = float(np.std(values_a, ddof=1)) if n_a >= 2 else np.nan
-    sd_b = float(np.std(values_b, ddof=1)) if n_b >= 2 else np.nan
+    mean_a, sd_a = sample_mean_sd(values_a)
+    mean_b, sd_b = sample_mean_sd(values_b)
     difference = mean_a - mean_b if n_a and n_b else np.nan
     if visit_changes:
         row = {

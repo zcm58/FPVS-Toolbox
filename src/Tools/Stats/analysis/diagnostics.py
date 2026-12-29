@@ -17,6 +17,8 @@ import pandas as pd
 from scipy import stats
 from statsmodels.stats.multitest import multipletests
 
+from Tools.Stats.analysis.sample_moments import sample_mean_sd, sample_mean_variance
+
 
 DIAGNOSTIC_SCHEMA_VERSION = 1
 MIN_SHAPIRO_N = 3
@@ -285,7 +287,7 @@ def build_variance_diagnostic(
         status = DiagnosticStatus.NOT_ESTIMABLE
         code = "tiny_n"
     else:
-        variance = float(np.var(summary.as_array(), ddof=1))
+        variance = float(sample_mean_variance(summary.as_array())[1])
         if not np.isfinite(variance):
             status = DiagnosticStatus.NOT_ESTIMABLE
             code = "invalid_variance"
@@ -336,7 +338,7 @@ def build_shapiro_diagnostic(
         )
 
     finite = summary.as_array()
-    variance = float(np.var(finite, ddof=1))
+    variance = float(sample_mean_variance(finite)[1])
     if not np.isfinite(variance) or variance <= zero_tolerance:
         return DiagnosticRecord(
             check="normality_shapiro",
@@ -789,7 +791,7 @@ def build_residual_diagnostics(
             n_finite=summary.n_finite,
         )
     else:
-        spread = float(np.std(values, ddof=1))
+        mean, spread = sample_mean_sd(values)
         if not np.isfinite(spread) or spread <= 0.0:
             tail_record = DiagnosticRecord(
                 check="residual_extremes",
@@ -803,7 +805,7 @@ def build_residual_diagnostics(
                 n_finite=summary.n_finite,
             )
         else:
-            standardized = np.abs((values - float(np.mean(values))) / spread)
+            standardized = np.abs((values - mean) / spread)
             maximum = float(np.max(standardized))
             flagged = int(np.sum(standardized > standardized_threshold))
             tail_record = DiagnosticRecord(

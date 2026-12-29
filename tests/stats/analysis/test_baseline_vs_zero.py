@@ -360,12 +360,13 @@ def test_same_sample_provenance_is_explicitly_post_selection() -> None:
     assert set(results["inference_status"]) == {"exploratory_post_selection"}
 
 
-def test_tiny_n_zero_variance_and_nonfinite_cells_are_non_estimable() -> None:
+@pytest.mark.parametrize("constant_value", [1.0, 0.125, 0.1])
+def test_tiny_n_zero_variance_and_nonfinite_cells_are_non_estimable(constant_value) -> None:
     data = pd.DataFrame(
         [
-            {"subject": "S1", "condition": "constant", "roi": "R1", "value": 1.0},
-            {"subject": "S2", "condition": "constant", "roi": "R1", "value": 1.0},
-            {"subject": "S3", "condition": "constant", "roi": "R1", "value": 1.0},
+            {"subject": "S1", "condition": "constant", "roi": "R1", "value": constant_value},
+            {"subject": "S2", "condition": "constant", "roi": "R1", "value": constant_value},
+            {"subject": "S3", "condition": "constant", "roi": "R1", "value": constant_value},
             {"subject": "S1", "condition": "tiny", "roi": "R1", "value": 0.1},
             {"subject": "S2", "condition": "tiny", "roi": "R1", "value": np.inf},
         ]

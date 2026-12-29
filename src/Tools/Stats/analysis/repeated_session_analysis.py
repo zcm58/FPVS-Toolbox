@@ -19,6 +19,7 @@ from scipy import stats
 
 from Tools.Stats.analysis.inference_contracts import FamilySpec
 from Tools.Stats.analysis.multiple_comparisons import apply_family_correction
+from Tools.Stats.analysis.sample_moments import sample_mean_sd
 from Tools.Stats.analysis.welch import welch_statistics
 from Tools.Stats.analysis.repeated_session_contracts import (
     FIXED_ORDER_CONFOUNDING,
@@ -738,8 +739,7 @@ def _paired_delta_statistics(
     alpha: float,
 ) -> dict[str, object]:
     n = int(values.size)
-    mean_delta = float(np.mean(values)) if n else np.nan
-    sd_delta = float(np.std(values, ddof=1)) if n >= 2 else np.nan
+    mean_delta, sd_delta = sample_mean_sd(values)
     result: dict[str, object] = {
         "n_complete_pairs": n,
         "mean_visit_1": float(np.mean(visit_1_values)) if n else np.nan,

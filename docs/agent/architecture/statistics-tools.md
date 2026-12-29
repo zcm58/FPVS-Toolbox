@@ -266,6 +266,10 @@ Rules:
   whole-scalp normalization set is unavailable, every whole-scalp-normalized
   ROI derivative for that recording-condition is unavailable. Summed BCA also
   requires every canonical selected harmonic to be finite before summing.
+  Sum the full electrode-by-harmonic block with `math.fsum` and divide
+  once by the electrode count. Keep exactly constant participant values
+  at zero sample variance in diagnostics and inference. This comparison
+  uses exact equality and leaves existing method-specific limits in place.
 - The Stats page may link users to
   `Settings > Harmonics`, but
   it must not clear the
