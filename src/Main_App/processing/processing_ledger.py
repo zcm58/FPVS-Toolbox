@@ -12,6 +12,7 @@ from pathlib import Path
 from threading import Event
 from typing import TYPE_CHECKING, Any, Iterable, Mapping, Sequence
 
+from Main_App.io.bdf_format import adjacent_bdf_clock
 from Main_App.io.geometry_metadata import (
     configured_geometry_identity,
     validate_source_geometry_identity,
@@ -943,6 +944,8 @@ def _stored_signal_problem(settings: Mapping, entry: Mapping) -> str:
     except (ValueError, TypeError, OverflowError) as exc:
         return f"Review the recording's filter settings: {exc}"
     native = _float_or_none(entry.get("native_sampling_rate_hz"))
+    if adjacent_bdf_clock(native) and str(entry.get("raw_file", "")).lower().endswith(".bdf"):
+        return "Recheck the saved BDF sampling rate. Run Processing again."
     observed = _float_or_none(entry.get("analysis_sampling_rate_hz"))
     if native is not None and observed is not None:
         requested = _float_or_none(settings.get("downsample_rate", settings.get("downsample")))

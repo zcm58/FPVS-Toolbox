@@ -15,6 +15,7 @@ from datetime import date, datetime
 import hashlib
 import json
 import logging
+import math
 import os
 from pathlib import Path
 import re
@@ -31,7 +32,8 @@ import mne
 import numpy as np
 
 from Main_App.io.atomic_write import rename_with_retry
-from Main_App.io.bdf_format import decode_biosemi_status, validate_bdf_record_extent
+from Main_App.io.bdf_format import adjacent_bdf_clock, decode_biosemi_status, validate_bdf_record_extent
+from Main_App.io.bdf_preload import restore_bdf_clock_roundoff
 from Main_App.io.recording_sources import recording_content_identity, source_hashes_by_file
 from Main_App.io.safe_file import regular_file_info
 
@@ -310,6 +312,12 @@ def _verified_outputs(folder: Path, rows: list, required: set[str]) -> bool:
     return not remaining
 
 
+def _require_bdf_clock(metadata: Mapping) -> None:
+    rate = metadata.get("sfreq")
+    if type(rate) not in (int, float) or not 0 < rate < math.inf or adjacent_bdf_clock(rate):
+        raise ValueError("Reimport the BDF to verify its native sampling rate.")
+
+
 def _require_mobile_telemetry(metadata: Mapping) -> None:
     from Main_App.io.mobile_eeg import TELEMETRY_POLICY
 
@@ -344,6 +352,8 @@ def _valid_publication(folder: Path, identity: tuple[dict, ...], key: str, *, mo
             return None
         if layout[2] == ".bdf" and not mobile and "biosemi_epoch_samples" not in metadata:
             return None  # Republish older Status tables that included the epoch bit.
+        if layout[2] == ".bdf":
+            _require_bdf_clock(metadata)  # Regenerate both sampling metadata and event onset times.
         if not _verified_outputs(folder, manifest["outputs"], _required_output_paths(identity, layout, mobile=mobile)):
             return None
         return manifest
@@ -473,9 +483,12 @@ def prepare_bids_recording(
                 from Main_App.io.mobile_eeg import open_mobile_import_source
                 raw = owners.enter_context(open_mobile_import_source(source, settings, project_root=root))
             elif suffix == ".bdf":
-                validate_bdf_record_extent(source, identity[0]["size"])
+                native_rate = validate_bdf_record_extent(source, identity[0]["size"])
                 raw = mne.io.read_raw_bdf(source, preload=False, stim_channel=str(settings.get("stim_channel") or "Status"), verbose=False)
                 owners.callback(raw.close)
+                if (not float(raw.info["sfreq"]).is_integer() and native_rate.denominator == 1
+                        and not restore_bdf_clock_roundoff(raw, float(native_rate))):
+                    raise ValueError("The BDF reader sampling rate disagrees with the recording header.")
             else:
                 from Main_App.io.brain_products import read_brain_products_raw
                 if suffix == ".vhdr":
@@ -561,6 +574,7 @@ def read_bids_recording(recording: BidsRecording, *, preload: bool | str = False
             ):
                 raise ValueError("Imported BrainVision companions differ from the verified BIDS inventory.")
         else:
+            _require_bdf_clock(metadata)
             if not _native_bdf_checked(manifest):
                 validate_bdf_record_extent(recording.header_path, recording.header_path.stat().st_size)
             if "mobile_import" in metadata or "canonical_events" in metadata:
@@ -576,7 +590,11 @@ def read_bids_recording(recording: BidsRecording, *, preload: bool | str = False
         raw = read_raw_bids(recording.bids_path, extra_params=params, verbose=False)
     owns_preload = False
     try:
-        if raw.ch_names != metadata["channel_names"] or raw.n_times != metadata["n_times"] or raw.info["sfreq"] != metadata["sfreq"]:
+        rate_matches = raw.info["sfreq"] == metadata["sfreq"]
+        if not rate_matches and source_suffix == ".bdf" and float(metadata["sfreq"]).is_integer():
+            # MNE re-parses the decimal duration when reopening a verified BDF.
+            rate_matches = restore_bdf_clock_roundoff(raw, float(metadata["sfreq"]))
+        if raw.ch_names != metadata["channel_names"] or raw.n_times != metadata["n_times"] or not rate_matches:
             raise ValueError("Imported recording does not match its validated channel/sample identity.")
         raw.set_channel_types(dict(zip(raw.ch_names, metadata["channel_types"], strict=True)), verbose=False)
         subject = metadata["subject_info"]

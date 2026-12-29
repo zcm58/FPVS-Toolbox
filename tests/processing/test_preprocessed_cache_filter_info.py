@@ -122,6 +122,16 @@ def test_cache_restores_exact_filter_edges_and_identical_spectral_eligibility(
         loaded.close()
 
 
+def test_cache_cannot_replay_a_rounded_native_bdf_clock(tmp_path):
+    raw, kwargs, _, _, meta = _cache_case(tmp_path)
+    stored = json.loads(meta.read_bytes())
+    stored["audit_before"]["sfreq"] = 42 / 0.07
+    meta.write_text(json.dumps(stored), encoding="utf-8")
+    loaded, _, _, status = process_runner._load_preprocessed_cache(**kwargs)
+    assert loaded is None and status == "miss_native_bdf_clock"
+    raw.close()
+
+
 def test_cache_restores_exact_fractional_sampling_rate_without_changing_samples(tmp_path):
     raw, kwargs, _key, fif_path, _meta_path = _cache_case(tmp_path, sfreq=256.1)
     with mne.io.read_raw_fif(fif_path, preload=False, verbose=False) as direct:

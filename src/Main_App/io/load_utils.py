@@ -201,13 +201,10 @@ def _restore_bdf_integer_clock(raw: mne.io.BaseRaw, filepath: str, stim_channel:
         return
     # For example, MNE reads 42 samples / 0.07 s as 599.9999999999999 Hz.
     # Correct only the adjacent float verified by the exact header ratio.
-    rate = float(header)
-    if reported != math.nextafter(rate, reported):
+    from Main_App.io.bdf_preload import restore_bdf_clock_roundoff
+
+    if not restore_bdf_clock_roundoff(raw, float(header)):
         raise ValueError("The BDF reader sampling rate disagrees with the recording header.")
-    with raw.info._unlock():
-        raw.info["sfreq"] = rate
-        if raw.info["lowpass"] == reported / 2:
-            raw.info["lowpass"] = rate / 2
 
 
 def is_bdf_recording_not_started(filepath: str | Path) -> bool:

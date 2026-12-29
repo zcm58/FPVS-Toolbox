@@ -268,13 +268,16 @@ def test_epoch_flag_never_supplies_a_trigger_or_consumes_a_downsample_window(tmp
 
 
 @pytest.mark.parametrize("variant", ["BDF", "BDF+C"])
-def test_adjacent_repeated_mobile_markers_survive_bids_and_preprocessing(tmp_path, variant):
+@pytest.mark.parametrize(("samples", "records"), [(250, 2), (70, 5)])
+def test_adjacent_repeated_mobile_markers_survive_bids_and_preprocessing(tmp_path, variant, samples, records):
     codes = [1, 1, 2, 1, 255, *range(1, 256)]
-    values = np.zeros(500, dtype=np.int64)
+    values = np.zeros(samples * records, dtype=np.int64)
     values[2:2 + len(codes)] = codes
     path = write_bdf(
         tmp_path / "adjacent.bdf", variant=variant, eeg_names=UNICORN_CHANNELS,
-        signal_values={"Status": values.reshape(2, 250).tolist()},
+        samples_per_record=samples, record_duration=str(samples / 250),
+        record_onsets=tuple(str(i * samples / 250) for i in range(records)),
+        signal_values={"Status": values.reshape(records, samples).tolist()},
     )
     settings = _settings(path, preload_in_memory=True)
     settings.update(hardware_platform="unicorn", electrode_montage="unicorn8", downsample_rate=250,

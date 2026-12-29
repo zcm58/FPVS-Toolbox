@@ -87,6 +87,34 @@ def test_native_calibration_must_be_representable(tmp_path, physical, digital):
         validate_bdf_record_extent(source, source.stat().st_size)
 
 
+@pytest.mark.parametrize("platform", ["biosemi", "biosemi_active_three"])
+def test_bids_keeps_integer_clock_through_import_reuse_and_reopen(tmp_path, platform):
+    from Main_App.io.bids_import import prepare_bids_recording, read_bids_recording
+
+    source = write_bdf(tmp_path / "clock.bdf", samples_per_record=42, record_duration="0.07",
+                       record_onsets=("0", "0.07"), signal_values={"Status": [[0] * 42, [55] + [0] * 41]})
+    settings = {"hardware_platform": platform, "hardware_confirmed": True}
+    first = prepare_bids_recording(source, project_root=tmp_path, settings=settings)
+    sidecar, = first.header_path.parent.glob("*_eeg.json")
+    assert json.loads(sidecar.read_bytes())["SamplingFrequency"] == 600
+    table, = first.header_path.parent.glob("*_events.tsv")
+    with table.open(encoding="utf-8", newline="") as stream:
+        row, = csv.DictReader(stream, delimiter="\t")
+        assert (int(row["sample"]), float(row["onset"])) == (42, 0.07)
+    cached = prepare_bids_recording(source, project_root=tmp_path, settings=settings)
+    assert cached.reused
+    with read_bids_recording(cached) as raw:
+        assert (raw.info["sfreq"], raw.info["lowpass"], raw.n_times) == (600, 300, 84)
+
+    receipt = json.loads(first.manifest_path.read_bytes())
+    for bad_rate in ("600", None, 42 / 0.07):
+        receipt["recording"]["sfreq"] = bad_rate
+        first.manifest_path.write_text(json.dumps(receipt), encoding="utf-8")
+        with pytest.raises(ValueError, match="Reimport"):
+            read_bids_recording(first)
+    assert not prepare_bids_recording(source, project_root=tmp_path, settings=settings).reused
+
+
 def test_inverted_physical_range_keeps_negative_gain(tmp_path):
     from Main_App.io.bids_import import prepare_bids_recording, read_bids_recording
 

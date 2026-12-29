@@ -201,8 +201,17 @@ def _read_header(stream: BinaryIO) -> tuple[BdfHeader, bytes]:
     return _header(fixed, signal_bytes), fixed + signal_bytes
 
 
-def validate_bdf_record_extent(path: Path, file_size: int) -> None:
-    """Verify 24-bit records, calibration ranges and the native time grid before import."""
+def adjacent_bdf_clock(sfreq: float | None) -> bool:
+    """Identify old BDF results one float away from a whole-Hz clock for revalidation."""
+    if sfreq is None:
+        return False
+    rate = float(sfreq)
+    return (math.isfinite(rate) and rate > 0 and not rate.is_integer()
+            and rate == math.nextafter(round(rate), rate))
+
+
+def validate_bdf_record_extent(path: Path, file_size: int) -> Fraction:
+    """Verify records, ranges and continuity, then return the exact non-annotation rate."""
     with path.open("rb") as stream:
         fixed = stream.read(256)
         if len(fixed) != 256 or fixed[:8] != b"\xffBIOSEMI":
@@ -253,6 +262,7 @@ def validate_bdf_record_extent(path: Path, file_size: int) -> None:
         if marker != b"BDF+C" or not timing:
             raise BdfFormatError("BDF format marker and annotation channels disagree.")
         _validate_native_clock(path, duration, offset, samples, timing, records)
+    return rates.pop() / Fraction(duration)
 
 
 _ACQUISITION_SKIP = "BAD_ACQ_SKIP indicates missing samples. Use a continuous recording."

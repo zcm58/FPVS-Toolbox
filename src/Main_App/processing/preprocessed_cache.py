@@ -20,6 +20,7 @@ from Main_App.io.acquisition_metadata import (
     uses_studio_trigger_bytes,
 )
 from Main_App.io.atomic_write import atomic_write
+from Main_App.io.bdf_format import adjacent_bdf_clock
 from Main_App.io.buffered_fif import save_raw_fif
 from Main_App.io.memmap_paths import file_memmap_path
 from Main_App.io.pipeline_events import (
@@ -448,6 +449,8 @@ def load_preprocessed_cache(
         audit_before = metadata.get("audit_before")
         if not isinstance(audit_before, dict):
             return None, None, 0, "miss_missing_audit"
+        if file_path.suffix.lower() == ".bdf" and adjacent_bdf_clock(audit_before.get("sfreq")):
+            return None, None, 0, "miss_native_bdf_clock"
         from Main_App.processing.temporal_filters import validate_recording_filter
         try:
             validate_recording_filter(settings, audit_before.get("sfreq"))

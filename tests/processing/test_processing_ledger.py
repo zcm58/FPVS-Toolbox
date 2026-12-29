@@ -2733,6 +2733,7 @@ def test_incremental_recording_needs_correct_grid_and_final_reference(tmp_path, 
 
 @pytest.mark.parametrize("field, value, message", [
     ("native_sampling_rate_hz", None, "sampling"),
+    ("native_sampling_rate_hz", 42 / 0.07, "sampling"),
     ("analysis_sampling_rate_hz", "bad", "sampling"),
     ("reference_requested", False, "initial reference"),
     ("reference_requested", 1, "initial reference"),

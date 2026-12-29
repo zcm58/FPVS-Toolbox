@@ -22,6 +22,7 @@ from typing import Literal
 import mne
 
 from Main_App.io.acquisition_profiles import resolve_acquisition_contract
+from Main_App.io.bdf_preload import restore_bdf_clock_roundoff
 from Main_App.io.recording_events import EventAuthority
 from Main_App.io.recording_inspection import RecordingInspection, inspect_eeg_recording
 from Main_App.io.unicorn_units import UnicornUnitError, require_unicorn_contract
@@ -212,8 +213,10 @@ def open_unicorn_recording_raw(
         header = inspection.source.header
         expected_names = [signal.label for signal in header.signals if not signal.is_annotation]
         expected_samples = header.data_records * int(Fraction(header.record_duration) * 250)
-        if (raw.ch_names != expected_names or raw.info["sfreq"] != 250 or raw.n_times != expected_samples
-                or len(raw.get_channel_types(picks="eeg")) != 8):
+        # _reader_roles verified exactly 250 Hz on every non-annotation signal.
+        if (raw.ch_names != expected_names or raw.n_times != expected_samples
+                or len(raw.get_channel_types(picks="eeg")) != 8
+                or not restore_bdf_clock_roundoff(raw, 250.0)):
             raise UnicornUnitError("MNE did not preserve the validated Unicorn channel/native-sample contract.")
         provenance = {
             "adapter": "unicorn_bdf_mne_reader", "version": "1.0", "mne_version": mne.__version__,

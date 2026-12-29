@@ -54,6 +54,19 @@ def _fixture(path, **kwargs):
     return write_bdf(path, **options)
 
 
+@pytest.mark.parametrize(("samples", "duration"), [(70, "0.28"), (51, "0.204")])
+def test_decimal_record_duration_preserves_native_clock_and_events(tmp_path, samples, duration):
+    path = _fixture(
+        tmp_path / "native.bdf", samples_per_record=samples, record_duration=duration,
+        signal_values={"Status": [[0] * (samples - 2) + [55, 55]]},
+    )
+    with open_unicorn_recording_raw(path, _settings(), project_root=tmp_path, event_authority="status") as rec:
+        assert rec.raw.info["sfreq"] == 250
+        assert rec.raw.info["lowpass"] == 125
+        assert rec.raw.n_times == samples
+        assert rec.inspection.events.as_mne_events()[:, 0].tolist() == [samples - 2, samples - 1]
+
+
 def _scratch_directories(project_root):
     return list((project_root / ".fpvs_processing" / "unicorn_reader").glob("reader-*"))
 
@@ -192,6 +205,7 @@ def test_biosemi_rejected_before_source_or_project_io(tmp_path, explicit):
     {"physical_ranges": {name: (-700000, 700000) for name in EEG}},
     {"signal_units": {EEG[0]: "uV", **dict.fromkeys(AUXILIARIES, "")}},
     {"samples_per_record": 200, "signal_values": {}},
+    {"samples_per_record": 70, "record_duration": "0.280001", "signal_values": {}},
     {"unit": "uV", "eeg_names": (*EEG, *AUXILIARIES, "Unknown")},
     {"variant": "BDF+D"},
     {"variant": "BDF+C", "record_onsets": ("0", "2"), "signal_values": {}},

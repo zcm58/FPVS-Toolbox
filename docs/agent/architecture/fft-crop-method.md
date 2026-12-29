@@ -80,7 +80,13 @@ The BioSemi loader checks fractional readings against the
 [BDF header](https://www.biosemi.com/faq/file_format.htm). For example, 42
 samples per 0.07 s record gives exactly 600 Hz. The loader corrects a
 one-float rounding error only when the header proves an integer rate.
-The recorded samples and trigger positions stay unchanged.
+The Unicorn reader also accepts 70 samples per 0.28 s (exactly 250 Hz)
+even when MNE reports 249.99999999999997 Hz. All recorded signals must
+still have the [native 250 Hz rate](https://github.com/unicorn-bi/Unicorn-Suite-Hybrid-Black-User-Manual).
+Toolbox uses the verified clock when writing and reopening BIDS. The
+recorded samples and trigger positions stay unchanged. For older BioSemi
+imports with this rounding error, repeat processing to rebuild event times
+and spectra. A genuine fractional rate such as 256.1 Hz remains fractional.
 
 For integer sampling rates, the required FFT-compatible sample step is:
 

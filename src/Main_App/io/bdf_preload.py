@@ -83,6 +83,20 @@ _NATIVE_NUMPY = {name: getattr(np, name) for name in
                  ("fromfile", "empty", "right_shift", "negative", "uint8", "int32")}
 
 
+def restore_bdf_clock_roundoff(raw: mne.io.BaseRaw, rate: float) -> bool:
+    """Restore a header-verified rate only for adjacent floats, without resampling."""
+    reported = float(raw.info["sfreq"])
+    if reported == rate:
+        return True
+    if reported != math.nextafter(rate, reported):
+        return False
+    with raw.info._unlock():
+        raw.info["sfreq"] = rate
+        if raw.info["lowpass"] == reported / 2:
+            raw.info["lowpass"] = rate / 2
+    return True
+
+
 class BoundedBdfStatusReadError(RuntimeError):
     """A narrow Status read is required by the admitted memory budget."""
 
