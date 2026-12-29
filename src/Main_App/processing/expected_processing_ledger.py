@@ -1876,6 +1876,8 @@ def build_expected_recording_condition_plan(
                     event_plan, settings=planning_settings or {},
                     participant_id=state.info.subject_id,
                     recording_id=state.info.recording_id,
+                    source_file_path=raw_path, session_id=state.info.session_id,
+                    session_label=state.info.session_label,
                 )
             except ValueError as exc:
                 raise ExpectedRecordingConditionPlanError(str(exc)) from exc

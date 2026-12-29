@@ -146,6 +146,7 @@ def _approved_event_plan(
     events: list[list[int]],
     protocol: FrequencyProtocol | None = None,
     decisions: dict[str, dict[str, object]] | None = None,
+    reviewed_path: Path | None = None,
     n_times: int = 100,
     first_samp: int = 0,
     recording_id: str | None = None,
@@ -153,7 +154,7 @@ def _approved_event_plan(
     resolved_protocol = protocol or _protocol()
     event_array = np.asarray(events, dtype=np.int64)
     review_scope = {
-        "source_file_path": str(Path("marker-review-fixture.bdf").resolve()),
+        "source_file_path": str(reviewed_path.resolve()) if reviewed_path else None,
         "participant_id": "P01",
         "recording_id": None,
         "session_id": None,
@@ -486,6 +487,7 @@ def test_marker_review_exclusion_plans_no_workbook_but_not_a_final_outcome(
             [30, 0, 55],
         ],
         decisions={"1:0": {"decision": "exclude_occurrence"}},
+        reviewed_path=processing_plan.states[0].info.path,
     )
 
     expected = build_expected_recording_condition_plan(
@@ -503,6 +505,29 @@ def test_marker_review_exclusion_plans_no_workbook_but_not_a_final_outcome(
     assert occurrence.source_start_sample is None
     assert occurrence.source_stop_sample is None
     assert occurrence.to_payload()["final_outcome"] is None
+
+
+@pytest.mark.parametrize("mismatch", ["file", "participant", "visit"])
+def test_matching_trigger_times_cannot_transfer_a_manual_exclusion(tmp_path, mismatch):
+    raw = tmp_path / "P01.bdf"
+    raw.write_bytes(b"synthetic")
+    info = RawFileInfo(raw, "P02" if mismatch == "participant" else "P01")
+    if mismatch == "visit":
+        info = replace(info, recording_id="P01_V2", session_id="V2", session_label="Follow-up",
+                       visit_index=2, source_id="P01")
+    event_map = {"Condition A": 1}
+    processing_plan = _processing_plan(tmp_path, event_map=event_map, infos=(info,))
+    event_plan = _approved_event_plan(
+        event_map=event_map,
+        events=[[0, 0, 1], [10, 0, 55], [12, 0, 55], [20, 0, 55], [30, 0, 55]],
+        decisions={"1:0": {"decision": "exclude_occurrence"}},
+        reviewed_path=tmp_path / "other.bdf" if mismatch == "file" else raw,
+    )
+    with pytest.raises(ExpectedRecordingConditionPlanError, match="different recording|source file"):
+        build_expected_recording_condition_plan(
+            processing_plan=processing_plan, event_map=event_map, frequency_protocol=_protocol(),
+            approved_event_plans={info.processing_id: event_plan},
+        )
 
 
 def test_current_run_rejects_unresolved_or_missing_marker_plan(tmp_path: Path) -> None:

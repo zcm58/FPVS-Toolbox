@@ -71,8 +71,19 @@ def marker_recording_identity(
     )
 
 
+def marker_integer(value: Any, field_name: str) -> int:
+    """Keep signed sample origins and integer-valued event codes exact."""
+    try:
+        number = int(value)
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise MarkerIntegrityError(f"{field_name} must be an integer.") from exc
+    if isinstance(value, (bool, np.bool_)) or number != value:
+        raise MarkerIntegrityError(f"{field_name} must be an integer.")
+    return number
+
+
 def _positive_fraction(value: Any, *, field_name: str) -> Fraction:
-    if isinstance(value, bool):
+    if isinstance(value, (bool, np.bool_)):
         raise MarkerIntegrityError(f"{field_name} must be a finite positive number.")
     if isinstance(value, float) and not math.isfinite(value):
         raise MarkerIntegrityError(f"{field_name} must be a finite positive number.")
@@ -134,10 +145,6 @@ def _optional_text(value: object) -> str | None:
         return None
     normalized = str(value).strip()
     return normalized or None
-
-
-def _optional_int(value: object) -> int | None:
-    return int(value) if value is not None else None
 
 
 def _normalized_path_identity(value: str | Path) -> str:
@@ -364,6 +371,10 @@ class MarkerReviewDecision:
     verified_stop_sample: int | None = None
 
     def __post_init__(self) -> None:
+        for field in ("condition_code", "repetition_index", "verified_start_sample", "verified_stop_sample"):
+            value = getattr(self, field)
+            if value is not None and type(value) is not int:
+                raise MarkerIntegrityError(f"Marker review {field} must be an integer.")
         if not str(self.reason or "").strip():
             object.__setattr__(self, "reason", "No reason provided")
 
@@ -388,8 +399,8 @@ class MarkerReviewDecision:
                 session_id=_optional_text(value.get("session_id")),
                 session_label=_optional_text(value.get("session_label")),
                 condition_label=_optional_text(value.get("condition_label")),
-                condition_code=_optional_int(value.get("condition_code")),
-                repetition_index=_optional_int(value.get("repetition_index")),
+                condition_code=value.get("condition_code"),
+                repetition_index=value.get("repetition_index"),
                 occurrence_key=_optional_text(value.get("occurrence_key")),
                 reviewed_marker_plan_fingerprint=_optional_text(
                     value.get("reviewed_marker_plan_fingerprint")
@@ -400,10 +411,8 @@ class MarkerReviewDecision:
                 evidence_type=_optional_text(value.get("evidence_type")),
                 evidence_note=_optional_text(value.get("evidence_note")),
                 evidence_reference=_optional_text(value.get("evidence_reference")),
-                verified_start_sample=_optional_int(
-                    value.get("verified_start_sample")
-                ),
-                verified_stop_sample=_optional_int(value.get("verified_stop_sample")),
+                verified_start_sample=value.get("verified_start_sample"),
+                verified_stop_sample=value.get("verified_stop_sample"),
             )
         except (TypeError, ValueError) as exc:
             raise MarkerIntegrityError("Marker review decision is malformed.") from exc
@@ -611,10 +620,10 @@ def build_marker_integrity_plan(
         sampling_rate_hz,
         field_name="sampling_rate_hz",
     )
-    sample_count = int(n_times)
+    sample_count = marker_integer(n_times, "n_times")
     if sample_count <= 0:
         raise MarkerIntegrityError("n_times must be positive.")
-    sample_origin = int(first_samp)
+    sample_origin = marker_integer(first_samp, "first_samp")
     recording_stop = sample_origin + sample_count
 
     source_schema = None
@@ -627,7 +636,7 @@ def build_marker_integrity_plan(
         label = str(raw_label).strip()
         if not label:
             continue
-        code = int(raw_code)
+        code = marker_integer(raw_code, "condition code")
         labels_by_code[code].append(label)
     if not labels_by_code:
         raise MarkerIntegrityError("A non-empty condition event map is required.")
@@ -916,6 +925,12 @@ def _validate_marker_review_receipt(
             "condition occurrence."
         )
 
+    _validate_marker_review_scope(decision, review_scope)
+
+
+def _validate_marker_review_scope(
+    decision: MarkerReviewDecision, review_scope: Mapping[str, Any],
+) -> None:
     if not str(decision.participant_id or "").strip():
         raise MarkerIntegrityError(
             "Marker review decision is missing its participant scope."
@@ -942,7 +957,7 @@ def _validate_marker_review_receipt(
         actual = _normalized_optional_scope_text(getattr(decision, field_name))
         if actual != expected:
             raise MarkerIntegrityError(
-                f"Marker review decision {field_name} scope is stale."
+                f"Marker review decision {field_name} scope is stale. Check for a different recording."
             )
 
 
@@ -1129,17 +1144,23 @@ def approve_configured_condition_exclusion(
 
 def validate_configured_condition_exclusions(
     event_plan_payload: Mapping[str, Any], *, settings: Mapping[str, Any],
-    participant_id: str, recording_id: str | None,
+    participant_id: str, recording_id: str | None, source_file_path: str | Path,
+    session_id: str | None, session_label: str | None,
 ) -> None:
-    """Reject a settings-derived exclusion after its persisted source changes."""
+    """Bind every review to its recording and recheck settings-derived exclusions."""
+    scope = {
+        "source_file_path": source_file_path, "participant_id": participant_id,
+        "recording_id": recording_id, "session_id": session_id, "session_label": session_label,
+    }
     for approved in event_plan_payload.get("approved_occurrences", ()):
         payload = approved.get("decision_payload") if isinstance(approved, Mapping) else None
-        if not isinstance(payload, Mapping) or payload.get("reviewer_state") != MARKER_REVIEWER_STATE_CONDITION_EXCLUDED:
+        if payload is None:
             continue
         decision = MarkerReviewDecision.from_payload(payload)
+        _validate_marker_review_scope(decision, scope)
+        if decision.reviewer_state != MARKER_REVIEWER_STATE_CONDITION_EXCLUDED:
+            continue
         evidence = _validate_condition_exclusion_receipt(decision)
-        if decision.participant_id != participant_id or decision.recording_id != recording_id:
-            raise MarkerIntegrityError("Persisted condition exclusion belongs to a different recording.")
         current = _configured_condition_exclusion(
             settings, participant_id=participant_id, recording_id=recording_id,
             condition_label=str(decision.condition_label),
@@ -1182,6 +1203,14 @@ def apply_marker_review_decision(
         ) != evidence:
             raise MarkerIntegrityError("Persisted condition exclusion is not configured.")
 
+    return _reviewed_span(occurrence, decision)
+
+
+def _reviewed_span(
+    occurrence: MarkerOccurrencePlan, decision: MarkerReviewDecision,
+) -> ApprovedOccurrenceSpan:
+    """Resolve the exact bounds authorized by a validated review receipt."""
+    choice = decision.decision.strip()
     decision_payload = asdict(decision)
     if choice == MARKER_DECISION_EXCLUDE:
         return _approved_span(
@@ -1216,8 +1245,8 @@ def apply_marker_review_decision(
             raise MarkerIntegrityError(
                 "A verified contiguous span requires explicit start and stop samples."
             )
-        start = int(decision.verified_start_sample)
-        stop = int(decision.verified_stop_sample)
+        start = decision.verified_start_sample
+        stop = decision.verified_stop_sample
         if stop - start != occurrence.expected_analyzed_samples:
             raise MarkerIntegrityError(
                 "The verified contiguous span must contain exactly the project's "
@@ -1299,16 +1328,13 @@ def validate_approved_event_plan(
         sampling_rate_hz,
         field_name="sampling_rate_hz",
     )
-    if _positive_fraction(
-        marker_plan.get("sampling_rate_hz"),
-        field_name="planned_sampling_rate_hz",
-    ) != sample_rate:
-        raise MarkerIntegrityError("Preflight marker plan sampling rate is stale.")
-    sample_origin = int(first_samp)
-    if int(marker_plan.get("first_samp", -1)) != sample_origin:
-        raise MarkerIntegrityError("Preflight marker plan sample origin is stale.")
-    if int(event_plan_payload.get("first_samp", -1)) != sample_origin:
-        raise MarkerIntegrityError("Preflight event plan sample origin is stale.")
+    sample_origin = marker_integer(first_samp, "first_samp")
+    sample_count = marker_integer(n_times, "n_times")
+    for plan, key in ((marker_plan, "sampling_rate_hz"), (event_plan_payload, "sfreq")):
+        if _positive_fraction(plan.get(key), field_name=key) != sample_rate:
+            raise MarkerIntegrityError("Preflight marker plan sampling rate is stale.")
+        if marker_integer(plan.get("first_samp"), "first_samp") != sample_origin:
+            raise MarkerIntegrityError("Preflight marker plan sample origin is stale.")
     normalized = _normalized_events(events)
     if any(plan.get("event_count") != len(normalized) for plan in (marker_plan, event_plan_payload)):
         raise MarkerIntegrityError("Preflight marker event count is stale.")
@@ -1317,7 +1343,7 @@ def validate_approved_event_plan(
         raise MarkerIntegrityError("Preflight marker event digest is stale.")
     if str(marker_plan.get("protocol_fingerprint") or "") != protocol.fingerprint:
         raise MarkerIntegrityError("Preflight marker plan protocol is stale.")
-    if int(event_plan_payload.get("n_times", -1)) != int(n_times):
+    if marker_integer(event_plan_payload.get("n_times"), "n_times") != sample_count:
         raise MarkerIntegrityError("Preflight marker plan recording length is stale.")
     planned_fingerprint = str(marker_plan.get("fingerprint") or "").strip()
     if not _is_sha256(planned_fingerprint):
@@ -1403,22 +1429,19 @@ def validate_approved_event_plan(
         }
         if approved.disposition not in allowed_dispositions:
             raise MarkerIntegrityError("Approved occurrence disposition is unsupported.")
+        rebuilt_occurrence = rebuilt_occurrences_by_key.get(approved.occurrence_key)
+        if rebuilt_occurrence is None:
+            raise MarkerIntegrityError("Approved occurrence is missing from the current marker plan.")
         if approved.disposition == "automatic_clean":
             if approved.decision_payload is not None:
                 raise MarkerIntegrityError(
                     "Automatically approved occurrence cannot contain a manual decision."
                 )
+            expected_span = approve_clean_occurrence(rebuilt_occurrence)
         else:
             if approved.decision_payload is None:
                 raise MarkerIntegrityError(
                     "Manually reviewed occurrence is missing its audit receipt."
-                )
-            rebuilt_occurrence = rebuilt_occurrences_by_key.get(
-                approved.occurrence_key
-            )
-            if rebuilt_occurrence is None:
-                raise MarkerIntegrityError(
-                    "Reviewed occurrence is missing from the current marker plan."
                 )
             reviewed_decision = MarkerReviewDecision.from_payload(
                 approved.decision_payload
@@ -1439,6 +1462,9 @@ def validate_approved_event_plan(
                 raise MarkerIntegrityError(
                     "Marker review receipt does not match the approved disposition."
                 )
+            expected_span = _reviewed_span(rebuilt_occurrence, reviewed_decision)
+        if (approved.start_sample, approved.stop_sample) != (expected_span.start_sample, expected_span.stop_sample):
+            raise MarkerIntegrityError("Approved bounds differ from the current markers or reviewed span.")
         if approved.is_excluded:
             if approved.start_sample is not None or approved.stop_sample is not None:
                 raise MarkerIntegrityError("Excluded occurrence cannot contain a span.")
@@ -1451,7 +1477,7 @@ def validate_approved_event_plan(
                 )
             onset = int(occurrence.get("onset_sample", -1))
             block_stop = int(occurrence.get("block_stop_sample", -1))
-            recording_stop = sample_origin + int(n_times)
+            recording_stop = sample_origin + sample_count
             if onset < sample_origin or block_stop > recording_stop:
                 raise MarkerIntegrityError(
                     "Approved occurrence evidence is outside the source Raw sample grid."

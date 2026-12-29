@@ -21,6 +21,7 @@ from Main_App.processing.marker_integrity import (
     approve_configured_condition_exclusion,
     approve_clean_occurrence,
     build_marker_integrity_plan,
+    marker_integer,
 )
 from Main_App.projects.frequency_protocol import FrequencyProtocol
 from Main_App.projects.condition_trigger_maps import resolve_recording_event_schema
@@ -147,10 +148,10 @@ def plan_preflight_qc_events(
     """
 
     sample_rate = float(sfreq)
-    sample_count = int(n_times)
-    sample_origin = int(first_samp)
+    sample_count = marker_integer(n_times, "n_times")
+    sample_origin = marker_integer(first_samp, "first_samp")
     recording_stop = sample_origin + sample_count
-    if not np.isfinite(sample_rate) or sample_rate <= 0.0:
+    if isinstance(sfreq, (bool, np.bool_)) or not np.isfinite(sample_rate) or sample_rate <= 0.0:
         raise ValueError("sfreq must be a positive finite value")
     if sample_count <= 0:
         raise ValueError("n_times must be positive")
@@ -162,7 +163,7 @@ def plan_preflight_qc_events(
         clean_label = str(label).strip()
         if not clean_label:
             continue
-        labels_by_code[int(value)].append(clean_label)
+        labels_by_code[marker_integer(value, "condition code")].append(clean_label)
     if not labels_by_code:
         raise ValueError(
             "A non-empty condition event map is required for preflight QC v4."

@@ -651,7 +651,9 @@ def _run_full_pipeline_for_file(
         from Main_App.processing.marker_integrity import validate_configured_condition_exclusions
         validate_configured_condition_exclusions(
             event_plan_payload, settings=settings, participant_id=participant_id,
-            recording_id=recording_id,
+            recording_id=recording_id, source_file_path=file_path,
+            session_id=_session_id_for_file(file_path, settings),
+            session_label=_mapped_text_for_file(file_path, settings, "_fpvs_session_label_by_file"),
         )
         unresolved_occurrences = event_plan_payload.get("unresolved_occurrences")
         if unresolved_occurrences not in (None, [], ()):

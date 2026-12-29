@@ -161,15 +161,15 @@ def test_persisted_condition_exclusion_resolves_short_markers_without_human_revi
     )
     assert approved[0].is_excluded
     marker_module.validate_configured_condition_exclusions(
-        payload, settings=settings, participant_id="P01", recording_id="P01_visit-1",
+        payload, settings=settings, **_review_scope(),
     )
     with pytest.raises(MarkerIntegrityError, match="stale"):
         marker_module.validate_configured_condition_exclusions(
-            payload, settings={}, participant_id="P01", recording_id="P01_visit-1",
+            payload, settings={}, **_review_scope(),
         )
     with pytest.raises(MarkerIntegrityError, match="different recording"):
         marker_module.validate_configured_condition_exclusions(
-            payload, settings=settings, participant_id="P02", recording_id="P01_visit-1",
+            payload, settings=settings, **{**_review_scope(), "participant_id": "P02"},
         )
     original = MarkerReviewDecision.from_payload(receipt)
     plan = _plan([10, 16])
@@ -955,6 +955,77 @@ def test_runner_validation_accepts_only_current_fully_approved_preflight_plan() 
 
     assert len(approved) == 1
     assert (approved[0].start_sample, approved[0].stop_sample) == (10, 34)
+
+
+@pytest.mark.parametrize("field,value", [
+    ("verified_start_sample", 12.5), ("verified_stop_sample", 36.5),
+    ("condition_code", True), ("repetition_index", False),
+])
+def test_manual_review_receipts_never_round_coordinates_or_identifiers(field, value):
+    plan = _plan([10, 12, 18, 24, 30, 36])
+    decision = _review_decision(
+        plan, plan.occurrences[0], MARKER_DECISION_USE_CONTIGUOUS,
+        verified_start_sample=12, verified_stop_sample=36,
+    )
+    with pytest.raises(MarkerIntegrityError):
+        MarkerReviewDecision.from_payload({**asdict(decision), field: value})
+
+
+@pytest.mark.parametrize("change", ["shift_clean", "skip_review", "shift_review", "wrong_candidate", "no_evidence"])
+def test_saved_span_must_follow_current_marker_evidence_and_review(change):
+    samples = [10, 16, 22, 28, 34] if change == "shift_clean" else [10, 12, 18, 24, 30, 36]
+    events = _events(samples)
+    plan = _plan(samples)
+    occurrence = plan.occurrences[0]
+    start, disposition, receipt = 11, "automatic_clean", None
+    if change in ("shift_review", "wrong_candidate"):
+        disposition = MARKER_DECISION_USE_CONTIGUOUS
+        start = 13
+        selected = 12 if change == "shift_review" else start
+        receipt = asdict(_review_decision(
+            plan, occurrence, disposition,
+            verified_start_sample=selected, verified_stop_sample=selected + 24,
+        ))
+    elif change == "no_evidence":
+        start, disposition = 10, MARKER_DECISION_RETAIN_FULL
+        receipt = asdict(_review_decision(plan, occurrence, disposition))
+    # A newly calculated fingerprint cannot justify a different or unreviewed crop.
+    span = marker_module._approved_span(
+        occurrence, disposition=disposition, start=start, stop=start + 24, decision_payload=receipt,
+    )
+    options = dict(events=events, event_map={"Faces": 1}, n_times=60)
+    payload = plan_preflight_qc_events(sfreq=12, frequency_protocol=_protocol(), **options).to_payload()
+    payload.update(approved_occurrences=[span.to_payload()], unresolved_occurrences=[])
+    with pytest.raises(MarkerIntegrityError):
+        validate_approved_event_plan(
+            event_plan_payload=payload, sampling_rate_hz=12, protocol=_protocol(), **options,
+        )
+
+
+@pytest.mark.parametrize("key,value", [
+    ("first_samp", 0.9), ("first_samp", False), ("n_times", 60.9),
+    ("event_map", {"Faces": 1.5}), ("event_map", {"Faces": True}),
+])
+def test_marker_planning_never_truncates_the_acquisition_grid_or_onset_code(key, value):
+    options = dict(events=_events([10, 16, 22, 28, 34]), event_map={"Faces": 1}, n_times=60)
+    options[key] = value
+    with pytest.raises(MarkerIntegrityError):
+        build_marker_integrity_plan(sampling_rate_hz=12, protocol=_protocol(), **options)
+    with pytest.raises(ValueError):
+        plan_preflight_qc_events(sfreq=12, frequency_protocol=_protocol(), **options)
+
+
+@pytest.mark.parametrize("key,value", [
+    ("first_samp", 0.9), ("first_samp", False), ("n_times", 60.9), ("sfreq", 99),
+])
+def test_runner_rejects_conflicting_preflight_sample_grid(key, value):
+    options = dict(events=_events([10, 16, 22, 28, 34]), event_map={"Faces": 1}, n_times=60)
+    payload = plan_preflight_qc_events(sfreq=12, frequency_protocol=_protocol(), **options).to_payload()
+    payload[key] = value
+    with pytest.raises(MarkerIntegrityError):
+        validate_approved_event_plan(
+            event_plan_payload=payload, sampling_rate_hz=12, protocol=_protocol(), **options,
+        )
 
 
 @pytest.mark.parametrize("column,value", [(0, 10.5), (2, 55.5), (0, np.nan), (2, np.inf), (0, 2**63)])

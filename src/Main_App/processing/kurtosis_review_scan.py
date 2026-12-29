@@ -1086,7 +1086,7 @@ def scan_kurtosis_review(
                 progress("Kurtosis review scan cancelled", len(indexed_results), total)
             return finished_scan(cancelled=True)
         identity = _identity(info)
-        path, participant, recording, *_session = identity
+        path, participant, recording, session_id, session_label, _visit_index = identity
         known_result = None
         if participant.casefold() in excluded_participants or recording.casefold() in excluded_recordings:
             known_result = _skipped_result(identity, reason=KURTOSIS_REVIEW_SKIP_RECORDING_EXCLUDED)
@@ -1097,6 +1097,7 @@ def scan_kurtosis_review(
                 validate_configured_condition_exclusions(
                     event_plan, settings=settings, participant_id=participant,
                     recording_id=getattr(info, "recording_id", None),
+                    source_file_path=path, session_id=session_id, session_label=session_label,
                 )
                 source_plan = validate_source_analysis_span_context(
                     event_plan_payload=event_plan,
@@ -1288,6 +1289,7 @@ def _scan_kurtosis_review_serial(
             validate_configured_condition_exclusions(
                 event_plan, settings=settings, participant_id=participant,
                 recording_id=getattr(info, "recording_id", None),
+                source_file_path=path, session_id=session_id, session_label=session_label,
             )
             source_plan = validate_source_analysis_span_context(
                 event_plan_payload=event_plan,
