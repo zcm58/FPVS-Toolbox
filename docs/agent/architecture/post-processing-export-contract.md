@@ -467,6 +467,10 @@ denominator. `Whole Scalp Values` retains a clearly labeled post-sum RMS for
 description only; it is not used for normalization. Signed-mean normalization
 remains post-summation: each raw electrode harmonic sum is divided by the
 whole-scalp signed mean before ROI averaging.
+Sum the original harmonic terms across all required electrodes before
+rounding a regional or scalp mean. An exactly zero signed mean leaves the
+signed normalization blank. Report a reviewed exclusion separately from a
+zero vector length.
 
 A primary raw ROI value requires every unique member of its frozen configured
 set and every selected-harmonic value. A reviewed exclusion of one member makes

@@ -36,13 +36,8 @@ from Main_App.processing.roi_coverage import (
     require_canonical_released_dataset_index,
     require_project_final_release,
 )
-from Main_App.projects import (
-    ProjectDatasetIndex,
-    normalize_manual_excluded_participant_conditions,
-    normalize_manual_excluded_participants,
-    normalize_manual_excluded_recording_conditions,
-    normalize_manual_excluded_recordings,
-)
+from Main_App.projects import ProjectDatasetIndex
+from Main_App.projects.preprocessing_settings import normalize_preprocessing_exclusions
 from Main_App.exports.analysis_ready_schema import (
     ANALYSIS_NOTES_SHEET,
     ANALYSIS_READY_RELATIVE_PATH,
@@ -605,16 +600,19 @@ def _append_record_rows(
     condition = str(record.condition)
     pid_key = pid.casefold()
     condition_key = condition.casefold()
-    recording_key = str(record.recording_id or "").casefold()
-    base_notes, _legacy_context_excluded = _record_exclusion_notes(
+    recording_key = str(record.recording_id or pid).casefold()
+    base_notes, context_excluded = _record_exclusion_notes(
         exclusion_context,
         pid_key=pid_key,
         condition_key=condition_key,
         recording_key=recording_key,
     )
-    cell_excluded = bool(coverage_cell.downstream_cell_excluded)
-    decision_note = _coverage_cell_decision_note(coverage_cell)
-    if cell_excluded:
+    # A manual preprocessing exclusion can postdate the underlying measurement.
+    # Keep the raw audit values, but never publish those cells as available.
+    cell_excluded = context_excluded or bool(coverage_cell.downstream_cell_excluded)
+    decision_note = "the source is excluded by the current project settings."
+    if coverage_cell.downstream_cell_excluded:
+        decision_note = _coverage_cell_decision_note(coverage_cell)
         base_notes.append(decision_note)
         _append_flag(
             issue_flag_rows,
@@ -674,6 +672,7 @@ def _append_record_rows(
         expected_scalp_channels=normalization_coverage.expected_channels,
         normalization_available=normalization_available,
     )
+    roi_terms = prepared.attrs.pop("roi_terms")
     if cell_excluded:
         prepared["RMS Normalized BCA"] = math.nan
         prepared["Signed Mean Normalized BCA"] = math.nan
@@ -695,7 +694,7 @@ def _append_record_rows(
     descriptive_rms = (
         float(np.sqrt(np.mean(np.square(finite_raw.to_numpy(dtype=float))))) if not finite_raw.empty else math.nan
     )
-    signed_mean = float(finite_raw.mean()) if not finite_raw.empty else math.nan
+    signed_mean = prepared.attrs["signed_scalp_mean_uv"]
     normalization_notes: list[str] = []
     if not normalization_available:
         if cell_excluded:
@@ -715,7 +714,9 @@ def _append_record_rows(
                 "coverage reason code(s): "
                 + ", ".join(normalization_coverage.reason_codes)
             )
-    if not all(bool(scale["Used for RMS Normalization"]) for scale in harmonic_scales):
+    if normalization_available and not all(
+        scale["Used for RMS Normalization"] for scale in harmonic_scales
+    ):
         normalization_notes.append(
             "At least one selected harmonic lacked a complete, positive "
             "whole-scalp vector length; publication-style RMS-normalized "
@@ -750,7 +751,7 @@ def _append_record_rows(
     ):
         electrode = str(electrode)
         electrode_key = electrode.upper()
-        electrode_notes = list(base_notes)
+        electrode_notes = [*base_notes, *normalization_notes]
         electrode_excluded = base_excluded
         if electrode_key in reviewed_excluded_electrodes:
             electrode_excluded = True
@@ -835,8 +836,6 @@ def _append_record_rows(
         )
     )
 
-    indexed = prepared.set_index("Electrode", drop=False)
-    indexed.index = indexed.index.astype(str).str.upper()
     coverage_by_roi = {
         membership.roi_name.casefold(): membership
         for membership in coverage_cell.roi_memberships
@@ -853,7 +852,7 @@ def _append_record_rows(
             )
         roi_notes = list(base_notes)
         roi_excluded = base_excluded or membership.status != ROI_VALUE_AVAILABLE
-        if membership.status != ROI_VALUE_AVAILABLE:
+        if roi_excluded:
             if cell_excluded:
                 roi_notes.append(
                     "Primary ROI value was not calculated because " + decision_note
@@ -875,26 +874,24 @@ def _append_record_rows(
                 group=group,
                 condition=condition,
                 roi=roi,
-                flag_type="Required ROI electrode unavailable",
+                flag_type=("Excluded recording-condition" if cell_excluded
+                           else "Required ROI electrode unavailable"),
                 flag_scope="Participant-condition-ROI",
                 current_exclusion=True,
                 notes=roi_notes[-1],
             )
             raw = rms_normalized = signed_normalized = math.nan
         else:
-            # QC-21 keeps canonical BioSemi spelling (for example, FCz), while
-            # the exported electrode table uses uppercase lookup keys.
-            roi_frame = indexed.loc[
-                [channel.strip().upper() for channel in membership.used_channels]
-            ]
-            if isinstance(roi_frame, pd.Series):
-                roi_frame = roi_frame.to_frame().T
-            raw = float(roi_frame["Raw Summed BCA"].mean(skipna=False))
-            rms_normalized = float(
-                roi_frame["RMS Normalized BCA"].mean(skipna=False)
+            # Work from the original terms, even if the denominator is tiny.
+            # The all-scalp signed ratio is exactly 1 whenever defined.
+            members = [roi_terms[ch.strip().upper()] for ch in membership.used_channels]
+            raw = math.fsum(value for terms, _ in members for value in terms) / len(members)
+            rms_normalized = (
+                math.fsum(value for _, terms in members for value in terms) / len(members)
+                if normalization_available else math.nan
             )
-            signed_normalized = float(
-                roi_frame["Signed Mean Normalized BCA"].mean(skipna=False)
+            signed_normalized = (
+                raw / signed_mean if math.isfinite(signed_mean) and signed_mean != 0 else math.nan
             )
             if membership.interpolated_channels:
                 roi_notes.append(
@@ -972,12 +969,15 @@ def _prepare_electrode_values(
     prepared["Missing Selected Harmonics"] = ", ".join(
         column for column in selected_columns if bool(missing[column])
     )
-    prepared["Raw Summed BCA"] = numeric.sum(
-        axis=1,
-        min_count=len(selected_columns),
-    ).to_numpy()
+    raw_terms = numeric.to_numpy(dtype=float, copy=False)
+    prepared["Raw Summed BCA"] = [math.fsum(row) for row in raw_terms]
 
     source_count = len(numeric)
+    # Summing across both axes before rounding preserves exact cancellation.
+    prepared.attrs["signed_scalp_mean_uv"] = (
+        math.fsum(raw_terms.flat) / source_count
+        if normalization_available else math.nan
+    )
     vector_lengths = np.sqrt(np.square(numeric).sum(axis=0, min_count=1))
     valid_scales = (
         bool(normalization_available)
@@ -986,10 +986,16 @@ def _prepare_electrode_values(
     )
     safe_scales = vector_lengths.where(valid_scales)
     normalized = numeric.div(safe_scales, axis="columns")
-    prepared["RMS Normalized BCA"] = normalized.sum(
-        axis=1,
-        min_count=len(selected_columns),
-    ).to_numpy()
+    normalized_terms = normalized.to_numpy(dtype=float, copy=False)
+    prepared["RMS Normalized BCA"] = [math.fsum(row) for row in normalized_terms]
+    # Keep the input terms until the last reduction. Summing already-rounded
+    # electrode totals can destroy a small, genuine ROI residual.
+    prepared.attrs["roi_terms"] = {
+        key: (raw_row, normalized_row)
+        for key, raw_row, normalized_row in zip(
+            prepared["Electrode"], raw_terms, normalized_terms, strict=True
+        )
+    }
 
     harmonic_scales: list[dict[str, object]] = []
     for selected_column in selected_columns:
@@ -1022,20 +1028,11 @@ def _build_exclusion_context(
     manifest = index.manifest if isinstance(index.manifest, Mapping) else {}
     preprocessing = manifest.get("preprocessing")
     preprocessing = preprocessing if isinstance(preprocessing, Mapping) else {}
-    manual_participants_display = normalize_manual_excluded_participants(
-        preprocessing.get("manual_excluded_participants")
-    )
-    manual_conditions_display = normalize_manual_excluded_participant_conditions(
-        preprocessing.get("manual_excluded_participant_conditions")
-    )
-    manual_recordings_display = normalize_manual_excluded_recordings(
-        preprocessing.get("manual_excluded_recordings")
-    )
-    manual_recording_conditions_display = (
-        normalize_manual_excluded_recording_conditions(
-            preprocessing.get("manual_excluded_recording_conditions")
-        )
-    )
+    exclusions = normalize_preprocessing_exclusions(preprocessing)
+    manual_participants_display = exclusions["manual_excluded_participants"]
+    manual_conditions_display = exclusions["manual_excluded_participant_conditions"]
+    manual_recordings_display = exclusions["manual_excluded_recordings"]
+    manual_recording_conditions_display = exclusions["manual_excluded_recording_conditions"]
     manual_participants = frozenset(pid.casefold() for pid in manual_participants_display)
     manual_participant_conditions = frozenset(
         (pid.casefold(), condition.casefold())
@@ -1241,11 +1238,12 @@ def _build_exclusion_context(
             record.condition.casefold(),
         )
         recording_key = (
-            str(record.recording_id or "").casefold(),
+            str(record.recording_id or record.participant_id).casefold(),
             record.condition.casefold(),
         )
         if (
-            participant_key in configured_participant_pairs
+            participant_key[0] in manual_participants
+            or participant_key in configured_participant_pairs
             or recording_key[0] in manual_recordings
             or recording_key in configured_recording_pairs
         ):
