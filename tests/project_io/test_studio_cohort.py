@@ -1552,6 +1552,7 @@ def test_reviewed_relocation_keeps_deferred_ownership_and_locks(tmp_path, locked
 
 @pytest.mark.parametrize("change", [
     None, "participant", "visit", "protocol", "self", "ancestor", "run", "attempt", "completed", "missing",
+    "random_seed", "randomization", "planned_markers", "display",
 ])
 def test_continuation_checks_known_parent_visits_before_recording_assignment(tmp_path, change):
     source = make_source()
@@ -1575,6 +1576,15 @@ def test_continuation_checks_known_parent_visits_before_recording_assignment(tmp
         parent["session_id"] = f"continuation-{other['visit_id']}-{'e' * 32}"
     elif change == "run":
         child["runs"][0]["run_id"] = "another"
+    elif change in ("random_seed", "randomization", "planned_markers", "display"):
+        before, after = {
+            "random_seed": (41, 42),
+            "randomization": ({"fixation_count_seed": 16}, {"fixation_count_seed": 22}),
+            "planned_markers": ([[1, 1, "condition_start"]], [[0, 1, "condition_start"]]),
+            "display": ({"total_frames": 600}, {"total_frames": 720}),
+        }[change]
+        parent["runs"][0][change] = before
+        child["runs"][0][change] = after
     elif change == "attempt":
         child["runs"][0]["attempt_number"] = 7
     elif change == "completed":

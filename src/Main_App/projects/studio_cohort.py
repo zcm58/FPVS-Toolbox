@@ -488,9 +488,14 @@ def _check_continuation(visit: Mapping, executions: Mapping) -> None:
                 raise ValueError(conflict)
             for earlier, retry in zip(prior[offset:], runs, strict=True):
                 attempt = earlier.get("attempt_number")
+                # A retry keeps the compiled plan. Actual playback and attempts can differ.
                 if (earlier.get("completion_status") == "completed"
-                        or any(earlier[k] != retry[k] for k in ("run_id", "condition_id", "presentation_number")
-                               if k in earlier and k in retry)
+                        or any(
+                            type(earlier[k]) is not type(retry[k]) or earlier[k] != retry[k]
+                            for k in ("run_id", "condition_id", "condition_name", "presentation_number",
+                                      "random_seed", "randomization", "planned_markers", "display")
+                            if k in earlier and k in retry
+                        )
                         or (attempt is not None and "attempt_number" in retry
                             and (type(attempt) is not int or retry["attempt_number"] != attempt + 1))):
                     raise ValueError(conflict)
