@@ -1093,6 +1093,7 @@ def test_retained_brainvision_visit_with_changed_bytes_can_be_archived(tmp_path)
 
 def test_cohort_review_and_revised_import_keep_history_and_filter_processing(tmp_path, monkeypatch):
     from unittest.mock import Mock
+    from Main_App.processing.condition_interpolation_state import project_processing_identity
     from Main_App.processing import recording_discovery as discovery
     from Main_App.processing.processing_controller import prepare_batch_files, raw_file_info_for_path
     from Main_App.projects.project import Project
@@ -1111,6 +1112,9 @@ def test_cohort_review_and_revised_import_keep_history_and_filter_processing(tmp
                    versions=[source["visits"][0]["protocol_version_id"]], hardware="biosemi")
     project = commit_study_review(root, data, review, **options)
     assert project.recordings
+    before_save = project_processing_identity(project.project_root)
+    project.save()
+    assert project_processing_identity(project.project_root) == before_save
     pipeline = prepare_batch_files(project)
     assert set(pipeline) == {raw / "P001.bdf", raw / "P002_raw.bdf"}
     validate = discovery.validate_repeated_recording_sources_for_processing

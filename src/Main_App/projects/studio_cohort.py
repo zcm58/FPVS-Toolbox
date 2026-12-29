@@ -1051,6 +1051,9 @@ def _publish(root, imported, review, state, method, hardware, group_assignments,
         candidate = deepcopy(manifest)
         candidate.pop("recordings_lock_fingerprint", None)
         registered = Project(root, candidate)
+        if not previous:
+            # Use the same canonical settings before and after the first processing lock.
+            manifest["preprocessing"] = registered.manifest["preprocessing"]
         if current.groups_locked:
             manifest["recordings_lock_fingerprint"] = _recordings_lock_fingerprint(
                 registered.sessions, registered.recording_sources, registered.recordings)
