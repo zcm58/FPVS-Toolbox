@@ -599,6 +599,9 @@ the values supplied to the writer exactly, including signed zero and nonfinite
 FullSNR values. Labels, electrode order, exact FullFFT frequencies, fs/N, units,
 protocol, eligibility fingerprint, and retained-occurrence metadata are saved.
 FullSNR is never reconstructed from the averaged FullFFT array.
+When the sampling rate and sample count are recorded, the one-sided FullFFT
+grid must agree with both at publication and on read. The original frequency
+values are retained. Boolean flags cannot stand in for amplitudes or ratios.
 
 The writer encodes one spectral matrix at a time. The NPZ retains NumPy's
 original member order, array storage order and ZIP64 headers. The writer
@@ -802,4 +805,4 @@ an intervening metadata write.
 
 Individual ranking can use local SNR or local Z with sample standard deviation. Users can omit adjacent ranking bins and discard the largest remaining competitor. Group summaries always use regional SNR. Native exports validate every requested target, noise and ranking bin against the realized passband and notches. Historical spreadsheets without usable filter provenance carry that limitation in each response.
 
-The export saves participant responses, group statistics and method settings under `Regional SNR` in the active project. Trial-mapped projects require a completed processing receipt with matching saved settings, native results and digests. Missing electrodes, incomplete windows, zero noise and ambiguous input spectra stop the export before publication.
+The export saves participant responses, group statistics and method settings under `Regional SNR` in the active project. Trial-mapped projects require a completed processing receipt with matching saved settings, native results and digests. Missing electrodes, incomplete windows, zero noise and ambiguous input spectra stop the export before publication. Historical FullFFT labels must describe a uniform grid from zero within four-decimal rounding, so a missing column cannot shift the neighboring bins.

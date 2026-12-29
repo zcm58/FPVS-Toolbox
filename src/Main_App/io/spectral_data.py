@@ -56,6 +56,33 @@ def _json_text(value) -> str:
     return json.dumps(value, sort_keys=True, separators=(",", ":"), allow_nan=False, default=_json_default)
 
 
+def _sampling_grid(metadata: Mapping, width: int, grid: np.ndarray | None) -> np.ndarray | None:
+    """Validate a supplied FullFFT axis or derive it from the recorded sample grid."""
+    if "sampling_frequency_hz" not in metadata or "fft_sample_count" not in metadata:
+        return grid
+    rate = metadata["sampling_frequency_hz"]
+    samples = metadata["fft_sample_count"]
+    try:
+        hz, count = float(rate), int(samples)
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise SpectralDataError("Invalid FullFFT sampling metadata.") from exc
+    if (isinstance(rate, (bool, np.bool_)) or isinstance(samples, (bool, np.bool_))
+            or not math.isfinite(hz) or hz <= 0 or count <= 0 or count != samples
+            or count // 2 + 1 != width):
+        raise SpectralDataError("Invalid FullFFT sampling rate or sample count for its width.")
+    expected = np.fft.rfftfreq(count, d=1.0 / hz)
+    if grid is None:
+        return expected
+    if np.array_equal(grid, expected):
+        return grid
+    # Permit arithmetic roundoff but retain the original exact values.
+    if grid.shape != expected.shape or not np.allclose(
+        grid, expected, rtol=8 * np.finfo(np.float64).eps, atol=0,
+    ):
+        raise SpectralDataError("FullFFT frequencies conflict with the sampling rate or sample count.")
+    return grid
+
+
 def _spectral_arrays(
     frames: Mapping[str, pd.DataFrame], sheets: list[str], metadata: Mapping | None,
 ) -> Iterator[tuple[str, np.ndarray]]:
@@ -90,17 +117,17 @@ def _spectral_arrays(
         del values
     details = dict(metadata or {})
     frequency_grid = details.pop("frequencies_hz", None)
-    if frequency_grid is None and "sampling_frequency_hz" in details and "fft_sample_count" in details:
-        frequency_grid = np.fft.rfftfreq(int(details["fft_sample_count"]), 1.0 / float(details["sampling_frequency_hz"]))
-    if frequency_grid is not None:
-        grid = np.asarray(frequency_grid, dtype=np.float64)
-        if grid.ndim != 1 or len(grid) != fullfft_width or not np.isfinite(grid).all():
-            raise SpectralDataError("Exact FullFFT frequencies do not match its spectral columns.")
+    grid = _sampling_grid(
+        details, fullfft_width,
+        None if frequency_grid is None else np.asarray(frequency_grid, dtype=np.float64),
+    )
+    if grid is not None and (grid.shape != (fullfft_width,) or not np.isfinite(grid).all()):
+        raise SpectralDataError("Exact FullFFT frequencies do not match its spectral columns.")
     metadata_json = np.asarray(_json_text({
         "version": SPECTRAL_COMPANION_VERSION, "sheets": sheets, "metadata": details,
-        "has_exact_fullfft_frequencies": frequency_grid is not None,
+        "has_exact_fullfft_frequencies": grid is not None,
     }), dtype=np.str_)
-    if frequency_grid is not None:
+    if grid is not None:
         yield "fullfft_frequencies_hz", grid
     yield "metadata_json", metadata_json
 
@@ -236,9 +263,13 @@ def _companion_payload(workbook: Path, descriptor: Mapping) -> _SpectralPayload:
                     grid = archive["fullfft_frequencies_hz"]
                     if grid.dtype != np.dtype(np.float64) or grid.shape != (len(columns[SPECTRAL_SHEET_NAMES[0]]) - 1,) or not np.isfinite(grid).all():
                         raise SpectralDataError("Invalid exact FullFFT frequency grid.")
+                    if not previously_checked:
+                        _sampling_grid(metadata, len(grid), grid)
                     # Keep DataFrame attrs comparable by pandas concatenation;
                     # the authoritative NPZ grid remains exact float64 data.
                     metadata["frequencies_hz"] = grid.tolist()
+                elif "sampling_frequency_hz" in metadata and "fft_sample_count" in metadata:
+                    raise SpectralDataError("FullFFT sampling metadata is missing its frequency grid.")
     except (OSError, ValueError, KeyError, TypeError, EOFError, zipfile.BadZipFile) as exc:
         if isinstance(exc, SpectralDataError):
             raise

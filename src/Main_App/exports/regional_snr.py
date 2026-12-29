@@ -103,13 +103,21 @@ def _responses(path, regions, noise):
     freq = np.array(grid if grid is not None else [float(str(s).removesuffix("_Hz")) for s in columns[1:]])
     if freq.shape != (len(columns) - 1,):
         raise ValueError(f"{path.name} has inconsistent FullFFT frequencies and columns.")
-    if not len(freq) or not np.isfinite(freq).all() or np.any(np.diff(freq) <= 0):
+    if len(freq) < 2 or not np.isfinite(freq).all() or np.any(np.diff(freq) <= 0):
         raise ValueError(f"{path.name} has an invalid FullFFT frequency axis.")
     targets = {hz for r in regions for hz in r.targets}
     if "sampling_frequency_hz" in metadata and "fft_sample_count" in metadata:
         bin_width = Fraction(str(metadata["sampling_frequency_hz"])) / int(metadata["fft_sample_count"])
         centers = {hz: nearest_fft_bin(Fraction(str(hz)), bin_width) for hz in targets}
     else:
+        # A dropped bin shifts every noise offset across the gap. Four-decimal
+        # Excel labels may have alternating steps but must admit one bin width.
+        bins = np.arange(1, len(freq))
+        tolerance = (5e-5 if grid is None else 0.0) + 4 * np.spacing(freq[1:])
+        if freq[0] != 0 or (
+            np.max((freq[1:] - tolerance) / bins) > np.min((freq[1:] + tolerance) / bins)
+        ):
+            raise ValueError(f"{path.name} requires a uniform FullFFT grid beginning at 0 Hz.")
         centers = {hz: int(np.argmin(np.abs(freq - hz))) for hz in targets}
     extent = noise.rank_radius + noise.last
     if min(centers.values()) < extent or max(centers.values()) + extent >= len(freq):

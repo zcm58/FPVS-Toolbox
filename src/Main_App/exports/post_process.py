@@ -1850,7 +1850,7 @@ def post_process(app: Any, condition_labels_present: List[str]) -> None:
                         **trigger_interpretation,
                         "sampling_frequency_hz": float(sfreq),
                         "fft_sample_count": int(num_times),
-                        "frequencies_hz": fft_frequencies.tolist(),
+                        "frequencies_hz": fft_frequencies,
                         "condition_label": cond_label_from_keys,
                         "frequency_protocol": frequency_protocol.to_manifest(),
                         "spectral_eligibility_fingerprint": condition_eligibility.fingerprint,

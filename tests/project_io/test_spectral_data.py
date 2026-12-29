@@ -335,6 +335,41 @@ def test_spectral_write_failure_cleans_up_and_preserves_input_error_priority(tmp
     assert hashlib.sha256(prior.read_bytes()).hexdigest() == first["sha256"]
 
 
+@pytest.mark.parametrize("rate,samples", [
+    (2.5, 4), (2.0, 4.5), (2.0, 5), (2.0, 6), (True, 4), (0.0, 4),
+])
+def test_exact_frequency_grid_must_agree_with_sampling(tmp_path, rate, samples):
+    metadata = {
+        "sampling_frequency_hz": rate, "fft_sample_count": samples,
+        "frequencies_hz": [0.0, 0.5, 1.0],
+    }
+    with pytest.raises(SpectralDataError, match="sampling"):
+        write_spectral_companion(tmp_path / "bad.fpvs", _frames(), metadata=metadata)
+    assert not list(tmp_path.iterdir())
+
+
+@pytest.mark.parametrize("missing", [False, True])
+def test_reject_inconsistent_archived_bin_positions_before_selection(tmp_path, missing):
+    path = tmp_path / "recording.xlsx"
+    descriptor = _write(path, metadata={"sampling_frequency_hz": 2.0, "fft_sample_count": 4})
+    companion = path.parent / descriptor["path"]
+    with np.load(companion, allow_pickle=False) as archive:
+        arrays = dict(archive)
+    if missing:
+        del arrays["fullfft_frequencies_hz"]
+        metadata = json.loads(arrays["metadata_json"].item())
+        metadata["has_exact_fullfft_frequencies"] = False
+        arrays["metadata_json"] = np.asarray(json.dumps(metadata))
+    else:
+        arrays["fullfft_frequencies_hz"][1] = 0.625
+    np.savez(companion, **arrays)
+    descriptor["size_bytes"] = companion.stat().st_size
+    descriptor["sha256"] = hashlib.sha256(companion.read_bytes()).hexdigest()
+    spectral_manifest_frame(descriptor).to_excel(path, sheet_name=SPECTRAL_MANIFEST_SHEET, index=False)
+    with pytest.raises(SpectralDataError, match="sampling"):
+        read_xlsx_sheet_header(path, sheet_name=FFT)
+
+
 def test_512_hz_120_second_fft_exceeds_excel_width_without_losing_bins(tmp_path: Path) -> None:
     fs, samples = 512.0, 61_440
     grid = np.fft.rfftfreq(samples, 1.0 / fs)

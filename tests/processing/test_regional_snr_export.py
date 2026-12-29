@@ -38,6 +38,27 @@ def test_average_electrode_ratios_before_group_statistics_and_preserve_inputs(tm
     assert json.loads((report/"method.json").read_text())["noise"]["first"] == 2
 
 
+def test_seventh_image_responses_require_contiguous_noise_bins(tmp_path):
+    amplitudes = np.ones((2, 80))
+    amplitudes[:, 36] = 4.0
+    amplitudes[:, [32, 33, 35]] = 7.0
+    path = _workbook(tmp_path, "P01", amplitudes)
+    # Forty-two seconds at 6 Hz, with the oddball every seventh image.
+    frame = pd.DataFrame(amplitudes, index=["P7", "P8"],
+                         columns=[f"{i / 42:.4f}_Hz" for i in range(80)])
+    region = Region("Posterior", ("P7", "P8"), (6 / 7,))
+    noise = Noise(2, 3, True, True, 1)
+    frame.to_excel(path, sheet_name="FullFFT Amplitude (uV)", index_label="Electrode")
+    report = export_regional_snr(tmp_path, [region], noise)
+    assert pd.read_csv(report / "responses.csv").snr.tolist() == [4.0]
+
+    frame = frame.drop(columns=[frame.columns[34]])
+    frame.to_excel(path, sheet_name="FullFFT Amplitude (uV)", index_label="Electrode")
+    with pytest.raises(ValueError, match="uniform"):
+        export_regional_snr(tmp_path, [region], noise)
+    assert list(report.parent.iterdir()) == [report]
+
+
 def test_article_noise_and_ranking_controls_use_regional_sample_z(tmp_path):
     data = np.random.default_rng(31).uniform(1., 2., size=(2, 141))
     centers = (36, 100)
