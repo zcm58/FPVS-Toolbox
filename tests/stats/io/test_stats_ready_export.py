@@ -441,7 +441,9 @@ def test_build_stats_ready_frames_exports_group_significant_metadata():
     assert summary["Highest-harmonic gap guard applied?"] == "No"
     assert summary["Harmonic 1 (1.2 Hz) significant?"] == "Yes"
     assert summary["All harmonics 1 through highest index significant?"] == "No"
-    assert summary["Non-significant harmonic indices within 1..highest"] == "2; 4; 5"
+    assert summary["Non-significant harmonic indices within 1..highest"] == "2"
+    assert summary["Base-rate overlaps within 1..highest"] == "5"
+    assert summary["Unavailable or unevaluated indices within 1..highest"] == "4"
     assert summary["Significant harmonic indices"] == "1; 3; 6"
     assert summary["Harmonic selection profile ID"] == (
         "significant_only_exploratory"
@@ -628,6 +630,11 @@ def test_stats_ready_reuses_initial_policy_and_rechecks_live_selection(tmp_path,
                 assert before.read(name) == after.read(name)
 
     published = target.read_bytes()
+    omitted_cell = dict(initial, spectral_eligibility_workbooks=[{"subject": "S1", "condition": "01"}])
+    with pytest.raises(RuntimeError, match="S1/01"):
+        prepare_stats_ready_export(**arguments, save_path=target, initial_selection_metadata=omitted_cell)
+    assert target.read_bytes() == published
+
     observed["selection_fingerprint"] = "b" * 64
     with pytest.raises(RuntimeError, match="harmonic selection changed"):
         prepare_stats_ready_export(**arguments, save_path=target, initial_selection_metadata=initial)
@@ -642,3 +649,29 @@ def test_stats_ready_reuses_initial_policy_and_rechecks_live_selection(tmp_path,
     with pytest.raises(canonical_harmonics.CanonicalHarmonicSelectionError, match="source bytes changed"):
         prepare_stats_ready_export(**arguments, save_path=target, initial_selection_metadata=initial)
     assert target.read_bytes() == published
+
+
+def test_harmonic_summary_distinguishes_shared_and_unavailable_bins() -> None:
+    from Tools.Stats.io import stats_ready_export as report
+
+    def summary(included, **extra):
+        metadata = dict(
+            oddball_frequency_hz=1.2,
+            base_frequency_hz=6.0,
+            detected_significant_harmonics_hz=[1.2, 3.6, 7.2],
+            selected_harmonics_hz=included,
+            excluded_base_harmonics_hz=[6.0],
+            selection_z_by_harmonic={1.2: 1.7, 2.4: 1.64, 3.6: 2.0, 7.2: 2.6},
+        )
+        metadata.update(extra)
+        return {r["Summary Item"]: r["Value"] for r in report._group_significant_summary_rows(metadata)}
+
+    full = summary([1.2, 2.4, 3.6, 4.8, 7.2])
+    assert full["All non-base harmonics 1 through highest included?"] == "Yes"
+    assert full["Non-significant harmonic indices included in summation"] == "2"
+    assert full["Unavailable or unevaluated indices within 1..highest"] == "4"
+    gap = summary([1.2, 2.4, 3.6, 7.2], eligible_harmonic_orders=[1, 2, 3, 5, 6])
+    assert gap["All non-base harmonics 1 through highest included?"] == "No"
+    assert gap["All eligible non-base harmonics through highest included?"] == "Yes"
+    assert gap["Non-significant harmonic indices within 1..highest"] == "2"
+    assert gap["Base-rate overlaps within 1..highest"] == "5"

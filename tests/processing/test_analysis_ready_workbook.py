@@ -1184,6 +1184,30 @@ def test_late_manual_exclusion_applies_even_when_source_was_ready(tmp_path, monk
             assert affected["Signed Mean Normalized BCA"].isna().all()
 
 
+def test_significance_requires_a_test_even_when_a_harmonic_was_included():
+    from Tools.Stats.io.harmonic_selection_export import build_harmonic_selection_frames
+
+    def exported(policy, records):
+        frames = build_harmonic_selection_frames({policy: {"selection_rows": records}})
+        return export_module._clean_harmonic_selection_frame(frames)
+
+    fixed = exported("fixed_predefined_harmonics", [
+        dict(requested_frequency_hz=1.2, included=True),
+    ])
+    assert fixed["Included in Summed BCA"].tolist() == [True]
+    assert fixed["Significant"].isna().all()
+    adaptive = exported("group_significant_harmonics", [
+        dict(target_frequency_hz=1.2, z_score=3.1, selected=True),
+        dict(target_frequency_hz=2.4, z_score=1.64, selected=False, included_in_summation=True),
+        dict(target_frequency_hz=6, excluded_base_rate=True, exclusion_reason="base_rate_overlap"),
+        dict(target_frequency_hz=7.2, z_score=4, evaluated=False,
+             exclusion_reason="not_evaluated_after_stopping_rule"),
+    ])
+    assert adaptive["Included in Summed BCA"].tolist() == [True, True, False, False]
+    assert adaptive["Significant"].tolist()[:2] == [True, False]
+    assert adaptive["Significant"].iloc[2:].isna().all()
+
+
 def test_small_harmonic_survives_opposing_terms():
     frame = pd.DataFrame({
         "Electrode": ["O1", "O2"], "a": [0.1, 0.1], "b": [1e-20, 1.0], "c": [-0.1, -0.1],

@@ -1703,6 +1703,12 @@ def _clean_harmonic_selection_frame(
     if "Harmonic (Hz)" in renamed.columns:
         renamed["Harmonic (Hz)"] = pd.to_numeric(renamed["Harmonic (Hz)"], errors="coerce")
         renamed = renamed.sort_values("Harmonic (Hz)", kind="stable")
+    if "Significant" in renamed:
+        # A fixed selection or a diagnostic Z beyond the stopping rule is not a test.
+        tested = np.isfinite(renamed["Z Score"]) & ~renamed["Exclusion Reason"].isin(
+            ["base_rate_overlap", "not_evaluated_after_stopping_rule"]
+        )
+        renamed["Significant"] = renamed["Significant"].astype(object).where(tested, None)
     return renamed.reset_index(drop=True)
 
 
@@ -1763,7 +1769,9 @@ def _build_analysis_notes_frame(
         ),
         (
             "Harmonic selection",
-            f"The existing selection was consumed from {selection_source}; selection was not recomputed. Included frequencies (Hz): {frequencies}.",
+            f"The saved selection from {selection_source} included {frequencies} Hz. "
+            "A blank Significant cell means no significance test was applied. "
+            "Scores after the stopping point are diagnostic only.",
         ),
         (
             "QC fields",

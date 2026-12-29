@@ -177,7 +177,10 @@ QC-20 outcome must still match its indexed file, participant and trigger code.
 Changing an exclusion after release requires reviewed post-processing again.
 
 Every standard Summed-BCA consumer must use the exact canonical included BCA
-columns. A report, map, Stats-ready export, or full-audit export must not infer
+columns. The audit workbook leaves significance blank for fixed selections,
+base overlaps and orders outside the tested domain. The summary separates
+these from tested harmonics below threshold.
+A report, map, Stats-ready export, or full-audit export must not infer
 significance again, fill through a different cutoff, or choose a condition-,
 group-, ROI-, or participant-specific list. The compact
 `Quality Check/Harmonic_Selection_Summary.xlsx` workbook and the durable
