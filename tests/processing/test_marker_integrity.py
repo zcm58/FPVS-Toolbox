@@ -625,6 +625,42 @@ def test_contiguous_candidates_exclude_only_spans_that_cross_bad_intervals() -> 
     )
 
 
+def test_evoked_crop_respects_a_reviewed_contiguous_start_and_recording_scope(monkeypatch):
+    from types import SimpleNamespace
+    from Main_App.exports import post_process
+
+    markers = [10, 12, 18, 24, 30, 36]
+    events = _events(markers)
+    plan = _plan(markers)
+    decision = _review_decision(
+        plan, plan.occurrences[0], MARKER_DECISION_USE_CONTIGUOUS,
+        verified_start_sample=12, verified_stop_sample=36,
+    )
+    scope = _review_scope()
+    path = scope["source_file_path"]
+    payload = plan_preflight_qc_events(
+        events=events, event_map={"Faces": 1}, sfreq=12, n_times=60,
+        frequency_protocol=_protocol(), marker_review_scope=scope,
+        marker_review_decisions={"1:0": asdict(decision)},
+    ).to_payload()
+    app = SimpleNamespace(data_paths=[path], settings={
+        "event_id_map": {"Faces": 1},
+        "_fpvs_preflight_event_plans_by_file": {path: payload},
+        "_fpvs_recording_id": scope["recording_id"],
+        "_fpvs_session_id_by_file": {path: scope["session_id"]},
+        "_fpvs_session_label_by_file": {path: scope["session_label"]},
+    })
+    monkeypatch.setattr(post_process, "_load_events_for_file", lambda **kwargs: (events, 60, 0, 12.))
+    source, _, starts = post_process._evoked_source_plan(app, _protocol(), scope["recording_id"])
+    crop, *_ = post_process._attempt_legacy_55_onbin_crop(
+        np.arange(60)[None, :], 12., 0, 1, source, starts, -2, 1, 1, Fraction(2), 55,
+    )
+    np.testing.assert_array_equal(crop[0], np.arange(14, 38))
+    app.settings["_fpvs_recording_id"] = "another"
+    with pytest.raises(MarkerIntegrityError, match="different recording"):
+        post_process._evoked_source_plan(app, _protocol(), "another")
+
+
 def test_exclusion_records_no_analysis_span() -> None:
     plan = _plan([10, 16])
     occurrence = plan.occurrences[0]

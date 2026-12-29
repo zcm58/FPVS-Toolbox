@@ -576,6 +576,13 @@ For every valid data object:
   directly from the resident object. Custom MNE-like objects and empty
   selections retain the established `copy().pick(...)` path.
 - Average epochs across repetitions when the object is `Epochs`.
+- For `Evoked`, recover the recording's event schema and marker plan once.
+  Require one identified source and a matching sampling rate. Match objects
+  to recorded occurrences in order. A single average across repetitions must
+  have the recorded repetition count and a common first oddball offset.
+  Use the recording's reviewed span when supplied, including Studio stop and
+  unselected condition boundaries. Account for the object's first sample.
+  Block excluded or unresolved occurrences and stale recording evidence.
 - Convert averaged data to microvolts before FFT and SNR metrics.
 - Match BioSemi64 labels by unique, case-insensitive name before reordering. Other recorded geometries retain their channel names.
 - Block a partial average if an input is unusable or the retained channel lists disagree.

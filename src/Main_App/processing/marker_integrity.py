@@ -1357,6 +1357,27 @@ def validate_approved_event_plan(
 ) -> tuple[ApprovedOccurrenceSpan, ...]:
     """Validate preflight's exact approved spans without rebuilding crop logic."""
 
+    _, approved = validate_approved_marker_evidence(
+        event_plan_payload=event_plan_payload, events=events, sampling_rate_hz=sampling_rate_hz,
+        n_times=n_times, first_samp=first_samp, event_map=event_map, protocol=protocol,
+        recording_id=recording_id,
+    )
+    return approved
+
+
+def validate_approved_marker_evidence(
+    *,
+    event_plan_payload: Mapping[str, Any],
+    events: np.ndarray,
+    sampling_rate_hz: Any,
+    n_times: int,
+    first_samp: int = 0,
+    event_map: Mapping[str, int],
+    protocol: FrequencyProtocol,
+    recording_id: str | None = None,
+) -> tuple[MarkerIntegrityPlan, tuple[ApprovedOccurrenceSpan, ...]]:
+    """Return the same verified source markers and dispositions in occurrence order."""
+
     if protocol.condition_trigger_maps is not None:
         event_map = resolve_recording_event_schema(protocol, recording_id).event_map
     if not isinstance(event_plan_payload, Mapping):
@@ -1540,7 +1561,7 @@ def validate_approved_event_plan(
     # A saved identity alone cannot establish that all of its rows survived.
     if marker_plan != rebuilt_payload:
         raise MarkerIntegrityError("Preflight marker evidence differs from the current recording.")
-    return tuple(
+    return rebuilt_plan, tuple(
         approved_by_key[key]
         for key in occurrence_by_key
     )

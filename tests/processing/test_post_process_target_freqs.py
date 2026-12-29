@@ -300,9 +300,26 @@ def test_post_process_exports_filter_domain_and_structured_notch_hole(tmp_path) 
     assert "target_inside_applied_notch" in fifty_hz["Unavailable Reasons"]
 
 
-@pytest.mark.parametrize("marker_mode", ["global", "condition", "recording_flat", "recording_session"])
-def test_evoked_export_uses_the_conditions_configured_oddball_marker(
-    tmp_path, monkeypatch, marker_mode: str,
+@pytest.mark.parametrize(("marker_mode", "case", "error"), [
+    ("global", "single", None),
+    ("condition", "single", None),
+    ("recording_flat", "single", None),
+    ("recording_session", "single", None),
+    ("condition", "aligned", None),
+    ("condition", "one_short", "shorter_than_expected"),
+    ("condition", "missing", "missing_marker_gap"),
+    ("condition", "different_rate", "different sampling grids"),
+    ("condition", "missing_repeat", "recorded repetitions"),
+    ("condition", "wrong_nave", "recorded repetitions"),
+    ("condition", "studio_stop", "unresolved occurrences"),
+    ("condition", "studio_boundary", "unresolved occurrences"),
+    ("condition", "wrong_visit", "different Studio visit"),
+    ("condition", "reviewed", None),
+    ("condition", "misaligned", "different first oddball offsets"),
+    ("condition", "late", "do not cover"),
+])
+def test_evoked_export_uses_the_recorded_oddball_grid(
+    tmp_path, monkeypatch, marker_mode: str, case: str, error: str | None,
 ) -> None:
     import importlib
 
@@ -315,7 +332,7 @@ def test_evoked_export_uses_the_conditions_configured_oddball_marker(
         info["lowpass"] = 60.0
     evoked = mne.EvokedArray(
         np.random.default_rng(24).normal(size=(1, sample_count + 64)) * 1e-6,
-        info, tmin=0.0, verbose=False,
+        info, tmin=1.0 if case == "late" else 0.0, verbose=False,
     )
     protocol = FrequencyProtocol.from_recurrence(
         10, 5, expected_analyzed_oddball_cycles=120,
@@ -334,11 +351,24 @@ def test_evoked_export_uses_the_conditions_configured_oddball_marker(
     distractor_code = 51 if marker_mode == "global" else 55
     events = np.asarray([
         [0, 0, 1], [32, 0, distractor_code],
-        *[[sample, 0, marker_code] for sample in range(64, sample_count + 1, 64)],
+        *[[sample, 0, marker_code] for sample in range(64, sample_count + 65, 64)],
     ], dtype=np.int64)
+    count = sample_count + 65
+    if case == "one_short":
+        events = events[:-1]
+    elif case == "missing":
+        events = np.delete(events, 42, axis=0)
+    elif case in ("aligned", "misaligned"):
+        second = events + [count, 0, 0]
+        if case == "misaligned":
+            second[2:, 0] -= 1
+        events = np.vstack([events, second])
+        count *= 2
+        evoked.nave = 2
+    source_rate = 256.0 if case == "different_rate" else sampling_rate
     monkeypatch.setattr(
         module, "_load_events_for_file",
-        lambda **_kwargs: (events, sample_count + 64),
+        lambda **_kwargs: (events, count, 0, source_rate),
     )
     crop_calls = []
     original_crop = module._attempt_legacy_55_onbin_crop
@@ -362,8 +392,31 @@ def test_evoked_export_uses_the_conditions_configured_oddball_marker(
         log=lambda _message: None,
     )
 
-    post_process(app, ["Condition A"])
+    if case == "missing_repeat":
+        app.preprocessed_data["Condition A"].append(evoked.copy())
+    elif case == "wrong_nave":
+        evoked.nave = 2
+    elif case in ("studio_stop", "studio_boundary", "wrong_visit", "reviewed"):
+        from Main_App.processing.preflight_qc_plan import plan_preflight_qc_events
 
+        if case.startswith("studio_"):
+            boundary = 58 if case == "studio_stop" else 9
+            events = np.insert(events, -1, [sample_count + 14, 0, boundary], axis=0)
+        plan = plan_preflight_qc_events(
+            events=events, n_times=count, sfreq=sampling_rate, frequency_protocol=protocol,
+            event_map={"Condition A": 1}, studio_onset_codes=(1, 9),
+        ).to_payload()
+        plan["studio_visit_sha256"] = "a" * 64
+        app.settings["_fpvs_preflight_event_plans_by_file"] = {"P01.bdf": plan}
+        app.settings["_fpvs_studio_visit_sha256"] = ("b" if case == "wrong_visit" else "a") * 64
+    if error:
+        with pytest.raises(SpectralEligibilityError, match=error):
+            post_process(app, ["Condition A"])
+        assert app.export_receipts[-1]["status"] == "blocked"
+        assert not list(tmp_path.rglob("*.fpvs"))
+        return
+
+    post_process(app, ["Condition A"])
     assert crop_calls == [(marker_code, 64, (1, sample_count))]
     assert len(list(tmp_path.rglob("*.fpvs"))) == 1
 

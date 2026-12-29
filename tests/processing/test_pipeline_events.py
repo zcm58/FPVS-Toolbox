@@ -115,13 +115,35 @@ def test_production_event_consumers_preserve_same_native_sequence(consumer, monk
         def opened(*_args, **_kwargs):
             yield raw
         monkeypatch.setattr(load_utils, "open_preflight_eeg_file", opened)
-        actual, count = post_process._load_events_for_file(
+        actual, count, origin, rate = post_process._load_events_for_file(
             "recording", {"Condition": 3}, "Trigger", app=SimpleNamespace(settings={}),
         )
-        assert count == raw.n_times
+        assert (count, origin, rate) == (raw.n_times, 71, 250.0)
         source = "canonical"
     assert source == "canonical"
     np.testing.assert_array_equal(actual, expected)
+
+
+def test_evoked_export_preserves_adjacent_markers_despite_a_named_annotation(monkeypatch):
+    from Main_App.exports import post_process
+    from Main_App.io import load_utils
+
+    raw = mne.io.RawArray(
+        np.array([[0., 101., 1., 0., 55., 0.]]),
+        mne.create_info(["Status"], 256, ["stim"]), first_samp=71, verbose=False,
+    )
+    raw.set_annotations(mne.Annotations([1 / 256], [0.], ["Condition A"]))
+
+    @contextmanager
+    def opened(*_args, **_kwargs):
+        yield raw
+
+    monkeypatch.setattr(load_utils, "open_preflight_eeg_file", opened)
+    events, count, origin, rate = post_process._load_events_for_file(
+        "recording", {"Condition A": 1}, "Status", app=SimpleNamespace(settings={}),
+    )
+    np.testing.assert_array_equal(events[:, (0, 2)], [[72, 101], [73, 1], [75, 55]])
+    assert (count, origin, rate) == (6, 71, 256.)
 
 
 def test_canonical_cache_metadata_roundtrip_and_corruption_rejection():

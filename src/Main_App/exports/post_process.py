@@ -24,7 +24,10 @@ from Tools.Stats.analysis.noise_utils import (
     compute_qc14_standard_metrics,
     compute_qc14_standard_metrics_for_channels,
 )
-from Main_App.processing.fft_crop_utils import compute_onbin_N, compute_onbin_step
+from Main_App.processing.fft_crop_utils import compute_onbin_step
+from Main_App.processing.marker_integrity import (
+    MarkerIntegrityPlan, build_marker_integrity_plan, validate_approved_marker_evidence,
+)
 from Main_App.processing.baker_noise_domain import BAKER_TARGET_METRICS_METHOD
 from Main_App.processing.pipeline_plan import (
     PipelineExecutionError,
@@ -595,31 +598,20 @@ def _applied_notch_centers(settings: Any) -> tuple[float, ...]:
     return tuple(float(value) for value in raw_centers)
 
 
-def _resolve_condition_id(event_id_map: Dict[str, Any], condition_label: str) -> int | None:
-    if not event_id_map:
-        return None
-
+def _resolve_condition_id(event_id_map: dict[str, int], condition_label: str) -> int | None:
     if condition_label in event_id_map:
-        try:
-            return int(event_id_map[condition_label])
-        except Exception:
-            return None
+        return event_id_map[condition_label]
 
     def _normalize(lbl: str) -> str:
         return re.sub(r"^\d+\s*-\s*", "", str(lbl)).strip().lower()
 
     target = _normalize(condition_label)
-    for label, value in event_id_map.items():
-        if _normalize(label) == target:
-            try:
-                return int(value)
-            except Exception:
-                return None
-    return None
+    matches = {code for label, code in event_id_map.items() if _normalize(label) == target}
+    return matches.pop() if len(matches) == 1 else None
 
 
 def _load_events_for_file(
-    raw_path: str, event_id_map: Dict[str, Any], stim_channel_name: str = "Status", *, app: Any,
+    raw_path: str, event_id_map: Dict[str, Any], stim_channel_name: str | None = None, *, app: Any,
 ):
     from Main_App.io.load_utils import open_preflight_eeg_file
 
@@ -629,6 +621,8 @@ def _load_events_for_file(
         **(settings if isinstance(settings, dict) else {}),
         **(validated if isinstance(validated, dict) else {}),
     }
+    if stim_channel_name is None:
+        stim_channel_name = resolve_recording_contract(acquisition_settings).stim_channel
     with open_preflight_eeg_file(
         app, raw_path, stim_channel=stim_channel_name,
         acquisition_settings=acquisition_settings,
@@ -637,22 +631,61 @@ def _load_events_for_file(
             raise RuntimeError("Could not load the normalized recording for event recovery.")
         canonical = canonical_recording_events(raw)
         if canonical is not None:
-            return canonical, int(raw.n_times)
-        events = np.array([])
-        if len(raw.annotations) > 0 and event_id_map:
-            mne_annots_event_id_map = {
-                str(desc): int(val)
-                for desc, val in event_id_map.items()
-                if str(desc) in raw.annotations.description
-            }
-            if mne_annots_event_id_map:
-                events, _ = mne.events_from_annotations(raw, event_id=mne_annots_event_id_map, verbose=False)
-        if events.size == 0:
+            events = canonical
+        elif stim_channel_name in raw.ch_names:
             events = mne.find_events(
-                raw, stim_channel=stim_channel_name,
+                raw, stim_channel=stim_channel_name, shortest_event=1,
                 **{"consecutive": True, **event_detection_kwargs(raw=raw)}, verbose=False,
             )
-        return events, int(raw.n_times)
+        else:
+            events, _ = mne.events_from_annotations(raw, event_id=event_id_map, verbose=False)
+        return events, int(raw.n_times), int(raw.first_samp), float(raw.info["sfreq"])
+
+
+def _evoked_source_plan(
+    app: Any, protocol: FrequencyProtocol, recording_id: str | None,
+) -> tuple[MarkerIntegrityPlan, dict[str, int], dict[str, int]]:
+    from Main_App.processing.marker_integrity import validate_configured_condition_exclusions
+    from Main_App.processing.recording_job_settings import (
+        mapped_text_for_file, participant_id_for_file, preflight_event_plan_for_file,
+        recording_id_for_file, session_id_for_file,
+    )
+    from Main_App.projects.condition_trigger_maps import resolve_recording_event_schema
+
+    if len(app.data_paths or ()) != 1:
+        raise ValueError("Evoked crop requires a single identified source recording.")
+    path = app.data_paths[0]
+    settings = {**app.settings, **(getattr(app, "validated_params", None) or {})}
+    event_map = resolve_recording_event_schema(
+        protocol, recording_id, event_map=settings.get("event_id_map", {}),
+    ).event_map
+    events, count, first, rate = _load_events_for_file(raw_path=path, event_id_map=event_map, app=app)
+    evidence = dict(
+        events=events, event_map=event_map, sampling_rate_hz=rate, n_times=count,
+        first_samp=first, protocol=protocol, recording_id=recording_id,
+    )
+    visit = settings.get("_fpvs_studio_visit_sha256")
+    if visit or "_fpvs_preflight_event_plans_by_file" in settings:
+        reviewed = preflight_event_plan_for_file(Path(path), settings)
+        if visit and reviewed.get("studio_visit_sha256") != visit:
+            raise ValueError("Evoked marker evidence belongs to a different Studio visit.")
+        plan, spans = validate_approved_marker_evidence(event_plan_payload=reviewed, **evidence)
+        source = Path(path)
+        validate_configured_condition_exclusions(
+            reviewed, settings=settings, source_file_path=source,
+            participant_id=settings.get("_fpvs_participant_id") or participant_id_for_file(source, settings),
+            recording_id=settings.get("_fpvs_recording_id") or recording_id_for_file(source, settings),
+            session_id=session_id_for_file(source, settings),
+            session_label=mapped_text_for_file(source, settings, "_fpvs_session_label_by_file"),
+        )
+        starts = {item.occurrence_key: item.start_sample for item in spans if item.start_sample is not None}
+    else:
+        plan = build_marker_integrity_plan(**evidence)
+        starts = {
+            item.occurrence_key: item.proposed_start_sample for item in plan.occurrences
+            if not item.requires_review and item.proposed_start_sample is not None
+        }
+    return plan, event_map, starts
 
 
 def _attempt_legacy_55_onbin_crop(
@@ -660,69 +693,40 @@ def _attempt_legacy_55_onbin_crop(
     sfreq: float,
     data_idx: int,
     condition_id: int,
-    onset_ids: list[int],
-    global_events: np.ndarray,
-    stream_end_sample: int,
-    epoch_tmin_sec: float,
+    plan: MarkerIntegrityPlan,
+    approved_starts: dict[str, int],
+    epoch_first: int,
+    object_count: int,
+    nave: int,
     oddball_rate_hz: Fraction,
     oddball_marker_code: int,
 ):
-    num_channels, num_times = avg_data.shape
-    samples_55 = []
-    n55 = None
-    first55_samp = None
-    last55_samp = None
-    n_step = None
-
-    cond_starts = [int(row[0]) for row in global_events if int(row[2]) == condition_id]
-    all_starts = sorted([int(row[0]) for row in global_events if int(row[2]) in onset_ids])
-    if not cond_starts:
-        raise ValueError("locked FFT crop unavailable: no_condition_starts")
-    if not all_starts:
-        raise ValueError("locked FFT crop unavailable: no_onset_starts")
-
-    rep_idx = min(data_idx, len(cond_starts) - 1)
-    block_start = cond_starts[rep_idx]
-    block_end = next((s for s in all_starts if s > block_start), stream_end_sample)
-
-    samples_55 = [
-        int(row[0])
-        for row in global_events
-        if (
-            block_start < int(row[0]) < block_end
-            and int(row[2]) == oddball_marker_code
-        )
-    ]
-    n55 = int(len(samples_55))
-    first55_samp = int(samples_55[0]) if samples_55 else None
-    last55_samp = int(samples_55[-1]) if samples_55 else None
-
-    _, n_step, step_err = compute_onbin_step(
-        fs=float(sfreq),
-        f_oddball=oddball_rate_hz,
+    """An Evoked average can be cropped only on its own verified sample grid."""
+    if plan.sampling_rate_hz != Fraction(str(sfreq)):
+        raise ValueError("Evoked and source markers have different sampling grids. Use the original Epochs.")
+    matches = [item for item in plan.occurrences if item.condition_code == condition_id]
+    if len(matches) == object_count and nave == 1:
+        matches = [matches[data_idx]]
+    elif not matches or object_count != 1 or nave != len(matches):
+        raise ValueError("Evoked objects do not match the recorded repetitions. Use the original Epochs.")
+    for item in matches:
+        if item.oddball_marker_code != oddball_marker_code or item.occurrence_key not in approved_starts:
+            raise ValueError(f"Evoked markers excluded or unapproved for {item.occurrence_key}: {item.review_reasons}.")
+    offsets = {approved_starts[item.occurrence_key] - item.onset_sample - epoch_first for item in matches}
+    if len(offsets) != 1:
+        raise ValueError("Evoked repetitions have different first oddball offsets. Align the original Epochs.")
+    start = offsets.pop()
+    stop = start + matches[0].expected_analyzed_samples
+    if start < 0 or stop > avg_data.shape[1]:
+        raise ValueError("Evoked data do not cover the approved first-oddball window.")
+    _, step, error = compute_onbin_step(fs=sfreq, f_oddball=oddball_rate_hz)
+    if error or not step:
+        raise ValueError(f"Locked FFT crop unavailable: {error or 'step_error'}")
+    return (
+        avg_data[:, start:stop], "55_onbin", min(item.retained_marker_count for item in matches),
+        min(item.retained_marker_samples[0] for item in matches),
+        max(item.retained_marker_samples[-1] for item in matches), step, "",
     )
-    if step_err or n_step is None:
-        raise ValueError(f"locked FFT crop unavailable: {step_err or 'step_error'}")
-    if len(samples_55) < 2:
-        reason = (
-            f"no_{oddball_marker_code}_in_block"
-            if len(samples_55) == 0
-            else f"insufficient_{oddball_marker_code}"
-        )
-        raise ValueError(f"locked FFT crop unavailable: {reason}")
-
-    available_samples = int(block_end - first55_samp)
-    n_used = int(compute_onbin_N(available_samples=available_samples, N_step=n_step))
-    data_start_sample = int(round(block_start + epoch_tmin_sec * sfreq))
-    crop_start_idx = int(max(0, first55_samp - data_start_sample))
-    max_available_from_epoch = int(max(0, num_times - crop_start_idx))
-    n_used = int(compute_onbin_N(available_samples=min(n_used, max_available_from_epoch), N_step=n_step))
-
-    if n_used < n_step:
-        raise ValueError("locked FFT crop unavailable: too_short_for_step")
-
-    cropped = avg_data[:, crop_start_idx:crop_start_idx + n_used]
-    return cropped, "55_onbin", n55, first55_samp, last55_samp, n_step, ""
 
 def post_process(app: Any, condition_labels_present: List[str]) -> None:
     """
@@ -824,7 +828,9 @@ def post_process(app: Any, condition_labels_present: List[str]) -> None:
 
     any_results_saved = False
     current_epochs_data_source = app.preprocessed_data
-    event_cache: Dict[str, tuple[np.ndarray, int]] = {}
+    evoked_plan: MarkerIntegrityPlan | None = None
+    event_id_map: dict[str, int] = {}
+    approved_starts: dict[str, int] = {}
 
     for cond_label_from_keys in condition_labels_present:
         condition_started = perf_counter()
@@ -976,7 +982,10 @@ def post_process(app: Any, condition_labels_present: List[str]) -> None:
             app.log(
                 f"  Processing data object {data_idx + 1}/{len(data_list)} for '{cond_label_from_keys}'..."
             )
-            gc.collect()
+            # Evoked already owns its average. Keep the per-object cleanup below
+            # and reserve the pre-load collection for the full epoch array.
+            if not is_evoked:
+                gc.collect()
             object_started = perf_counter()
             data_eeg = None
             try:
@@ -1103,57 +1112,32 @@ def post_process(app: Any, condition_labels_present: List[str]) -> None:
                 n_step = None
                 fallback_reason = "legacy_epoch_path"
 
-                if is_evoked and app.data_paths:
+                if is_evoked:
                     crop_started = perf_counter()
-                    validated_params = getattr(app, "validated_params", {}) or {}
-                    event_id_map = validated_params.get("event_id_map", {})
-                    boundary_only_onsets = ()
-                    if frequency_protocol.condition_trigger_maps is not None:
-                        from Main_App.projects.condition_trigger_maps import resolve_recording_event_schema
-                        source_schema = resolve_recording_event_schema(
-                            frequency_protocol,
-                            app.settings.get("_fpvs_recording_id") or app.settings.get("_fpvs_participant_id"),
-                        )
-                        event_id_map = source_schema.event_map
-                        boundary_only_onsets = source_schema.boundary_only_onset_codes
-                    condition_id = _resolve_condition_id(event_id_map, cond_label_from_keys)
-                    onset_ids = sorted({int(v) for v in event_id_map.values() if str(v).isdigit()} | set(boundary_only_onsets))
-                    epoch_tmin_sec = float(data_object.times[0])
-                    if condition_id is None:
-                        fallback_reason = "missing_condition_id"
-                    elif not onset_ids:
-                        fallback_reason = "missing_onset_ids"
-                    else:
-                        try:
-                            source_path = app.data_paths[0]
-                            if source_path not in event_cache:
-                                event_cache[source_path] = _load_events_for_file(
-                                    raw_path=source_path, event_id_map=event_id_map, app=app,
-                                )
-                            global_events, stream_end_sample = event_cache[source_path]
-
-                            avg_data, crop_mode, n55, first55_samp, last55_samp, n_step, fallback_reason = _attempt_legacy_55_onbin_crop(
-                                avg_data=avg_data,
-                                sfreq=float(sfreq),
-                                data_idx=int(data_idx),
-                                condition_id=int(condition_id),
-                                onset_ids=onset_ids,
-                                global_events=global_events,
-                                stream_end_sample=int(stream_end_sample),
-                                epoch_tmin_sec=float(epoch_tmin_sec),
-                                oddball_rate_hz=frequency_protocol.oddball_rate_hz,
-                                oddball_marker_code=frequency_protocol.oddball_marker_code_for_condition(
-                                    condition_id,
-                                    recording_id=(
-                                        app.settings.get("_fpvs_recording_id")
-                                        or app.settings.get("_fpvs_participant_id")
-                                    ),
-                                ),
+                    recording_id = app.settings.get("_fpvs_recording_id") or app.settings.get("_fpvs_participant_id")
+                    try:
+                        if evoked_plan is None:
+                            evoked_plan, event_id_map, approved_starts = _evoked_source_plan(
+                                app, frequency_protocol, recording_id,
                             )
-                            num_channels, num_times = avg_data.shape
-                        except Exception as crop_err:
-                            app.log(f"    Warn: Project-marker crop attempt failed in legacy path: {crop_err}")
-                            fallback_reason = "crop_exception"
+                        condition_id = _resolve_condition_id(event_id_map, cond_label_from_keys)
+                        if condition_id is None:
+                            raise ValueError("No unique recording marker identifies this condition.")
+                        avg_data, crop_mode, n55, first55_samp, last55_samp, n_step, fallback_reason = _attempt_legacy_55_onbin_crop(
+                            avg_data=avg_data, sfreq=float(sfreq), data_idx=data_idx,
+                            condition_id=condition_id, plan=evoked_plan, approved_starts=approved_starts,
+                            epoch_first=data_object.first,
+                            object_count=len(data_list), nave=data_object.nave,
+                            oddball_rate_hz=frequency_protocol.oddball_rate_hz,
+                            oddball_marker_code=frequency_protocol.oddball_marker_code_for_condition(
+                                condition_id, recording_id=recording_id,
+                            ),
+                        )
+                        num_channels, num_times = avg_data.shape
+                    except (ValueError, RuntimeError, OSError) as exc:
+                        raise SpectralEligibilityError(
+                            f"Cannot verify the Evoked FFT crop for {cond_label_from_keys}: {exc}"
+                        ) from exc
                     _log_export_timing(
                         "legacy_event_crop",
                         crop_started,

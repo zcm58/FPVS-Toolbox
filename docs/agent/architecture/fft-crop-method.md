@@ -170,6 +170,11 @@ retained for workbook compatibility, but in condition-specific projects they
 refer to the resolved marker such as 51 or 52. Any caller that stamps
 `crop_mode == "55_onbin"` must preserve the condition `N % n_step == 0`.
 
+Legacy `Evoked` export checks the same oddball intervals against the project
+marker plan. A pause after the last marker cannot complete a cycle. The
+recorded first oddball and the required sample count must fit the waveform.
+If repetitions need individual alignment or review, use the original epochs.
+
 The helper still records fallback diagnostics for invalid repetition blocks:
 
 - `n_step is None`: fallback, reason is the non-integer sampling-rate warning.
