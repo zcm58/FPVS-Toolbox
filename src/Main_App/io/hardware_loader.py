@@ -10,6 +10,21 @@ import re
 import mne
 
 
+def validate_biosemi_calibration(raw: mne.io.BaseRaw, electrical: set[str]) -> None:
+    """Check the reader's BDF multiplier before accepting any voltage channel."""
+    # MNE normalizes spellings such as UV to µV even when it applied no conversion.
+    # The BDF reader stores multipliers in reader order, before channel selection.
+    scales = {"V": 1.0, "mV": 1e-3, "µV": 1e-6, "uV": 1e-6}
+    units = raw._orig_units or {}
+    gains = raw._raw_extras[0]["units"]
+    for index, name in enumerate(raw.ch_names):
+        if name in electrical and gains[raw._read_picks[0][index]] != scales.get(units.get(name)):
+            raise ValueError(
+                f"BDF channel {name!r} lacks reliable voltage calibration. "
+                "Check the recorded physical dimension and export in uV, mV or V."
+            )
+
+
 def project_acquisition_settings(app: Any, explicit: Mapping | None = None) -> dict:
     if explicit is not None:
         return dict(explicit)
@@ -86,7 +101,7 @@ def open_profiled_bdf_raw(app: Any, path: str | Path, *, settings: Mapping,
                           temporary_imports: ExitStack | None = None) -> Any:
     """Admit explicitly selected BDF hardware without the legacy 64-channel policy."""
     from Main_App.io.bids_loader import read_project_bids_raw
-    from Main_App.io.brain_products import close_brain_products_raw, validate_electrical_channel_units
+    from Main_App.io.brain_products import close_brain_products_raw
     from Main_App.io.recorded_eeg_geometry import attach_raw_recorded_geometry
     from Main_App.io.acquisition_metadata import attach_recording_contract
     from Main_App.projects.hardware import require_hardware_ready, validate_electrode_montage
@@ -125,7 +140,10 @@ def open_profiled_bdf_raw(app: Any, path: str | Path, *, settings: Mapping,
                     roles[name] = "eeg"
             if any(name not in raw.ch_names or name == stim_channel or kind not in {"eeg", "eog", "ecg", "emg", "misc"} for name, kind in roles.items()):
                 raise ValueError("Channel roles must identify recorded channels without changing stimulus semantics.")
-            validate_electrical_channel_units(raw, roles)
+            validate_biosemi_calibration(raw, {
+                name for name, kind in zip(raw.ch_names, raw.get_channel_types(), strict=True)
+                if roles.get(name, kind) in {"eeg", "eog", "ecg", "emg", "bio"}
+            })
             if roles:
                 raw.set_channel_types(roles, verbose=False)
             montage = str(settings.get("electrode_montage") or "recorded")

@@ -24,6 +24,35 @@ def _settings(root, platform, montage):
     return settings
 
 
+@pytest.mark.parametrize("platform", ["biosemi", "biosemi_active_three"])
+@pytest.mark.parametrize("name,unit", [
+    ("Fz", "Uv"), ("Fz", "nV"), ("EXG1", "UV"), ("EXG1", ""),
+    ("EXG3", "g"), ("Fz", "mV"), ("Fz", "uV"), ("Fz", "V"),
+])
+def test_biosemi_checks_applied_scale_for_scalp_and_selected_reference(tmp_path, platform, name, unit):
+    from Main_App.io.eeg_geometry import BIOSEMI64_CHANNELS
+
+    settings = _settings(tmp_path, platform, "biosemi64" if platform == "biosemi" else "recorded")
+    scalp = list(BIOSEMI64_CHANNELS) if platform == "biosemi" else ["Fz", "Cz", "Pz"]
+    if platform == "biosemi_active_three":
+        settings.update(initial_reference="channels", initial_reference_channels=["EXG1"],
+                        drop_reference_channels=True)
+    source = write_bdf(
+        tmp_path / "native.bdf", variant="BDF", record_onsets=("0",), samples_per_record=256,
+        eeg_names=["EXG3", *scalp, "EXG2", "EXG1"], signal_units={name: unit},
+        signal_values={"Fz": [[9] * 256], "EXG1": [[3] * 256]},
+    )
+    app = SimpleNamespace(log=lambda *_args, **_kwargs: None)
+    scales = {"V": 1, "mV": 1e-3, "uV": 1e-6}
+    if name != "EXG3" and unit not in scales:
+        with pytest.raises(ValueError, match="voltage calibration"):
+            with open_preflight_eeg_file(app, str(source), acquisition_settings=settings, raise_on_error=True):
+                pytest.fail("Uncalibrated electrical channel admitted")
+    else:
+        with open_preflight_eeg_file(app, str(source), acquisition_settings=settings) as raw:
+            assert raw.get_data(picks=["Fz"])[0, 0] == pytest.approx(9 * scales.get(unit, 1e-6))
+
+
 def _assert_template_positions(geometry, names, template):
     expected = mne.create_info(list(names), sfreq=250, ch_types="eeg")
     expected.set_montage(template)

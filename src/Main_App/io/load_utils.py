@@ -371,6 +371,8 @@ def _read_biosemi64_header_geometry(
             electrode_mapping_profile=electrode_mapping_profile,
             source_ab_banks_only=source_ab_banks_only,
         )
+        from Main_App.io.hardware_loader import validate_biosemi_calibration
+        validate_biosemi_calibration(header, {*geometry.scalp_source_names, *geometry.reference_source_names})
     finally:
         try:
             header.close()

@@ -697,13 +697,27 @@ original recordings, exports, or the repository's MNE/fsaverage cache.
 ### Native continuity before signal processing
 
 BDF record length and declared sample counts must agree with the bytes on
-disk. For BDF+C, use the native annotation clock in every record before a
+disk. The record duration must yield a finite positive rate. All signals,
+including Status, must share one native sample grid. Annotation capacity
+does not set a sampling rate. The
+[MNE reader](https://mne.tools/1.9/generated/mne.io.read_raw_bdf.html)
+can otherwise resample channels during loading, before the analysis window
+or resampling policy is applied.
+
+Check the original calibration endpoints before the reader can replace
+an invalid span. Digital limits must increase within signed 24-bit bounds.
+Different physical limits may encode negative gain. Check the actual
+conversion to volts for BioSemi scalp and selected reference channels.
+A normalized unit label alone cannot prove the reader scaled the samples.
+The Unicorn recorder correction remains restricted to its own profile.
+
+For BDF+C, use the native annotation clock in every record before a
 reader can discard or compress a discontinuity. A fractional initial offset
 is valid. Each next record must start one record duration later. Treat
 BDF+D as inspection-only. Reject missing or contradictory clocks and
 `BAD_ACQ_SKIP` annotations, including labels with surrounding whitespace
 and skips outside a requested crop. Recheck older BIDS receipts without a
-native clock check on the original and on direct derivative reads. Preflight
+native clock or signal check on the original and on direct derivative reads. Preflight
 cache schema 3 separates the new admission checks from older results.
 
 An ordinary bad interval has a separate meaning. The waveform overlap rule

@@ -82,7 +82,10 @@ def _mock_recording_reads(monkeypatch, reader):
         assert kwargs["preload"] is False
         assert "include" not in kwargs
         stages.append("native_header")
-        return reader(filepath, **kwargs)
+        header = reader(filepath, **kwargs)
+        header._orig_units = dict.fromkeys(header.ch_names, "uV")
+        header._raw_extras[0]["units"] = np.full(len(header.ch_names), 1e-6)
+        return header
 
     def read_imported(app, filepath, *, settings, **kwargs):
         assert stages and stages[-1] == "native_header"

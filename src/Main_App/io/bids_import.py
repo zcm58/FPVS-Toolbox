@@ -63,6 +63,12 @@ class BidsRecording:
         return Path(self.bids_path.fpath)
 
 
+def _native_bdf_checked(manifest: Mapping) -> bool:
+    return all(manifest.get(key) is True for key in (
+        "native_extent_checked", "native_clock_checked", "native_ranges_checked",
+    ))
+
+
 def _json(path: Path, value: Any) -> None:
     path.write_text(json.dumps(value, indent=2, ensure_ascii=False, allow_nan=False) + "\n", encoding="utf-8")
 
@@ -411,15 +417,12 @@ def prepare_bids_recording(
             _contained(existing, root)
             manifest = _valid_publication(existing, identity, key, mobile=hardware == "unicorn")
             if manifest is not None:
-                if (manifest.get("native_extent_checked") is not True
-                        or (source.suffix.lower() == ".bdf" and manifest.get("native_clock_checked") is not True)):
-                    # Older verified hashes may describe a signal or marker table
-                    # that the native reader previously shortened during import.
-                    if source.suffix.lower() == ".vhdr":
-                        from Main_App.io.brain_products_files import source_files
-                        source_files(source, known_samples=manifest["recording"]["n_times"])
-                    elif source.suffix.lower() == ".bdf":
-                        validate_bdf_record_extent(source, identity[0]["size"])
+                # Hashes alone do not prove the reader preserved native timing or calibration.
+                if source.suffix.lower() == ".vhdr" and manifest.get("native_extent_checked") is not True:
+                    from Main_App.io.brain_products_files import source_files
+                    source_files(source, known_samples=manifest["recording"]["n_times"])
+                elif source.suffix.lower() == ".bdf" and not _native_bdf_checked(manifest):
+                    validate_bdf_record_extent(source, identity[0]["size"])
                 return _descriptor(existing, manifest, conversion_seconds=0.0,
                                    identity_seconds=perf_counter() - started, reused=True, studio_source_hashes=studio_source_hashes)
     identity_seconds = perf_counter() - started
@@ -490,6 +493,7 @@ def prepare_bids_recording(
             manifest["native_extent_checked"] = True
         if suffix == ".bdf":
             manifest["native_clock_checked"] = True
+            manifest["native_ranges_checked"] = True
         _json(staging / "import.json", manifest)
         rename_with_retry(staging, final)
     elapsed = perf_counter() - conversion_started - verification_seconds
@@ -540,8 +544,7 @@ def read_bids_recording(recording: BidsRecording, *, preload: bool | str = False
             ):
                 raise ValueError("Imported BrainVision companions differ from the verified BIDS inventory.")
         else:
-            if (manifest.get("native_extent_checked") is not True
-                    or manifest.get("native_clock_checked") is not True):
+            if not _native_bdf_checked(manifest):
                 validate_bdf_record_extent(recording.header_path, recording.header_path.stat().st_size)
             if "mobile_import" in metadata or "canonical_events" in metadata:
                 params["stim_channel"] = [

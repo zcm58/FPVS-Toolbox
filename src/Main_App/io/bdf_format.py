@@ -10,6 +10,7 @@ from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation
 from fractions import Fraction
 import hashlib
+import math
 import os
 from pathlib import Path
 import re
@@ -107,6 +108,19 @@ def _decimal(value: bytes, field: str) -> Decimal:
     return number
 
 
+def _signal_ranges(
+    index: int, physical_min: bytes, physical_max: bytes, digital_min: bytes, digital_max: bytes,
+) -> tuple[Decimal, Decimal, int, int]:
+    low = _decimal(physical_min, "physical minimum")
+    high = _decimal(physical_max, "physical maximum")
+    first = _integer(digital_min, "digital minimum")
+    last = _integer(digital_max, "digital maximum")
+    # A reversed physical range encodes negative gain (EDF+ 2.1.3).
+    if low == high or not -8388608 <= first < last <= 8388607:
+        raise BdfFormatError(f"Invalid calibration range for BDF signal {index}.")
+    return low, high, first, last
+
+
 def _header(fixed: bytes, signals_bytes: bytes) -> BdfHeader:
     if len(fixed) != 256 or fixed[:8] != b"\xffBIOSEMI":
         raise BdfFormatError("Missing BDF 24-bit signature.")
@@ -132,15 +146,10 @@ def _header(fixed: bytes, signals_bytes: bytes) -> BdfHeader:
     for i in range(count):
         signal = BdfSignal(
             _ascii(fields[0][i], "label"), _ascii(fields[2][i], "dimension"),
-            _decimal(fields[3][i], "physical minimum"),
-            _decimal(fields[4][i], "physical maximum"),
-            _integer(fields[5][i], "digital minimum"),
-            _integer(fields[6][i], "digital maximum"),
+            *_signal_ranges(i, fields[3][i], fields[4][i], fields[5][i], fields[6][i]),
             _integer(fields[8][i], "samples per record"),
         )
-        if (not signal.label or signal.samples_per_record <= 0
-                or signal.physical_minimum == signal.physical_maximum
-                or not -8388608 <= signal.digital_minimum < signal.digital_maximum <= 8388607):
+        if not signal.label or signal.samples_per_record <= 0:
             raise BdfFormatError(f"Invalid range or label for BDF signal {i}.")
         if signal.is_annotation:
             if (signal.digital_minimum, signal.digital_maximum) != (-8388608, 8388607):
@@ -175,7 +184,7 @@ def _read_header(stream: BinaryIO) -> tuple[BdfHeader, bytes]:
 
 
 def validate_bdf_record_extent(path: Path, file_size: int) -> None:
-    """Verify complete 24-bit records and a continuous native time grid before import."""
+    """Verify 24-bit records, calibration ranges and the native time grid before import."""
     with path.open("rb") as stream:
         fixed = stream.read(256)
         if len(fixed) != 256 or fixed[:8] != b"\xffBIOSEMI":
@@ -190,12 +199,31 @@ def validate_bdf_record_extent(path: Path, file_size: int) -> None:
             i for i in range(channels)
             if labels[i * 16:(i + 1) * 16].strip().lower() in {b"bdf annotations", b"edf annotations"}
         ]
+        # Check the original fields before the reader substitutes a unit span
+        # for equal endpoints and discards the source minima.
+        stream.seek(256 + channels * 104)
+        ranges = [stream.read(channels * 8) for _ in range(4)]
+        for i in range(channels):
+            low, high, first, last = _signal_ranges(i, *(column[i * 8:i * 8 + 8] for column in ranges))
+            gain = (float(high) - float(low)) / (last - first)
+            if not gain or not math.isfinite(gain) or not math.isfinite(float(low) - first * gain):
+                raise BdfFormatError(f"Unrepresentable calibration for BDF signal {i}.")
         # Packed samples-per-record fields follow 216 header bytes per signal.
         stream.seek(256 + channels * 216)
         sample_counts = stream.read(channels * 8)
     samples = [_integer(sample_counts[i:i + 8], "samples per record") for i in range(0, len(sample_counts), 8)]
     if len(samples) != channels or min(samples) <= 0:
         raise BdfFormatError("Invalid BDF samples per record.")
+    # A BDF+ annotation count describes byte capacity, not an analog signal.
+    annotations = set(timing)
+    rates = {value for i, value in enumerate(samples) if i not in annotations}
+    if len(rates) != 1:
+        raise BdfFormatError("BDF signals including Status must use one native sample grid. "
+                             "Automatic resampling during import is unsupported.")
+    duration = _decimal(fixed[244:252], "record duration")
+    seconds = float(duration)
+    if not 0 < seconds < math.inf or not math.isfinite(max(rates) / seconds):
+        raise BdfFormatError("BDF record duration must give a finite, positive sampling rate.")
     records, remainder = divmod(file_size - offset, 3 * sum(samples))
     if remainder or not records or declared_records not in (-1, records):
         raise BdfFormatError("BDF record count/file size mismatch or truncated samples.")
@@ -206,7 +234,7 @@ def validate_bdf_record_extent(path: Path, file_size: int) -> None:
             raise BdfFormatError("BDF+D discontinuous input is inspection-only.")
         if marker != b"BDF+C" or not timing:
             raise BdfFormatError("BDF format marker and annotation channels disagree.")
-        _validate_native_clock(path, fixed, offset, samples, timing, records)
+        _validate_native_clock(path, duration, offset, samples, timing, records)
 
 
 _ACQUISITION_SKIP = "BAD_ACQ_SKIP indicates missing samples. Use a continuous recording."
@@ -223,12 +251,9 @@ def _clock_onset(entries: list[BdfAnnotation]) -> Decimal:
 
 
 def _validate_native_clock(
-    path: Path, fixed: bytes, offset: int, samples: list[int], timing: list[int], records: int,
+    path: Path, duration: Decimal, offset: int, samples: list[int], timing: list[int], records: int,
 ) -> None:
     """Read only TALs. Avoid a second pass over every EEG sample in a large BDF+."""
-    duration = _decimal(fixed[244:252], "record duration")
-    if duration <= 0:
-        raise BdfFormatError("BDF+ requires a positive record duration.")
     stride = 3 * sum(samples)
     if stride > 15 * 1024 * 1024:
         raise BdfFormatError("BDF record exceeds the 15 MiB format limit.")

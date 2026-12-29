@@ -51,18 +51,68 @@ def test_fractional_origin_generic_bad_and_classic_are_supported(tmp_path, varia
     validate_bdf_record_extent(path, path.stat().st_size)
 
 
-def test_existing_extent_receipt_does_not_prove_continuity(tmp_path, monkeypatch):
+@pytest.mark.parametrize("duration", ["0", "-1", "1e-999", "1e999", "NaN"])
+def test_classic_bdf_cannot_assume_a_one_second_record(tmp_path, duration):
+    source = write_bdf(tmp_path / "clock.bdf", variant="BDF", record_duration=duration)
+    with pytest.raises(BdfFormatError, match="duration"):
+        validate_bdf_record_extent(source, source.stat().st_size)
+
+
+@pytest.mark.parametrize("channel", [0, 2])
+@pytest.mark.parametrize("variant", ["BDF", "BDF+C"])
+def test_uniform_eeg_and_status_grid_excluding_annotation_bytes(tmp_path, variant, channel):
+    source = write_bdf(tmp_path / "mixed.bdf", variant=variant, eeg_names=("Fz", "Pz"), record_onsets=("0",))
+    payload = bytearray(source.read_bytes())
+    count = int(payload[252:256])
+    field = 256 + 216 * count + 8 * channel
+    payload[field:field + 8] = b"500     "
+    start = int(payload[184:192]) + 3 * 250 * channel
+    payload[start:start] = bytes(3 * 250)
+    source.write_bytes(payload)
+    with pytest.raises(BdfFormatError, match="native sample grid"):
+        validate_bdf_record_extent(source, len(payload))
+
+
+@pytest.mark.parametrize("physical,digital", [
+    ((100, 100), (-100, 100)), (("nan", 100), (-100, 100)),
+    (("-1e308", "1e308"), (-100, 100)), ((0, "1e-9999"), (-100, 100)),
+    ((-100, 100), (100, 100)), ((-100, 100), (100, -100)),
+    ((-100, 100), (-8388609, 8388607)), ((-100, 100), (-8388608, 8388608)),
+])
+def test_native_calibration_must_be_representable(tmp_path, physical, digital):
+    source = write_bdf(tmp_path / "bad.bdf", eeg_names=("Fz", "Oz"), variant="BDF",
+                       physical_ranges={"Oz": physical}, digital_ranges={"Oz": digital})
+    with pytest.raises(BdfFormatError, match="physical|calibration|range"):
+        validate_bdf_record_extent(source, source.stat().st_size)
+
+
+def test_inverted_physical_range_keeps_negative_gain(tmp_path):
+    from Main_App.io.bids_import import prepare_bids_recording, read_bids_recording
+
+    source = write_bdf(tmp_path / "negative.bdf", record_onsets=("0",),
+                       physical_ranges={"Fz": (100, -100)}, digital_ranges={"Fz": (-100, 100)},
+                       signal_values={"Fz": [[9] * 250]})
+    recording = prepare_bids_recording(source, project_root=tmp_path)
+    with read_bids_recording(recording) as raw:
+        assert raw.get_data(picks=["Fz"])[0, 0] == pytest.approx(-9e-6)
+
+
+@pytest.mark.parametrize("missing,params,error", [
+    ("native_clock_checked", {"record_onsets": ("0", "3")}, "not contiguous"),
+    ("native_ranges_checked", {"digital_ranges": {"Fz": (100, -100)}}, "range"),
+])
+def test_legacy_receipts_recheck_native_header(tmp_path, monkeypatch, missing, params, error):
     from Main_App.io import bids_import
 
-    source = write_bdf(tmp_path / "gap.bdf", record_onsets=("0", "3"))
+    source = write_bdf(tmp_path / "legacy.bdf", **params)
     with monkeypatch.context() as legacy:
         legacy.setattr(bids_import, "validate_bdf_record_extent", lambda *args: None)
         prior = bids_import.prepare_bids_recording(source, project_root=tmp_path)
     receipt = json.loads(prior.manifest_path.read_bytes())
     assert receipt["native_extent_checked"]
-    receipt.pop("native_clock_checked")
+    receipt.pop(missing, None)
     prior.manifest_path.write_text(json.dumps(receipt), encoding="utf-8")
-    with pytest.raises(BdfFormatError, match="not contiguous"):
+    with pytest.raises(BdfFormatError, match=error):
         bids_import.prepare_bids_recording(source, project_root=tmp_path)
-    with pytest.raises(BdfFormatError, match="not contiguous"):
+    with pytest.raises(BdfFormatError, match=error):
         bids_import.read_bids_recording(prior)
