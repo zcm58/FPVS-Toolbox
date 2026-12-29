@@ -193,9 +193,8 @@ def _sequence_of_mappings(value: Any, *, field_name: str) -> list[Mapping[str, A
 
 
 def _build_source_analysis_span_plan(
-    event_plan_payload: Mapping[str, Any],
+    core: Mapping[str, Any], *, event_fingerprint: str,
 ) -> dict[str, Any]:
-    core = _event_plan_core(event_plan_payload)
     source_sfreq = _finite_positive_float(core.get("sfreq"), field_name="sfreq")
     source_n_times = _nonnegative_int(core.get("n_times"), field_name="n_times")
     if source_n_times <= 0:
@@ -312,7 +311,7 @@ def _build_source_analysis_span_plan(
     plan_core = {
         "version": ANALYSIS_SPAN_PLAN_VERSION,
         "coordinate_version": ANALYSIS_SPAN_COORDINATE_VERSION,
-        "event_plan_fingerprint": event_plan_fingerprint(core),
+        "event_plan_fingerprint": event_fingerprint,
         "protocol_fingerprint": protocol_fingerprint,
         "event_digest": str(core.get("event_digest") or ""),
         "source_grid": {
@@ -334,8 +333,8 @@ def attach_source_analysis_span_plan(
     """Attach the canonical event and source-span identities to a preflight plan."""
 
     core = _event_plan_core(event_plan_payload)
-    event_fingerprint = event_plan_fingerprint(core)
-    source_plan = _build_source_analysis_span_plan(core)
+    event_fingerprint = _fingerprint(core)
+    source_plan = _build_source_analysis_span_plan(core, event_fingerprint=event_fingerprint)
     return {
         **core,
         "event_plan_fingerprint": event_fingerprint,
@@ -353,7 +352,8 @@ def read_source_analysis_span_plan(
     supplied_event_fingerprint = str(
         event_plan_payload.get("event_plan_fingerprint") or ""
     )
-    expected_event_fingerprint = event_plan_fingerprint(event_plan_payload)
+    core = _event_plan_core(event_plan_payload)
+    expected_event_fingerprint = _fingerprint(core)
     if supplied_event_fingerprint != expected_event_fingerprint:
         raise AnalysisSpanPlanError("Preflight event-plan fingerprint is missing or stale.")
     raw_plan = event_plan_payload.get("source_analysis_span_plan")
@@ -361,7 +361,7 @@ def read_source_analysis_span_plan(
         raise AnalysisSpanPlanError(
             "Preflight event plan is missing source analysis-span provenance."
         )
-    expected_plan = _build_source_analysis_span_plan(event_plan_payload)
+    expected_plan = _build_source_analysis_span_plan(core, event_fingerprint=expected_event_fingerprint)
     if dict(raw_plan) != expected_plan:
         raise AnalysisSpanPlanError("Preflight source analysis-span plan is stale.")
     return expected_plan
