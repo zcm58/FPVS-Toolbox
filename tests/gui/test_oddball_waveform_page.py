@@ -52,6 +52,7 @@ def test_project_page_preview_and_export(qtbot, tmp_path, monkeypatch):
     source.write_bytes(b"fixture")
     record = {"info": {"path": str(source)}, "raw_file_identity": {"raw_size": 7}}
     cells = {("Group", "Person", "Visit", "Record", c): record for c in ("A", "B")}
+    cells["Group", "Person", "Visit 2", "Record 2", "C"] = record
     state = Inventory(cells, {"settings": {"frequency_protocol": {"oddball_rate_hz": "6/7"}}}, ("Pz",))
     monkeypatch.setattr(page, "inventory", lambda root: state)
     host = QWidget()
@@ -86,6 +87,9 @@ def test_project_page_preview_and_export(qtbot, tmp_path, monkeypatch):
     w.show()
     qtbot.waitUntil(lambda: w.job is None, timeout=20000)
     assert w.state is state, w.status.text()
+    w.lists[1].findItems("Visit 2", Qt.MatchFlag.MatchExactly)[0].setSelected(False)
+    other = w.lists[2].findItems("C", Qt.MatchFlag.MatchExactly)[0]
+    other.setSelected(False)
 
     def btn(name):
         return next(b for b in w.findChildren(QPushButton) if b.text() == name)
@@ -158,6 +162,17 @@ def test_project_page_preview_and_export(qtbot, tmp_path, monkeypatch):
     qtbot.waitUntil(lambda: w.job is None, timeout=20000)
     with ZipFile(tmp_path / "Oddball-Locked Waveforms" / "waveforms.zip") as z:
         assert "groups.csv" in z.namelist()
+
+    other.setSelected(True)
+    w.preview()
+    qtbot.waitUntil(lambda: w.job is None, timeout=20000)
+    assert w.result and "No curves for C" in w.status.text()
+    assert w.result[3].condition_order == ("A", "B", "C")
+    w.paired.setChecked(True)
+    w.preview()
+    qtbot.waitUntil(lambda: w.job is None, timeout=20000)
+    assert w.result is None and not w.export_button.isEnabled()
+    assert "No complete" in w.status.text() and len(calls) == 1
 
 
 def test_live_viewer_preserves_sem_and_switches_regions(qtbot):

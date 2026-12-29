@@ -68,7 +68,7 @@ def fingerprint(root):
     )
 
 
-def analyze(root, cells, regions, opts, view, cached, revision, records, cancel, progress):
+def analyze(root, cells, regions, opts, view, cached, revision, records, cancel, progress, *, conditions):
     if fingerprint(root) != revision:
         raise ValueError("Project inputs changed. Reload the selection.")
     for record in records:
@@ -97,9 +97,7 @@ def analyze(root, cells, regions, opts, view, cached, revision, records, cancel,
             )
         )
     weight, paired, band, pairs = view
-    subjects, curves, img = summary(
-        runs, weight, paired, list(dict.fromkeys(k[-1] for k in cells)), band, pairs, tuple(regions)
-    )
+    subjects, curves, img = summary(runs, weight, paired, conditions, band, pairs, tuple(regions))
     if fingerprint(root) != revision:
         raise ValueError("Project inputs changed during preparation. Reload the selection.")
     return (runs, omitted, subjects, curves, img), (covered | missing, stored, skipped)
@@ -309,7 +307,8 @@ class WaveformPage(QWidget):
                 counts.update(r.evidence["counts"])
                 counts["duplicates"] += r.evidence["duplicates"]
             self.status.setText(
-                f"{len(curves)} curves · {len({key[3] for key in subjects})} participants · "
+                (f"No curves for {', '.join(curves.unavailable)} · " if curves.unavailable else "")
+                + f"{len(curves)} curves · {len({key[3] for key in subjects})} participants · "
                 f"{len(unique)} prepared runs · {sum(observed.values())} observed markers · "
                 + ", ".join(f"{v} {k}" for k, v in counts.items())
                 + f" · {len(omitted)} unavailable run/region entries"
@@ -340,6 +339,7 @@ class WaveformPage(QWidget):
             f"{group} {condition} · {region}: {n} participants, {k} runs, {e} epochs"
             for (group, region, condition), (_, _, n, e, k) in curves.items()
         ]
+        lines.extend(f"No available curves for {name}" for name in curves.unavailable)
         for r in runs:
             lines.append(
                 f"{r.recording} · {r.condition} · {r.run} · {r.roi}: "
@@ -448,7 +448,10 @@ class WaveformPage(QWidget):
         records = {c[3]: self.state.cells[c] for c in cells}
         self.launch(
             "Prepare waveform preview",
-            partial(analyze, self.root, cells, regions, opts, view, cached, self.revision, tuple(records.values())),
+            partial(
+                analyze, self.root, cells, regions, opts, view, cached, self.revision,
+                tuple(records.values()), conditions=tuple(chosen[2]),
+            ),
         )
 
     def export(self):

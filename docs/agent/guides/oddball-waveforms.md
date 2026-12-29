@@ -8,7 +8,9 @@ Open a processed project and choose **Tools → Oddball-Locked Waveforms**. Sele
 | All epochs pooled | Weight every accepted epoch equally across people. |
 | Equal runs (S11) | Average each run's epochs, average runs within each person, then weight people equally. |
 
-**Paired conditions** includes people contributing to every selected condition for that group and ROI. **±1 SEM** shows between-participant uncertainty for participant-weighted curves with at least two people. **Counts** shows the contributing people, epochs and runs per curve and run-level exclusions. Check the ledger for original and mapped marker samples, rounding errors, excluded windows, electrode membership and reviewed repairs.
+**Paired conditions** includes people contributing to every selected condition for that group and ROI. If a condition is absent from the selected visits, no complete pair remains. Unpaired previews keep the selected panel order and identify conditions with no curves in **Counts** and the exported settings.
+
+**±1 SEM** shows between-participant uncertainty for participant-weighted curves with at least two people. **Counts** shows the contributing people, epochs and runs per curve and run-level exclusions. Check the ledger for original and mapped marker samples, rounding errors, excluded windows, electrode membership and reviewed repairs.
 
 **One cycle** uses the exact project period, even when the displayed milliseconds round up. Editing either endpoint selects a custom window. Window and baseline end times are exclusive. Baseline subtraction uses each epoch's selected pre-marker interval. Exact base removal subtracts DC and all base multiples through the selected cutoff, including harmonics shared with the oddball. Both transformations are off by default.
 

@@ -115,6 +115,51 @@ def weighted_runs():
     ]
 
 
+def test_sparse_waveforms_keep_selected_conditions_in_preview_and_export(tmp_path, monkeypatch):
+    from matplotlib.figure import Figure
+    from Tools.Oddball_Waveforms import output
+
+    names = ["_Faces", "Control", "Missing", "Scenes"]
+    runs = [
+        replace(weighted_runs()[0], condition=condition, roi=roi)
+        for roi in ("Left", "Right") for condition in names
+        if condition != "Missing" and (roi, condition) != ("Left", "_Faces")
+    ]
+    figures = []
+    monkeypatch.setattr(Figure, "savefig", lambda fig, *a, **kw: figures.append(fig))
+    with pytest.raises(ValueError, match="No complete"):
+        output.summary(runs, WEIGHTS[0], True, names, False, True, ("Left", "Right"))
+    subjects, curves, _ = output.summary(runs, WEIGHTS[0], False, names, False, True, ("Left", "Right"))
+    path = tmp_path / "sparse.zip"
+    publish(path, None, runs, [], EpochOptions(), WEIGHTS[0], False, False, True, subjects, curves, Event())
+    with ZipFile(path) as archive:
+        settings = json.loads(archive.read("settings.json"))
+        rows, columns = settings["figure_pages"][0]
+        assert rows == ["Left", "Right"]
+        assert [subset for group, subset in columns] == [names[:2], names[2:]]
+        assert settings["selected_conditions"] == names
+        assert settings["conditions_without_curves"] == ["Missing"]
+    assert len(figures) == 3
+    for fig in figures:
+        left, _, right, _ = fig.axes
+        assert [t.get_text().split(" (")[0] for t in right.get_legend().get_texts()] == names[:2]
+        assert [t.get_text().split(" (")[0] for t in left.get_legend().get_texts()] == ["Control"]
+        assert left.lines[-1].get_color() == right.lines[-1].get_color()
+        assert left.lines[-1].get_marker() == "o"
+
+
+def test_single_sample_and_underscore_condition_are_visible():
+    from matplotlib.figure import Figure
+    from Tools.Oddball_Waveforms.viewer_plot import RegionPlot
+
+    ax = Figure().subplots()
+    curves = {"_Faces": (np.array([2e-6]), None)}
+    plot = RegionPlot(ax, np.array([0.0]), curves, {"_Faces": ("blue", "-")}, [], "Pz", "")
+    plot.update_visibility(set(), False, [], True)
+    assert plot.traces["_Faces"][0].get_marker() == "o"
+    assert ax.get_legend().get_texts()[0].get_text() == "_Faces"
+
+
 @pytest.mark.parametrize("mode,expected", zip(WEIGHTS, [5.0, 6.8, 4.0]))
 def test_weighting(mode, expected):
     runs = weighted_runs()
