@@ -300,6 +300,7 @@ def normalize_project_recordings(
     recordings: dict[str, dict[str, Any]] = {}
     used_ids: dict[str, str] = {}
     used_raw_files: dict[Path, str] = {}
+    source_roots: dict[str, Path] = {}
     used_participant_sessions: dict[tuple[str, str], str] = {}
     participant_lookup = {str(participant_id).casefold(): str(participant_id) for participant_id in participants}
     for raw_recording_id, raw_info in recordings_raw.items():
@@ -366,7 +367,9 @@ def normalize_project_recordings(
         raw_file = _resolve_project_path(root, raw_file_value)
         if not is_eeg_recording_file(raw_file):
             raise RecordingConfigurationError(f"Recording '{recording_id}' raw_file must be a supported EEG recording (.bdf, .vhdr, .bvrh): {raw_file}")
-        source_root = Path(source["raw_input_folder"]).resolve(strict=False)
+        if source_id not in source_roots:
+            source_roots[source_id] = Path(source["raw_input_folder"]).resolve(strict=False)
+        source_root = source_roots[source_id]
         if raw_file.parent != source_root and not (
             source.get("reviewed_files_only") and raw_file.is_relative_to(source_root)
         ):

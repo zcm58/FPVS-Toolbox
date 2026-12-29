@@ -1490,6 +1490,79 @@ def test_registration_gate_accepts_current_accounting_without_mutating_history(t
     assert all(path.read_bytes() == contents for path, contents in before)
 
 
+def test_revised_studio_enrollment_requires_the_reviewed_visit_and_recording(tmp_path):
+    from Main_App.io.recording_sources import bdf_change_identity, recording_revision
+    from Main_App.processing.raw_registration_state import (
+        RawRegistrationPendingError, record_registered_raw_processing_completion,
+        registration_tool_updates, require_registered_raw_processing_complete,
+    )
+
+    manifest, plan, _, ledger = _registration_fixture(tmp_path, repeated=True, exclude=False)
+    visits = {}
+    for n, recording in enumerate(plan.recordings, 1):
+        raw = Path(recording.raw_file_identity["raw_file"])
+        stat = raw.stat()
+        key = recording.processing_id
+        visits[key] = {
+            "decision": "matched", "recording_id": key, "protocol_version_id": "v1",
+            "evidence_sha256": str(n) * 64, "condition_start_codes": [1],
+            "file_identity": [stat.st_size, stat.st_mtime_ns],
+            "bdf_change_identity": bdf_change_identity(raw, stat),
+        }
+        ledger["entries"][key] = {
+            **recording.raw_file_identity, "status": "completed", "source_revision": recording_revision(raw),
+            "studio_visit_sha256": visits[key]["evidence_sha256"],
+        }
+        raw.unlink()  # Releasing the results does not require a mounted EEG drive.
+    tools = manifest["tools"]
+    tools.update(registration_tool_updates(tmp_path, list(visits), revised_cohort=True))
+    tools["studio_cohort"] = {"versions": ["v1"], "visits": visits}
+    save_ledger(tmp_path, ledger)
+    path = tmp_path / "project.json"
+    visit = visits[key]
+    original = dict(visit)
+    for field, value in (
+        ("evidence_sha256", "a" * 64),
+        ("bdf_change_identity", {**visit["bdf_change_identity"], "inode": -1}),
+        ("file_identity", [stat.st_size + 1, stat.st_mtime_ns]),
+    ):
+        visit[field] = value
+        path.write_text(json.dumps(manifest), encoding="utf-8")
+        with pytest.raises(RawRegistrationPendingError, match="Studio"):
+            record_registered_raw_processing_completion(tmp_path)
+        assert json.loads(path.read_bytes()) == manifest
+        visit[field] = original[field]
+    path.write_text(json.dumps(manifest), encoding="utf-8")
+    assert record_registered_raw_processing_completion(tmp_path) == tuple(sorted(visits))
+    require_registered_raw_processing_complete(tmp_path)
+    completed = json.loads(path.read_bytes())
+    completed["tools"]["studio_cohort"]["visits"][key]["evidence_sha256"] = "b" * 64
+    with pytest.raises(RawRegistrationPendingError, match="Studio"):
+        require_registered_raw_processing_complete(tmp_path, manifest=completed)
+
+
+@pytest.mark.parametrize("excluded", [True, False])
+def test_studio_registration_skips_source_proof_only_for_planned_exclusions(tmp_path, excluded):
+    from Main_App.processing.raw_registration_state import RawRegistrationPendingError, require_registered_raw_processing_complete
+
+    manifest, plan, _, ledger = _registration_fixture(tmp_path, repeated=True, exclude=excluded)
+    recording = plan.recordings[-1]
+    raw = recording.raw_file_identity
+    key = recording.processing_id
+    manifest["tools"]["studio_cohort"] = {
+        "versions": ["v1"], "visits": {"visit": {
+            "decision": "matched", "recording_id": key, "protocol_version_id": "v1",
+            "file_identity": [raw["raw_size"], raw["raw_mtime_ns"]],
+        }},
+    }
+    ledger["entries"][key] = {"status": "excluded", "exclusion_reason": "manual_recording_exclusion"}
+    if excluded:
+        require_registered_raw_processing_complete(tmp_path, manifest=manifest, ledger=ledger)
+    else:
+        with pytest.raises(RawRegistrationPendingError, match="Studio"):
+            require_registered_raw_processing_complete(tmp_path, manifest=manifest, ledger=ledger)
+
+
 def test_registration_metadata_accounting_does_not_weaken_normal_artifact_release(tmp_path):
     from Main_App.processing.recording_condition_outcomes import CELL_BLOCKED, reconcile_recording_condition_outputs
 

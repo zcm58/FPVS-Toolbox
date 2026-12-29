@@ -756,10 +756,13 @@ def _entry_matches_source(entry: Mapping, metadata: Mapping) -> bool:
     )
 
 
+def excluded_before_source_admission(entry: Mapping) -> bool:
+    return entry.get("status") == "excluded" and entry.get("exclusion_reason") in _PRE_ADMISSION_EXCLUSION_REASONS
+
+
 def entry_matches_studio_approval(approvals: Mapping, info: RawFileInfo, entry: Mapping) -> bool:
     """Require actual worker evidence for decisions made from a Studio recording."""
-    if (entry.get("status") == "excluded"
-            and entry.get("exclusion_reason") in _PRE_ADMISSION_EXCLUSION_REASONS):
+    if excluded_before_source_admission(entry):
         return True
     if info.studio_order is not None and entry.get("studio_visit_sha256") != info.studio_order.evidence_sha256:
         return False
@@ -915,8 +918,7 @@ def _preprocessing_qc_required_entries(
             continue
         # Current condition exclusions were checked above. A prior all-conditions
         # decision cannot exempt a recording after a condition is restored.
-        if (entry.get("status") == "excluded" and entry.get("exclusion_reason") != _ALL_CONDITIONS_EXCLUDED
-                and entry.get("exclusion_reason") in _PRE_ADMISSION_EXCLUSION_REASONS):
+        if excluded_before_source_admission(entry) and entry.get("exclusion_reason") != _ALL_CONDITIONS_EXCLUDED:
             continue
         yield identity, entry
 

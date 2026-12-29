@@ -17,7 +17,6 @@ import json
 import os
 from pathlib import Path
 import tempfile
-from types import SimpleNamespace
 
 REGISTRATION_STATE_KEY = "pending_raw_registration"
 REGISTRATION_STATE_VERSION = 1
@@ -155,14 +154,9 @@ def registration_tool_updates(
 
 
 def _canonical_identities(root: Path, manifest: Mapping) -> dict[str, dict]:
-    from Main_App.projects import project_recording_context
+    from Main_App.projects import project_recording_context_from_manifest
 
-    context = project_recording_context(SimpleNamespace(
-        project_root=root,
-        **{key: manifest.get(key, {}) for key in (
-            "groups", "participants", "sessions", "recording_sources", "recordings",
-        )},
-    ))
+    context = project_recording_context_from_manifest(root, manifest)
     participants = {row.participant_id: row for row in context.participants}
     identities = {}
     if context.is_repeated_session:
@@ -210,6 +204,42 @@ def _canonical_identity_fingerprint(root: Path, identity: Mapping) -> str:
     return _payload_fingerprint(portable)
 
 
+def _studio_reviews(manifest: Mapping) -> dict[str, Mapping]:
+    from Main_App.projects.studio_cohort import selected_recording_ids
+
+    selected = selected_recording_ids(manifest)
+    if not selected:
+        return {}
+    return {
+        row["recording_id"]: row for row in manifest["tools"]["studio_cohort"]["visits"].values()
+        if row.get("recording_id") in selected
+    }
+
+
+def _matches_studio_review(visit: Mapping, recording, entry: Mapping) -> bool:
+    """Compare the approved visit with frozen processing evidence, even offline."""
+    from Main_App.processing.processing_ledger import excluded_before_source_admission
+    from Main_App.projects.studio_recording_identity import require_studio_source_hashes
+
+    raw = recording.raw_file_identity
+    if not isinstance(entry, Mapping) or visit.get("file_identity") != [raw["raw_size"], raw["raw_mtime_ns"]]:
+        return False
+    if excluded_before_source_admission(entry):
+        return all(cell.no_output_decision is not None for cell in recording.cells)
+    if not visit.get("evidence_sha256") or entry.get("studio_visit_sha256") != visit["evidence_sha256"]:
+        return False
+    if Path(raw["raw_file"]).suffix.lower() == ".bdf":
+        revisions = entry.get("source_revision")
+        approved = visit.get("bdf_change_identity")
+        return bool(
+            isinstance(approved, Mapping) and {"device", "inode", "ctime_ns"} <= approved.keys()
+            and isinstance(revisions, list) and len(revisions) == 1 and isinstance(revisions[0], Mapping)
+            and [revisions[0].get("size"), revisions[0].get("mtime_ns")] == visit["file_identity"]
+            and all(revisions[0].get(key) == value for key, value in approved.items())
+        )
+    return entry.get("source_sha256_by_file") == require_studio_source_hashes(visit.get("source_sha256_by_file"))
+
+
 def _pending_ids(root: Path, manifest: Mapping) -> tuple[str, ...]:
     ids = _registered_ids(manifest)
     if not ids:
@@ -218,10 +248,21 @@ def _pending_ids(root: Path, manifest: Mapping) -> tuple[str, ...]:
     if not isinstance(completed, Mapping) or not completed:
         return ids
     identities = _canonical_identities(root, manifest)
+    reviews = _studio_reviews(manifest)
     pending = []
     for identity in ids:
-        receipt = _mapping(completed.get(identity))
+        saved = completed.get(identity)
+        if not isinstance(saved, Mapping):
+            pending.append(identity)
+            continue
+        receipt = dict(saved)
         saved_fingerprint = receipt.pop("fingerprint", None)
+        review = reviews.get(identity)
+        # A completed historical release can predate both visit-order fields.
+        if review is not None and ("condition_start_codes" in review or "studio_review" in receipt):
+            if receipt.get("studio_review") != _payload_fingerprint(review):
+                pending.append(identity)
+                continue
         valid = (
             type(receipt.get("version")) is int and receipt.get("version") == 1
             and receipt.get("processing_id") == identity
@@ -294,9 +335,20 @@ def _validate_accounting(
         if not marked:
             return plan, outcomes, marked
         identities = _canonical_identities(root, manifest)
+        reviews = _studio_reviews(manifest)
+        entries = state.get("entries")
         for recording in marked:
             if identities.get(recording.processing_id) != _planned_identity(recording):
                 raise RawRegistrationPendingError("Registered participant/group/session/raw source identity differs from the processing plan.")
+            review = reviews.get(recording.processing_id)
+            if review is not None and (
+                not isinstance(entries, Mapping) or not _matches_studio_review(
+                    review, recording, entries.get(recording.processing_id, {}),
+                )
+            ):
+                raise RawRegistrationPendingError(
+                    f"The reviewed Studio visit or EEG differs from processing for {recording.processing_id}."
+                )
         event_map = manifest.get("event_map")
         if not isinstance(event_map, Mapping) or dict(plan.event_map) != dict(event_map):
             raise RawRegistrationPendingError("The processing plan does not cover the current project conditions.")
@@ -369,6 +421,7 @@ def record_registered_raw_processing_completion(
         return ()
     state = manifest["tools"]["processing"][REGISTRATION_STATE_KEY]
     completed = _mapping(state.get("completed"))
+    reviews = _studio_reviews(manifest)
     for recording in marked:
         receipt = {
             "version": 1, "processing_id": recording.processing_id,
@@ -380,6 +433,8 @@ def record_registered_raw_processing_completion(
             ]),
             "completed_at": datetime.now(UTC).isoformat(),
         }
+        if recording.processing_id in reviews:
+            receipt["studio_review"] = _payload_fingerprint(reviews[recording.processing_id])
         completed[recording.processing_id] = {**receipt, "fingerprint": _payload_fingerprint(receipt)}
     state["completed"] = completed
     temporary = None

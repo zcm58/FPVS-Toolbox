@@ -636,6 +636,13 @@ the existing project untouched. Follow the
 inputs and the [product contract](../product-specs/fpvs-toolbox.md#whole-study-handoff-after-collection)
 for results tied to the prior cohort.
 
+Before crediting a revised roster with completed processing, compare each
+admitted visit with its saved worker evidence. Check the visit fingerprint
+and the approved BDF file identity or BrainVision component hashes. A match
+on participant, session and path alone can refer to an older run. Keep this
+check usable offline. Bind completion to the reviewed visit and preserve
+explicit exclusions made before loading EEG when every cell was excluded.
+
 Studio receipts and previous workbooks use regular files under
 `.fpvs_imports/studio`. Each parent must resolve within the project.
 Preserving a workbook records the
