@@ -31,6 +31,7 @@ from Main_App.processing.analysis_spans import (
 from Main_App.projects import EXPECTED_CYCLES_SOURCE_MANUAL, FrequencyProtocol
 from Main_App.projects.studio_recording_identity import STUDIO_SOURCE_APPROVALS_KEY, studio_source_path_key
 from Main_App.workers import process_runner
+from tests.processing.processed_signal_fixture import finish_signal_fixture
 
 
 class _CompatibilitySettings:
@@ -140,6 +141,7 @@ def _passthrough_preprocessing_with_realized_spans(
     *_args,
     **_kwargs,
 ):
+    finish_signal_fixture(raw_input, params)
     target_plan = realize_target_analysis_span_plan(
         params["_fpvs_source_analysis_span_plan"],
         target_sfreq_hz=float(raw_input.info["sfreq"]),
@@ -349,6 +351,7 @@ def test_waveform_worker_uses_reviewed_samples_before_spectral_export(tmp_path, 
     source.write_bytes(b"fixture")
     samples = np.zeros((3, 64))
     samples[0, [10, 34]] = [-2e-6, 4e-6]
+    samples[1] = -samples[0]
     events = np.array([[8, 0, 21], [10, 0, 55], [14, 0, 55],
                        [32, 0, 21], [34, 0, 55], [38, 0, 55]])
     raw = _with_biosemi64_montage(mne.io.RawArray(samples, mne.create_info(
@@ -1905,9 +1908,9 @@ def test_run_full_pipeline_hard_fails_when_locked_fft_crop_is_missing(
 
 
 def test_preprocessed_cache_round_trip_preserves_audit_metadata(tmp_path: Path) -> None:
-    info = mne.create_info(["Fp1", "Status"], sfreq=8.0, ch_types=["eeg", "stim"])
+    info = mne.create_info(["Fp1", "AF7", "Status"], sfreq=8.0, ch_types=["eeg", "eeg", "stim"])
     raw = _with_biosemi64_montage(
-        mne.io.RawArray(np.zeros((2, 16), dtype=float), info, verbose=False)
+        mne.io.RawArray(np.zeros((3, 16), dtype=float), info, verbose=False)
     )
     fake_bdf = tmp_path / "fake.bdf"
     fake_bdf.write_bytes(b"raw source")
@@ -1916,7 +1919,7 @@ def test_preprocessed_cache_round_trip_preserves_audit_metadata(tmp_path: Path) 
         "ref_channel1": "EXG1",
         "ref_channel2": "EXG2",
         "downsample_rate": 8,
-        "max_idx_keep": 1,
+        "max_idx_keep": 2,
         "enable_preprocessed_cache": True,
         "auto_detect_removed_electrodes": True,
         "_fpvs_raw_qc_bad_channels": ["P9"],
@@ -2015,6 +2018,7 @@ def test_preprocessed_cache_round_trip_preserves_audit_metadata(tmp_path: Path) 
     load_settings.pop("_fpvs_fft_multinotch_requested_centers_hz")
     load_settings.pop("_fpvs_fft_multinotch_applied_centers_hz")
     load_settings.pop("_fpvs_fft_multinotch_skipped_centers")
+    finish_signal_fixture(raw, settings)
     audit_before = {"file": "fake.bdf", "ch_names": ["Cz", "EXG1", "EXG2", "Status"]}
     payload = process_runner._preproc_cache_payload(
         fake_bdf,
@@ -2041,7 +2045,7 @@ def test_preprocessed_cache_round_trip_preserves_audit_metadata(tmp_path: Path) 
     assert stored == "stored"
     assert payload["version"] == process_runner.PREPROC_CACHE_VERSION
     assert payload["geometry"] == biosemi64_geometry_identity(
-        retained_channels=("Fp1",)
+        retained_channels=("Fp1", "AF7")
     )
     assert payload["preprocessing_settings"]["line_noise_filter_enabled"] is True
     assert payload["preprocessing_settings"]["line_noise_frequency_hz"] == 60
@@ -2099,9 +2103,9 @@ def test_preprocessed_cache_round_trip_preserves_audit_metadata(tmp_path: Path) 
     assert load_settings["_fpvs_interpolated_channels"] == ["P9", "Cz"]
     assert load_settings["_fpvs_interpolation_error"] == ""
     assert load_settings["_fpvs_geometry"] == biosemi64_geometry_identity(
-        retained_channels=("Fp1",)
+        retained_channels=("Fp1", "AF7")
     )
-    assert load_settings["_fpvs_retained_scalp_channels"] == ["Fp1"]
+    assert load_settings["_fpvs_retained_scalp_channels"] == ["Fp1", "AF7"]
     assert load_settings["_fpvs_retained_scalp_set_fingerprint"]
     assert load_settings["_fpvs_fft_multinotch_requested_centers_hz"] == [
         60.0,
@@ -2118,9 +2122,9 @@ def test_preprocessed_cache_round_trip_preserves_audit_metadata(tmp_path: Path) 
 def test_preprocessed_cache_identity_and_hit_require_current_span_plan(
     tmp_path: Path,
 ) -> None:
-    info = mne.create_info(["Fp1", "Status"], sfreq=8.0, ch_types=["eeg", "stim"])
+    info = mne.create_info(["Fp1", "AF7", "Status"], sfreq=8.0, ch_types=["eeg", "eeg", "stim"])
     raw = _with_biosemi64_montage(
-        mne.io.RawArray(np.zeros((2, 16), dtype=float), info, verbose=False)
+        mne.io.RawArray(np.zeros((3, 16), dtype=float), info, verbose=False)
     )
     fake_bdf = tmp_path / "span-cache.bdf"
     fake_bdf.write_bytes(b"raw source")
@@ -2154,7 +2158,7 @@ def test_preprocessed_cache_identity_and_hit_require_current_span_plan(
         "ref_channel1": "EXG1",
         "ref_channel2": "EXG2",
         "downsample_rate": 8,
-        "max_idx_keep": 1,
+        "max_idx_keep": 2,
         "enable_preprocessed_cache": True,
         "_fpvs_require_analysis_spans": True,
         "_fpvs_source_analysis_span_plan": source_plan,
@@ -2165,6 +2169,7 @@ def test_preprocessed_cache_identity_and_hit_require_current_span_plan(
         settings,
         mne_version=str(mne.__version__),
     )
+    finish_signal_fixture(raw, settings)
     assert payload["analysis_span_plan"]["fingerprint"] == source_plan[
         "fingerprint"
     ]
@@ -2342,9 +2347,9 @@ def test_preprocessed_cache_key_tracks_experimental_auto_all_kurtosis(tmp_path: 
 
 
 def test_preprocessed_cache_prunes_old_entries_for_same_source(tmp_path: Path) -> None:
-    info = mne.create_info(["Fp1", "Status"], sfreq=8.0, ch_types=["eeg", "stim"])
+    info = mne.create_info(["Fp1", "AF7", "Status"], sfreq=8.0, ch_types=["eeg", "eeg", "stim"])
     raw = _with_biosemi64_montage(
-        mne.io.RawArray(np.zeros((2, 16), dtype=float), info, verbose=False)
+        mne.io.RawArray(np.zeros((3, 16), dtype=float), info, verbose=False)
     )
     fake_bdf = tmp_path / "fake.bdf"
     fake_bdf.write_bytes(b"raw source")
@@ -2354,11 +2359,12 @@ def test_preprocessed_cache_prunes_old_entries_for_same_source(tmp_path: Path) -
         "ref_channel1": "EXG1",
         "ref_channel2": "EXG2",
         "downsample_rate": 8,
-        "max_idx_keep": 1,
+        "max_idx_keep": 2,
         "enable_preprocessed_cache": True,
     }
-    old_settings = dict(base_settings, high_pass=0.1)
-    new_settings = dict(base_settings, high_pass=1.0)
+    finish_signal_fixture(raw, base_settings)
+    old_settings = dict(base_settings, high_pass=0.1, _fpvs_fir_applied=True)
+    new_settings = dict(base_settings, high_pass=1.0, _fpvs_fir_applied=True)
 
     with raw.info._unlock():
         raw.info["highpass"] = old_settings["high_pass"]

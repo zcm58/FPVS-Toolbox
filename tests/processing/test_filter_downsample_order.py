@@ -286,6 +286,26 @@ def test_downsample_alias_uses_same_grid_and_samples():
     np.testing.assert_array_equal(candidate.get_data(), reference.get_data())
 
 
+def test_acquired_reference_does_not_request_the_legacy_pair_in_audits():
+    from Main_App.diagnostics.audit import end_preproc_audit, start_preproc_audit
+    from Main_App.processing.onset_epochs import ACQUIRED_REFERENCE
+    from Main_App.processing.pipeline_plan import default_pipeline_config
+    from Main_App.processing.signal_admission import signal_evidence
+
+    settings = dict(_params(), processing_pipeline=default_pipeline_config(), low_pass=None, high_pass=None)
+    settings["processing_pipeline"]["methods"]["initial_reference"] = ACQUIRED_REFERENCE
+    raw = _comparison_raw()
+    before = start_preproc_audit(raw, settings)
+    processed, _ = perform_preprocessing(raw, settings, lambda *_: None)
+    assert processed is not None, settings.get("_fpvs_preprocessing_error")
+    after = end_preproc_audit(processed, settings, filename="acquired.bdf")
+    assert signal_evidence(processed, settings)["initial_reference_mode"] == "as_acquired"
+    for audit in (before, after):
+        assert audit["reference_requested"] is False
+        assert audit["ref_chans"] is None
+    assert after["average_reference_applied"] is True
+
+
 def test_native_noop_does_not_report_an_upsample_as_missing():
     from Main_App.diagnostics.audit import compare_preproc
 

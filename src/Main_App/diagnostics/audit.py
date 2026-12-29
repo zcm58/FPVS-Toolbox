@@ -43,11 +43,12 @@ def _mapping_payload(value: Any) -> dict[str, Any]:
 
 
 def _reference_candidates(params: Mapping[str, Any]) -> list[str]:
-    if params.get("hardware_platform") == "brain_products":
-        if params.get("initial_reference", "recorded") == "recorded":
-            return []
-        return _string_list(params.get("initial_reference_channels"))
-    return [c for c in (params.get("ref_channel1"), params.get("ref_channel2")) if c]
+    from Main_App.io.acquisition_metadata import resolve_recording_contract
+    from Main_App.processing.onset_epochs import uses_acquired_reference
+
+    if uses_acquired_reference(params):
+        return []
+    return list(resolve_recording_contract(params).initial_reference_channels)
 
 
 def _hardware_reference_payload(params: Mapping[str, Any]) -> dict[str, Any]:

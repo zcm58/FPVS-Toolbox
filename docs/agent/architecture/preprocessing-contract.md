@@ -468,7 +468,7 @@ export, post-audit, and cleanup when those stages run. The returned per-file
 result includes `timings_ms` and `preproc_cache_status` so users can compare
 first-run and cache-hit runtimes.
 
-The preprocessed Raw cache version is `preprocessed-raw-v14-float64-fif`.
+The preprocessed Raw cache version is `preprocessed-raw-v16-reference-grid-evidence`.
 The key includes the revision of each original recording file. The worker
 checks those revisions again after loading or preprocessing. The cache
 records the revision of every generated FIF part and checks the full list
@@ -506,7 +506,15 @@ settings and their exact float32 FIF-header representation before restoring the
 original Info values. This prevents header serialization from changing strict
 spectral eligibility (for example, 0.1 Hz becoming 0.10000000149011612 Hz).
 Missing or inconsistent snapshots require recomputation. Filter validation uses
-the existing strict tolerance.
+the existing strict tolerance. A FIR request requires a separate record of
+execution. Disabled filtering, FFT and Butterworth methods retain their own
+settings. Zero high-pass means DC is retained.
+
+Spectral and waveform paths require the selected reference history, the
+realized sample grid and the active average-reference projector. The worker
+checks that the mean across those EEG channels is zero within 0.1 pV of
+roundoff, including after cache reload. This numerical check uses a bounded
+buffer and is independent of participant QC thresholds.
 
 Cache replay tests compare cold and warm FullFFT, FullSNR, target FFT, BCA,
 SNR, and Z Score values to six decimal places across the supported hardware
@@ -1345,8 +1353,10 @@ the pre-state, and logs either `preproc_audit` or `preproc_audit_mismatch`.
 
 Audit payload behavior currently covered by tests:
 
-- The audit distinguishes the initial and final references. A target above
-  the native rate leaves the original grid intact.
+- The audit uses the selected recording policy for initial channels. Keeping
+  the acquired reference requests no initial pair, even when legacy EXG
+  settings remain. The final average reference is recorded separately.
+- A resampling target above the native rate leaves the original grid intact.
 - The stim channel is reported.
 - `sha256_head` is populated.
 - `fif_written` is reported as an integer flag.

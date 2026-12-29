@@ -56,6 +56,7 @@ from Main_App.processing.preprocessed_cache_info import (
     snapshot_preprocessed_filter_info,
 )
 from Main_App.processing.raw_channel_qc import RAW_CHANNEL_QC_METHOD_VERSION
+from Main_App.processing.signal_admission import signal_evidence
 from Main_App.processing.recording_job_settings import (
     REMOVED_ELECTRODE_REVIEW_LIST_KEYS,
     REMOVED_ELECTRODE_REVIEW_SCALAR_KEYS,
@@ -81,7 +82,7 @@ from Main_App.projects.studio_recording_identity import (
 )
 
 logger = logging.getLogger("Main_App.Performance.process_runner")
-PREPROC_CACHE_VERSION = "preprocessed-raw-v14-float64-fif"
+PREPROC_CACHE_VERSION = "preprocessed-raw-v16-reference-grid-evidence"
 KURTOSIS_REVIEW_AUDIT_KEYS = (
     "kurtosis_review_required_channels",
     "kurtosis_corroborated_channels",
@@ -466,6 +467,13 @@ def load_preprocessed_cache(
         except (KeyError, TypeError, ValueError, OverflowError):
             raw.close()
             return None, None, 0, "miss_filter_metadata_mismatch"
+        try:
+            proof = signal_evidence(raw, settings, restoring=True)
+            if proof != metadata.get("signal_evidence"):
+                raise ValueError("Missing or mismatched signal evidence.")
+        except (KeyError, TypeError, ValueError, OverflowError):
+            raw.close()
+            return None, None, 0, "miss_signal_evidence"
         cached_geometry = metadata.get("geometry")
         observed_geometry = restore_processed_geometry(raw, settings, cached_geometry)
         if (
@@ -561,6 +569,11 @@ def load_preprocessed_cache(
         for key in REMOVED_ELECTRODE_REVIEW_SCALAR_KEYS:
             settings[f"_fpvs_{key}"] = str(metadata.get(key) or "")
         settings.update({f"_fpvs_{key}": metadata.get(key) for key in KURTOSIS_REVIEW_AUDIT_KEYS})
+        settings["_fpvs_fir_applied"] = exact_filter_info["fir_applied"]
+        settings["_fpvs_average_reference_applied"] = True
+        settings["_fpvs_initial_reference_mode"] = proof["initial_reference_mode"]
+        settings["_fpvs_initial_ref_pair"] = tuple(proof["initial_reference_channels"])
+        settings["_fpvs_initial_ref_ok"] = bool(settings["_fpvs_initial_ref_pair"])
         return raw, audit_before, int(metadata.get("n_rejected", 0)), "hit"
     except Exception as exc:
         logger.warning(
@@ -586,6 +599,7 @@ def store_preprocessed_cache(
     frequency_protocol: FrequencyProtocol | None = None,
     event_map: Mapping[str, int] | None = None,
     source_revision: list[dict[str, object]] | None = None,
+    verified_signal: dict | None = None,
 ) -> str:
     if not preprocessed_cache_enabled(settings):
         return "disabled"
@@ -609,6 +623,8 @@ def store_preprocessed_cache(
         raw_path.parent.mkdir(parents=True, exist_ok=True)
         if not safe_cache_directory(project_root.absolute(), raw_path.parent.absolute()):
             raise OSError(f"Refusing a redirected preprocessed cache directory: {raw_path.parent}")
+        if verified_signal is None:
+            verified_signal = signal_evidence(raw, settings)
         exact_filter_info = snapshot_preprocessed_filter_info(
             raw.info, settings, cache_key=cache_key,
         )
@@ -646,12 +662,8 @@ def store_preprocessed_cache(
         regular_file_info(raw_path)
         for split_path in raw_path.parent.glob(f"{raw_path.stem}-*.fif"):
             regular_file_info(split_path)
-        # MNE encodes acquisition skips at buffer boundaries. Keep those
-        # boundaries and the condition-repair cache's established layout.
-        has_acquisition_skip = any(
-            label.lower().startswith("bad_acq_skip") for label in raw.annotations.description
-        )
-        buffer_size_sec = None if condition_proof is not None or has_acquisition_skip else 4.0
+        # Preserve the established layout for condition-local repairs.
+        buffer_size_sec = None if condition_proof is not None else 4.0
         parts = save_raw_fif(
             raw, str(raw_path), fmt="double", buffer_size_sec=buffer_size_sec,
             overwrite=True, verbose=False,
@@ -660,6 +672,7 @@ def store_preprocessed_cache(
             "cache_key": cache_key,
             "payload": payload,
             "exact_filter_info": exact_filter_info,
+            "signal_evidence": verified_signal,
             "fif_revisions": _fif_revisions(raw_path, parts),
             "geometry": geometry_identity,
             "retained_scalp_channels": list(

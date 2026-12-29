@@ -30,6 +30,8 @@ import Main_App.processing.preprocess as backend_preprocess
 from Main_App.diagnostics import log_router
 from Main_App.diagnostics.crash_reporting import report_failure
 from Main_App.io.recording_sources import recording_revision
+from Main_App.processing.preprocessed_cache_info import validate_processed_filter
+from Main_App.processing.signal_admission import signal_evidence
 from Main_App.projects.studio_recording_identity import (
     STUDIO_SOURCE_APPROVALS_KEY,
     read_project_studio_source_approvals,
@@ -1102,10 +1104,13 @@ def _run_full_pipeline_for_file(
             )
 
             section_started = time.perf_counter()
+            validate_processed_filter(raw_proc.info, settings)
+            verified_signal = signal_evidence(raw_proc, settings)
             if recording_revision(file_path) != source_revision:
                 raise RuntimeError(f"{file_path.name} changed during preprocessing. Refresh Processing.")
             cache_status = _store_preprocessed_cache(
                 source_revision=source_revision,
+                verified_signal=verified_signal,
                 raw=raw_proc,
                 file_path=file_path,
                 settings=settings,
@@ -1646,6 +1651,7 @@ def _run_full_pipeline_for_file(
             n_rejected=n_rejected,
         )
         audit_after["geometry"] = geometry_identity
+        audit_after["fir_applied"] = settings.get("_fpvs_fir_applied") is True
         audit_after["retained_scalp_channels"] = list(
             geometry_identity["retained_scalp_channels"]
         )

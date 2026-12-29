@@ -46,6 +46,10 @@ def uses_onset_epochs(settings):
     return settings.get("processing_pipeline", {}).get("methods", {}).get("epoching") == ONSET_METHOD
 
 
+def uses_acquired_reference(settings):
+    return settings.get("processing_pipeline", {}).get("methods", {}).get("initial_reference") == ACQUIRED_REFERENCE
+
+
 def keep_acquired_reference(context):
     context.params["_fpvs_initial_reference_mode"] = "as_acquired"
     context.log_func(f"Retained the acquired reference before filtering {context.filename_for_log}.")

@@ -27,6 +27,20 @@ def _settings(platform):
     return {"hardware_platform": platform, "hardware_confirmed": True}
 
 
+@pytest.mark.parametrize("platform, refs", [("unicorn", []), ("biosemi_active_three", []),
+                                            ("biosemi_active_three", ["R1", "R2"])])
+def test_reference_audit_follows_recording_policy_with_saved_legacy_pair(platform, refs):
+    from Main_App.diagnostics.audit import start_preproc_audit
+
+    settings = dict(_settings(platform), ref_channel1="EXG1", ref_channel2="EXG2")
+    if refs:
+        settings.update(initial_reference="channels", initial_reference_channels=refs)
+    assert list(resolve_recording_contract(settings).initial_reference_channels) == refs
+    audit = start_preproc_audit(_unicorn_raw(), settings)
+    assert audit["ref_chans"] == (refs or None)
+    assert audit["reference_requested"] is bool(refs)
+
+
 def _unicorn_raw(sfreq=250):
     raw = mne.io.RawArray(
         np.zeros((9, 500)),

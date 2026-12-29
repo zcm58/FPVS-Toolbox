@@ -10,7 +10,7 @@ import numpy as np
 import pytest
 
 from Main_App.Performance import process_runner
-from Main_App.processing import preprocessed_cache
+from Main_App.processing import preprocess, preprocessed_cache
 from Main_App.io.pipeline_events import canonical_recording_events
 from Main_App.processing.preprocessed_cache_info import snapshot_preprocessed_filter_info
 from Main_App.processing.spectral_eligibility import (
@@ -18,6 +18,8 @@ from Main_App.processing.spectral_eligibility import (
     resolve_spectral_eligibility,
 )
 from Main_App.projects.frequency_protocol import FrequencyProtocol
+from tests.processing.test_filter_downsample_order import _params, _comparison_raw
+from tests.processing.processed_signal_fixture import finish_signal_fixture
 
 
 def _cache_case(tmp_path, *, high_pass=0.1, low_pass=50.0, sfreq=256.0, method=None):
@@ -25,22 +27,24 @@ def _cache_case(tmp_path, *, high_pass=0.1, low_pass=50.0, sfreq=256.0, method=N
     source.write_bytes(b"Synthetic source identity")
     project = tmp_path / "Project"
     settings = {
-        "stim_channel": "Status", "max_idx_keep": 1,
+        "stim_channel": "Status", "max_idx_keep": 2,
+        "_fpvs_fir_applied": method is None,
         "high_pass": high_pass, "low_pass": low_pass, "downsample_rate": sfreq,
     }
     if method is not None:
         from Main_App.processing.pipeline_plan import default_pipeline_config
         settings["processing_pipeline"] = default_pipeline_config()
         settings["processing_pipeline"]["methods"]["temporal_filter"] = method
-    values = np.zeros((2, 256), dtype=np.float64)
+    values = np.zeros((3, 256), dtype=np.float64)
     values[0] = np.linspace(-30e-6, 25e-6, values.shape[1])
     raw = mne.io.RawArray(
-        values, mne.create_info(["Fp1", "Status"], sfreq, ["eeg", "stim"]), verbose=False,
+        values, mne.create_info(["Fp1", "AF7", "Status"], sfreq, ["eeg", "eeg", "stim"]), verbose=False,
     )
     raw.set_montage(mne.channels.make_standard_montage("biosemi64"))
     with raw.info._unlock():
         raw.info["highpass"] = high_pass
         raw.info["lowpass"] = low_pass
+    finish_signal_fixture(raw, settings)
     kwargs = {"file_path": source, "settings": settings, "project_root": project, "mne_module": mne}
     assert process_runner._store_preprocessed_cache(
         raw=raw, audit_before={"original": True}, n_rejected=0, **kwargs,
@@ -241,7 +245,7 @@ def test_legacy_single_precision_cache_misses_before_float64_rebuild(tmp_path, m
         loaded.close()
 
 
-def test_acquisition_skip_keeps_default_fif_buffer(tmp_path, monkeypatch):
+def test_acquisition_skip_cannot_write_a_preprocessed_cache(tmp_path, monkeypatch):
     raw, kwargs, _key, _fif_path, _meta_path = _cache_case(tmp_path)
     raw.set_annotations(mne.Annotations([0.25], [0.125], ["Bad_Acq_Skip"]))
     save = preprocessed_cache.save_raw_fif
@@ -252,11 +256,10 @@ def test_acquisition_skip_keeps_default_fif_buffer(tmp_path, monkeypatch):
         return save(raw, path, buffer_size_sec=buffer_size_sec, **kwargs)
 
     monkeypatch.setattr(preprocessed_cache, "save_raw_fif", observe_save)
-    with pytest.warns(RuntimeWarning, match="Acquisition skips"):
-        assert process_runner._store_preprocessed_cache(
-            raw=raw, audit_before={}, n_rejected=0, **kwargs,
-        ) == "stored"
-    assert buffer_sizes == [None]
+    assert process_runner._store_preprocessed_cache(
+        raw=raw, audit_before={}, n_rejected=0, **kwargs,
+    ) == "write_error"
+    assert buffer_sizes == []
 
 
 def test_cache_does_not_certify_mismatched_cold_filter_info(tmp_path):
@@ -372,3 +375,41 @@ def test_same_size_source_rewrite_with_restored_timestamp_changes_cache_key(tmp_
     source.write_bytes(data)
     os.utime(source, ns=(before.st_atime_ns, before.st_mtime_ns))
     assert process_runner._load_preprocessed_cache(**kwargs)[0] is None
+
+
+def test_no_receipt_no_cache_even_if_header_matches(tmp_path):
+    raw, kwargs, *_ = _cache_case(tmp_path)
+    kwargs["settings"].pop("_fpvs_fir_applied", None)
+    assert process_runner._store_preprocessed_cache(
+        raw=raw, audit_before={}, n_rejected=0, **kwargs,
+    ) != "stored"
+
+
+def test_filter_receipt_is_required_on_warm_replay(tmp_path):
+    _raw, kwargs, _, _, meta = _cache_case(tmp_path)
+    metadata = json.loads(meta.read_text(encoding="utf-8"))
+    metadata["exact_filter_info"].pop("fir_applied", None)
+    meta.write_text(json.dumps(metadata), encoding="utf-8")
+    assert process_runner._load_preprocessed_cache(**kwargs)[0] is None
+
+
+@pytest.mark.parametrize("high_pass", [None, 0, 0.0, "0"])
+def test_no_filter_replay_stays_explicit_and_distinct_from_failed_filter(high_pass):
+    from Main_App.processing.preprocessed_cache_info import snapshot_preprocessed_filter_info
+
+    settings = {**_params(), "high_pass": high_pass, "low_pass": None, "_fpvs_fir_applied": True}
+    raw, _ = preprocess.perform_preprocessing(_comparison_raw(), settings, lambda message: None)
+    assert raw is not None and settings.get("_fpvs_fir_applied") is not True
+    receipt = snapshot_preprocessed_filter_info(raw.info, settings, cache_key="test")
+    assert receipt["fir_applied"] is False
+
+
+@pytest.mark.parametrize("high_pass, low_pass", [(-0.1, None), (False, None), (None, 0)])
+def test_zero_high_pass_compatibility_does_not_relax_other_edges(high_pass, low_pass):
+    from Main_App.processing.spectral_eligibility import SpectralEligibilityError, validate_applied_filter_snapshot
+
+    with pytest.raises(SpectralEligibilityError):
+        validate_applied_filter_snapshot(
+            sampling_rate_hz=256, requested_high_pass_hz=high_pass, requested_low_pass_hz=low_pass,
+            applied_high_pass_hz=0.0, applied_low_pass_hz=128.0,
+        )

@@ -1,10 +1,13 @@
 """Exercise the project index, reviewed native BDF, spawned worker and cache."""
 
+import json
 from threading import Event
 
+import mne
 import numpy as np
 import pytest
 
+from Main_App.processing import preprocess
 from Main_App.processing.condition_interpolation_snapshot import persist_condition_interpolation_run_snapshot
 from Main_App.processing.condition_interpolation_state import SNAPSHOT_VERSION
 from Main_App.processing.ledger_store import save_ledger
@@ -146,3 +149,128 @@ def test_waveform_reuses_geometry_already_verified_by_the_cache(tmp_path, monkey
     assert cold.evidence["preprocessed_cache_status"] == "stored"
     assert warm.evidence["preprocessed_cache_status"] == "hit"
     np.testing.assert_array_equal(warm.total, cold.total)
+
+
+@pytest.mark.parametrize("mode", ["disabled", "cold", "warm", "write_error"])
+def test_replay_checks_fir_independently_of_optional_cache(monkeypatch, tmp_path, mode):
+    prepare = _replay(tmp_path)
+    original = prepare()
+    assert original.evidence["preprocessed_cache_status"] == "stored"
+    cache = tmp_path / ".fpvs_cache" / "preprocessed"
+    if mode in {"cold", "write_error"}:
+        next(cache.glob("*_raw.fif")).unlink()
+    if mode == "write_error":
+        monkeypatch.setattr(process_runner, "_store_preprocessed_cache", lambda **kwargs: "write_error")
+        retry = prepare()
+        assert retry.evidence["preprocessed_cache_status"] == "write_error"
+        np.testing.assert_array_equal(original.total, retry.total)
+
+    def fail(*args, **kwargs):
+        raise OSError("synthetic FIR failure")
+
+    monkeypatch.setattr(preprocess, "filter_raw_with_prepared_fir", fail)
+    if mode == "warm":
+        hit = prepare()
+        assert hit.evidence["preprocessed_cache_status"] == "hit"
+        np.testing.assert_array_equal(original.total, hit.total)
+    else:
+        with pytest.raises(ValueError, match="synthetic FIR failure"):
+            prepare(enable_preprocessed_cache=mode != "disabled")
+
+
+@pytest.mark.parametrize("problem", ["missing_receipt", "wrong_edges"])
+def test_uncached_waveforms_require_both_success_and_realized_edges(monkeypatch, tmp_path, problem):
+    prepare = _replay(tmp_path)
+    original = preprocess.perform_preprocessing
+
+    def damaged_preprocessing(*args, **kwargs):
+        raw, count = original(*args, **kwargs)
+        if problem == "missing_receipt":
+            kwargs["params"].pop("_fpvs_fir_applied")
+        else:
+            with raw.info._unlock():
+                raw.info["lowpass"] = 20.0
+        return raw, count
+
+    monkeypatch.setattr(preprocess, "perform_preprocessing", damaged_preprocessing)
+    with pytest.raises(ValueError, match="FIR filtering|Applied low-pass"):
+        prepare(enable_preprocessed_cache=False)
+
+
+def _fail(*args, **kwargs):
+    raise OSError("injected signal stage failure")
+
+
+@pytest.mark.parametrize("fault", ["resample", "apply", "damaged_signal", "missing_reference"])
+@pytest.mark.parametrize("cache", [True, False])
+def test_waveform_admission_rejects_failures_before_reuse(tmp_path, monkeypatch, cache, fault):
+    prepare = _replay(tmp_path)
+    with monkeypatch.context() as patch:
+        if fault == "resample":
+            patch.setattr(preprocess, "resample_raw", _fail)
+        elif fault == "apply":
+            patch.setattr(mne.io.BaseRaw, "apply_proj", _fail)
+        else:
+            original = preprocess.perform_preprocessing
+
+            def damaged(*args, **kwargs):
+                raw, count = original(*args, **kwargs)
+                if fault == "damaged_signal":
+                    raw._data[0, 33] += 1e-4
+                else:
+                    kwargs["params"].pop("_fpvs_average_reference_applied", None)
+                return raw, count
+
+            patch.setattr(preprocess, "perform_preprocessing", damaged)
+        with pytest.raises(ValueError, match="reference|resampl"):
+            prepare(enable_preprocessed_cache=cache)
+    assert not list((tmp_path / ".fpvs_cache" / "preprocessed").glob("*.json"))
+    assert prepare().evidence["preprocessed_cache_status"] == "stored"
+
+
+@pytest.mark.parametrize("problem", ["missing", "altered"])
+def test_cache_cannot_restore_missing_or_changed_signal_proof(tmp_path, problem):
+    prepare = _replay(tmp_path)
+    original = prepare()
+    cache = tmp_path / ".fpvs_cache" / "preprocessed"
+    meta, = cache.glob("*.json")
+    manifest = json.loads(meta.read_text(encoding="utf8"))
+    if problem == "missing":
+        manifest.pop("signal_evidence", None)
+    else:
+        manifest["signal_evidence"]["n_times"] += 1
+    meta.write_text(json.dumps(manifest), encoding="utf8")
+    refreshed = prepare()
+    assert refreshed.evidence["preprocessed_cache_status"] == "stored"
+    np.testing.assert_array_equal(original.total, refreshed.total)
+    assert prepare().evidence["preprocessed_cache_status"] == "hit"
+
+
+@pytest.mark.parametrize("issue", ["acquisition_skip", "inactive", "common_mode", "nonfinite"])
+def test_unchanged_metadata_cannot_override_damaged_warm_samples(monkeypatch, tmp_path, issue):
+    prepare = _replay(tmp_path)
+    original = prepare()
+    reader = mne.io.read_raw_fif
+    injected = []
+
+    def damaged(path, *args, **kwargs):
+        raw = reader(path, *args, **kwargs)
+        if str(path).endswith("_raw.fif") and "preprocessed" in str(path):
+            injected.append(True)
+            if issue == "acquisition_skip":
+                raw.set_annotations(mne.Annotations([3.0], [1.0], ["BAD_ACQ_SKIP"]))
+            elif issue == "inactive":
+                raw.info["projs"][0]["active"] = False
+            elif issue == "common_mode":
+                raw._data[0, -1] += 1e-5
+            else:
+                raw._data[0, 0] = np.nan
+        return raw
+
+    with monkeypatch.context() as patch:
+        patch.setattr(mne.io, "read_raw_fif", damaged)
+        regenerated = prepare()
+    assert injected == [True]
+    assert regenerated.evidence["preprocessed_cache_status"] == "stored"
+    assert prepare().evidence["preprocessed_cache_status"] == "hit"
+    np.testing.assert_array_equal(original.total, regenerated.total)

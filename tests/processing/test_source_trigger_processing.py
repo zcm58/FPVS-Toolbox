@@ -123,15 +123,18 @@ def test_runner_resolves_native_codes_before_epochs_and_export(tmp_path, monkeyp
     events = _events(recording)
     path = tmp_path / "P1.bdf"
     path.write_bytes(b"raw fixture")
-    raw = mne.io.RawArray(np.zeros((2, 60)), mne.create_info(["Cz", "Status"], 12, ["eeg", "stim"]), verbose=False)
+    raw = mne.io.RawArray(np.zeros((3, 60)), mne.create_info(["Cz", "Pz", "Status"], 12, ["eeg", "eeg", "stim"]), verbose=False)
     raw.set_montage(cached_biosemi64_montage(), on_missing="raise")
     attach_raw_biosemi64_geometry(raw, electrode_mapping_profile="anatomical_labels",
-                                retained_channels=["Cz"], stim_channel="Status")
+                                retained_channels=["Cz", "Pz"], stim_channel="Status")
     captured = {}
     preprocess_calls = []
 
     def preprocess(raw_input, params, *_args, **_kwargs):
+        from tests.processing.processed_signal_fixture import finish_signal_fixture
+
         preprocess_calls.append(True)
+        finish_signal_fixture(raw_input, params)
         params["_fpvs_realized_analysis_span_plan"] = realize_target_analysis_span_plan(
             params["_fpvs_source_analysis_span_plan"], target_sfreq_hz=12,
             target_n_times=60, target_first_samp=0,
