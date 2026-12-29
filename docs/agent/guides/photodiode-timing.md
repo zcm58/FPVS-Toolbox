@@ -48,7 +48,7 @@ by the sensor itself measures a different delay.
 | --- | --- |
 | **Matched** | One light change matched one marker within the chosen time window. The median delay summarizes only these rows. |
 | **Missing** | The sensor did not cross the threshold in that window. Check the sensor placement, chosen marker and direction of the voltage change. |
-| **Ambiguous** | Multiple light changes fell in the window, or two markers could claim the same change. Check whether another flash or a flickering patch also occurred in that interval. |
+| **Ambiguous** | Multiple light changes fell in the window, two markers could claim the same change, or a BioSemi trigger was already active at recording start. Check for other flashes and record a short baseline before the first trigger. |
 
 Check how many markers matched before interpreting the median. Blank delays
 indicate unresolved occurrences. Delay is measured in whole recording samples.
@@ -63,7 +63,9 @@ crossed the threshold before the recorded trigger.
   that leave room for noise. The delay window includes both endpoints. A
   negative lower bound allows a light change before the marker.
 - BioSemi uses nonzero `Status` changes on the recording's sample grid, including
-  an active code at sample zero. The 16 trigger inputs give codes 1–65535.
+  an active code at sample zero. That first level can be part of an earlier
+  pulse, so it stays in the report without a delay. A BrainVision stimulus
+  marker at sample zero has an explicit onset. The 16 BioSemi trigger inputs give codes 1–65535.
   A recorder flag at the start leaves codes intact. A resume after a pause
   stops the review because the gap duration is unknown. This review supports
   classic BDF recordings with a common channel sampling rate. BDF+ and

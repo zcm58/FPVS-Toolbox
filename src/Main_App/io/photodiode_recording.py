@@ -280,6 +280,11 @@ def review_photodiode(
             raise ValueError(f"Marker code {marker_code} was not found in this recording.")
         matches = match_edges(markers, edges, sfreq=source.sfreq,
                               min_delay_ms=min_delay_ms, max_delay_ms=max_delay_ms)
+        if is_bdf and markers[0] == 0 and matches[0].status == "matched":
+            # An active level at recording start has no observed entry edge.
+            # Keep it in the candidate search so another marker cannot claim its light.
+            first = replace(matches[0], status="ambiguous", edge_sample=None, latency_ms=None)
+            matches = (first, *matches[1:])
         return PhotodiodeReview(source, channel, marker_code, low_uv, high_uv, polarity,
                                 min_delay_ms, max_delay_ms, minimum, maximum, len(edges), matches,
                                 "automatic" if automatic else "manual")

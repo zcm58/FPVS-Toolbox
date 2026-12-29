@@ -45,7 +45,7 @@ def test_bdf_sensor_gain_and_dc_offset(tmp_path, unit, physical, inverted):
         record_onsets=("0",), samples_per_record=4, record_duration=".004",
         digital_ranges={"PD": (-100, 100)},
         physical_ranges={"PD": physical[::-1] if inverted else physical},
-        signal_values={"PD": [[-100, 0, 100, 100]], "Status": [[7, 0, 0, 0]]},
+        signal_values={"PD": [[-100, 0, 100, 100]], "Status": [[0, 7, 0, 0]]},
     )
     result = review_photodiode(
         path, channel="PD", marker_code=7, low_uv=11, high_uv=100,
@@ -53,7 +53,22 @@ def test_bdf_sensor_gain_and_dc_offset(tmp_path, unit, physical, inverted):
     )
     assert (result.minimum_uv, result.maximum_uv) == pytest.approx((10, 110))
     match, = result.matches
-    assert (match.marker_sample, match.status, match.edge_sample, match.latency_ms) == (0, "matched", 2, 2)
+    assert (match.marker_sample, match.status, match.edge_sample, match.latency_ms) == (1, "matched", 2, 1)
+
+
+def test_active_bdf_code_at_recording_start_cannot_establish_light_delay(tmp_path):
+    path = write_bdf(
+        tmp_path / "clipped.bdf", variant="BDF", eeg_names=("PD",), record_onsets=("0",),
+        samples_per_record=10, record_duration=".010",
+        signal_values={"PD": [[0, 0, 0, 10, 10, 0, 0, 0, 10, 10]],
+                       "Status": [[7, 7, 0, 0, 0, 0, 7, 0, 0, 0]]},
+    )
+    result = review_photodiode(path, channel="PD", marker_code=7, low_uv=1, high_uv=9,
+                               polarity="rising", min_delay_ms=0, max_delay_ms=4)
+    clipped, observed = result.matches
+    assert (clipped.marker_sample, clipped.candidate_count, clipped.status) == (0, 1, "ambiguous")
+    assert clipped.edge_sample is clipped.latency_ms is None
+    assert (observed.marker_sample, observed.edge_sample, observed.latency_ms) == (6, 8, 2)
 
 
 @pytest.mark.parametrize("symbol", ["\N{MICRO SIGN}", "\N{GREEK SMALL LETTER MU}"])

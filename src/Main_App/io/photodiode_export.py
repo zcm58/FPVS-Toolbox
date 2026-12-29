@@ -105,7 +105,7 @@ def write_photodiode_workbook(
                 ("Median delay (ms)", median(delays) if delays else "No unique matches"),
                 ("Reading the delay", "Positive means light followed the marker. Only matched markers contribute."),
                 ("Why a marker is missing", "No qualifying light transition occurred in the selected time window."),
-                ("Why a marker is ambiguous", "Multiple transitions or competing markers prevented a unique match."),
+                ("Why a marker is ambiguous", "Multiple transitions, competing markers or an active BDF code at start."),
                 ("Review settings", "Value"),
                 ("Sensor channel", report.channel),
                 ("Trigger code", report.marker_code),
