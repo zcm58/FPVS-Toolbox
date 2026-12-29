@@ -348,14 +348,49 @@ def test_exact_frequency_grid_must_agree_with_sampling(tmp_path, rate, samples):
     assert not list(tmp_path.iterdir())
 
 
-@pytest.mark.parametrize("failure", ["shifted", "missing", "second_grid"])
+@pytest.mark.parametrize("grid", [[False, 0.5, True], np.array([0.0, 0.5, np.bool_(True)], dtype=object)])
+def test_exact_frequency_grid_rejects_boolean_coordinates(tmp_path, grid):
+    with pytest.raises(SpectralDataError, match="Boolean"):
+        write_spectral_companion(tmp_path / "bad.fpvs", _frames(), metadata={"frequencies_hz": grid})
+
+
+@pytest.mark.parametrize("labels", [
+    ["0.0000_Hz", "0.4000_Hz", "0.8000_Hz"],
+    ["0.0000_Hz", "0.5001_Hz", "1.0000_Hz"],
+    ["0.0000_Hz", "0.500001_Hz", "1.0000_Hz"],
+    ["0.0000_Hz", "other", "1.0000_Hz"],
+])
+def test_fullfft_labels_must_describe_the_stored_bins(tmp_path, labels):
+    frames = _frames()
+    frames[FFT].columns = ["Electrode", *labels]
+    with pytest.raises(SpectralDataError, match="FullFFT"):
+        write_spectral_companion(tmp_path / "bad.fpvs", frames,
+                                 metadata={"sampling_frequency_hz": 2., "fft_sample_count": 4})
+    assert not list(tmp_path.iterdir())
+
+
+@pytest.mark.parametrize("n,rate", [(256, 8), (30720, 512), (30000, 500), (512, 0.01)])
+def test_fullfft_headers_keep_native_precision_and_rounding(n, rate):
+    from Main_App.io.spectral_data import frequency_column_names
+
+    grid = np.fft.rfftfreq(n, 1. / rate)
+    for places in range(4, 13):
+        labels = tuple(f"{frequency:.{places}f}_Hz" for frequency in grid)
+        if len(labels) == len(set(labels)):
+            break
+    assert frequency_column_names(grid) == labels
+
+
+@pytest.mark.parametrize("failure", ["shifted", "missing", "second_grid", "labels"])
 def test_reject_inconsistent_archived_bin_positions_before_selection(tmp_path, failure):
     path = tmp_path / "recording.xlsx"
     descriptor = _write(path, metadata={"sampling_frequency_hz": 2.0, "fft_sample_count": 4})
     companion = path.parent / descriptor["path"]
     with np.load(companion, allow_pickle=False) as archive:
         arrays = dict(archive)
-    if failure == "second_grid":
+    if failure == "labels":
+        arrays["sheet0_columns"][2:] = ["0.4000_Hz", "0.8000_Hz"]
+    elif failure == "second_grid":
         metadata = json.loads(arrays["metadata_json"].item())
         metadata["metadata"]["frequencies_hz"] = [0., 0.625, 1.]
         arrays["metadata_json"] = np.asarray(json.dumps(metadata))
@@ -370,7 +405,7 @@ def test_reject_inconsistent_archived_bin_positions_before_selection(tmp_path, f
     descriptor["size_bytes"] = companion.stat().st_size
     descriptor["sha256"] = hashlib.sha256(companion.read_bytes()).hexdigest()
     spectral_manifest_frame(descriptor).to_excel(path, sheet_name=SPECTRAL_MANIFEST_SHEET, index=False)
-    with pytest.raises(SpectralDataError, match="sampling|grid array"):
+    with pytest.raises(SpectralDataError, match="sampling|grid array|exact frequency grid"):
         read_xlsx_sheet_header(path, sheet_name=FFT)
 
 

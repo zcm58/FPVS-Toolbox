@@ -9,6 +9,7 @@ from __future__ import annotations
 from collections.abc import Iterator, Mapping, Sequence
 from copy import deepcopy
 from dataclasses import dataclass
+from functools import lru_cache
 import json
 import math
 from pathlib import Path
@@ -56,6 +57,76 @@ def _json_text(value) -> str:
     return json.dumps(value, sort_keys=True, separators=(",", ":"), allow_nan=False, default=_json_default)
 
 
+@lru_cache(maxsize=1)
+def _label_parts() -> tuple[np.ndarray, np.ndarray]:
+    # Build the 10,000 possible fractional parts once, without a Python loop over bins.
+    prefix = np.array([f".{i:02d}" for i in range(100)])
+    suffix = np.array([f"{i:02d}_Hz" for i in range(100)])
+    return np.arange(10_000).astype("U4"), np.strings.add(prefix[:, None], suffix).ravel()
+
+
+def _format_frequency_names(raw: bytes) -> np.ndarray:
+    axis = np.frombuffer(raw, dtype=np.float64)
+    # The common four-decimal grid is strictly increasing after rounding.
+    # Four-place ties are exactly representable in binary at multiples of
+    # 1/32 Hz. Use Python formatting when multiplication itself creates a tie.
+    scaled = axis * 10_000
+    rounded = np.rint(scaled)
+    ties = axis[np.abs(scaled - rounded) == 0.5] * 32
+    if (len(axis) >= 128 and not np.signbit(axis[0]) and rounded[-1] < 100_000_000
+            and np.all(np.diff(rounded) > 0) and np.all(ties == np.rint(ties))):
+        whole, fraction = np.divmod(rounded.astype(np.uint32), 10_000)
+        integers, decimals = _label_parts()
+        return np.strings.add(integers[whole], decimals[fraction])
+    numeric = axis.tolist()
+    for places in range(4, 13):
+        labels = tuple(f"{value:.{places}f}_Hz" for value in numeric)
+        if len(labels) == len(set(labels)):
+            return np.asarray(labels, dtype=np.str_)
+    raise SpectralDataError(
+        "The realized FFT grid cannot be represented by unique workbook frequency "
+        "headers through 12 decimal places."
+    )
+
+
+# A cohort repeatedly uses the same target and FullFFT grids. Retain only
+# deterministic labels, never participant values or an unbounded axis.
+_cached_frequency_names = lru_cache(maxsize=4)(_format_frequency_names)
+
+
+def _native_labels(frequencies: np.ndarray) -> np.ndarray:
+    axis = np.asarray(frequencies, dtype=np.float64)
+    render = _cached_frequency_names if axis.size <= 65_536 else _format_frequency_names
+    return render(axis.tobytes())
+
+
+def frequency_column_names(frequencies: np.ndarray) -> tuple[str, ...]:
+    """Use four-decimal labels when unique and expand only to avoid collisions."""
+    return tuple(_native_labels(frequencies).tolist())
+
+
+def _check_grid_labels(columns: np.ndarray, grid: np.ndarray | None) -> None:
+    labels = columns[1:]
+    if grid is not None and np.array_equal(labels, _native_labels(grid)):
+        return  # The rendered labels already passed the uniqueness check.
+    columns = columns.tolist()
+    if len(set(columns)) != len(columns):
+        raise SpectralDataError("Invalid spectral array dimensions or types for FullFFT.")
+    if grid is None or not any(label.endswith("_Hz") for label in columns):
+        return  # Generic matrices do not necessarily declare frequency labels.
+    # Additional digits and omitted trailing zeroes are valid if they still identify this bin.
+    for label, hz in zip(columns[1:], grid.tolist(), strict=True):
+        number = label.removesuffix("_Hz")
+        try:
+            displayed = float(number)
+        except ValueError as exc:
+            raise SpectralDataError(f"Invalid FullFFT frequency label {label!r}.") from exc
+        places = max(4, len(number.partition(".")[2]))
+        if (not label.endswith("_Hz") or "_" in number
+                or (displayed != hz and displayed != float(f"{hz:.{places}f}"))):
+            raise SpectralDataError(f"FullFFT column {label!r} conflicts with its exact frequency grid.")
+
+
 def _sampling_grid(metadata: Mapping, width: int, grid: np.ndarray | None) -> np.ndarray | None:
     """Validate a supplied FullFFT axis or derive it from the recorded sample grid."""
     if "sampling_frequency_hz" not in metadata or "fft_sample_count" not in metadata:
@@ -83,6 +154,12 @@ def _sampling_grid(metadata: Mapping, width: int, grid: np.ndarray | None) -> np
     return grid
 
 
+def _has_flags(cells: np.ndarray) -> bool:
+    return cells.dtype.kind == "b" or (
+        cells.dtype.kind == "O" and any(isinstance(v, (bool, np.bool_)) for v in cells.flat)
+    )
+
+
 def _spectral_arrays(
     frames: Mapping[str, pd.DataFrame], sheets: list[str], metadata: Mapping | None,
 ) -> Iterator[tuple[str, np.ndarray]]:
@@ -98,31 +175,36 @@ def _spectral_arrays(
         if any(not label.strip() for label in electrodes) or len(set(electrodes)) != len(electrodes):
             raise SpectralDataError(f"{name} electrode labels must be nonempty and unique.")
         raw = frame.iloc[:, 1:]
-        cells = raw.to_numpy(copy=False)
-        if cells.dtype.kind == "b" or (
-            cells.dtype.kind == "O" and any(isinstance(v, (bool, np.bool_)) for v in cells.flat)
-        ):
+        if _has_flags(raw.to_numpy(copy=False)):
             raise SpectralDataError(f"{name} contains boolean flags in spectral values.")
-        del cells
         try:
             values = raw.to_numpy(dtype=np.float64, copy=True)
         except (TypeError, ValueError) as exc:
             raise SpectralDataError(f"{name} contains nonnumeric spectral values.") from exc
         del raw
+        names = np.asarray(columns, dtype=np.str_)
         if index == 0:
             fullfft_width = values.shape[1]
-        yield f"sheet{index}_columns", np.asarray(columns, dtype=np.str_)
+            fullfft_columns = names
+        yield f"sheet{index}_columns", names
         yield f"sheet{index}_electrodes", electrodes
         yield f"sheet{index}_values", values
         del values
     details = dict(metadata or {})
     frequency_grid = details.pop("frequencies_hz", None)
+    if frequency_grid is not None:
+        if not isinstance(frequency_grid, np.ndarray):
+            frequency_grid = np.asarray(frequency_grid, dtype=object)
+        if _has_flags(frequency_grid):
+            raise SpectralDataError("Boolean flags cannot identify exact FullFFT frequencies.")
     grid = _sampling_grid(
         details, fullfft_width,
         None if frequency_grid is None else np.asarray(frequency_grid, dtype=np.float64),
     )
     if grid is not None and (grid.shape != (fullfft_width,) or not np.isfinite(grid).all()):
         raise SpectralDataError("Exact FullFFT frequencies do not match its spectral columns.")
+    if grid is not None:
+        _check_grid_labels(fullfft_columns, grid)
     metadata_json = np.asarray(_json_text({
         "version": SPECTRAL_COMPANION_VERSION, "sheets": sheets, "metadata": details,
         "has_exact_fullfft_frequencies": grid is not None,
@@ -240,6 +322,8 @@ def _companion_payload(workbook: Path, descriptor: Mapping) -> _SpectralPayload:
                 columns, electrodes = {}, {}
                 for index, name in enumerate(identity["sheets"]):
                     labels = archive[f"sheet{index}_columns"]
+                    if index == 0:
+                        fullfft_columns = labels
                     rows = archive[f"sheet{index}_electrodes"]
                     if not previously_checked:
                         shape = _dense_shape(archive.zip, f"sheet{index}_values")
@@ -251,7 +335,7 @@ def _companion_payload(workbook: Path, descriptor: Mapping) -> _SpectralPayload:
                     # iteration that boxes every frequency as a NumPy scalar.
                     header = tuple(labels.tolist())
                     if not previously_checked and (
-                        len(set(header)) != len(header) or len(set(rows.tolist())) != len(rows)
+                        (index != 0 and len(set(header)) != len(header)) or len(set(rows.tolist())) != len(rows)
                     ):
                         raise SpectralDataError(f"Invalid spectral array dimensions or types for {name}.")
                     columns[name], electrodes[name] = header, rows
@@ -267,11 +351,14 @@ def _companion_payload(workbook: Path, descriptor: Mapping) -> _SpectralPayload:
                         raise SpectralDataError("Invalid exact FullFFT frequency grid.")
                     if not previously_checked:
                         _sampling_grid(metadata, len(grid), grid)
+                        _check_grid_labels(fullfft_columns, grid)
                     # Keep DataFrame attrs comparable by pandas concatenation;
                     # the authoritative NPZ grid remains exact float64 data.
                     metadata["frequencies_hz"] = grid.tolist()
                 elif "sampling_frequency_hz" in metadata and "fft_sample_count" in metadata:
                     raise SpectralDataError("FullFFT sampling metadata is missing its frequency grid.")
+                elif not previously_checked:
+                    _check_grid_labels(fullfft_columns, None)
     except (OSError, ValueError, KeyError, TypeError, EOFError, zipfile.BadZipFile) as exc:
         if isinstance(exc, SpectralDataError):
             raise

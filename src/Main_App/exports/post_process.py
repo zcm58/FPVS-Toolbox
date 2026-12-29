@@ -33,6 +33,7 @@ from Main_App.processing.pipeline_plan import (
 )
 from Main_App.io.acquisition_metadata import event_detection_kwargs, resolve_recording_contract
 from Main_App.io.pipeline_events import canonical_recording_events
+from Main_App.io.spectral_data import frequency_column_names
 from Main_App.processing.fft_multinotch import (
     FFT_MULTINOTCH_HALF_WIDTH_HZ,
     FFT_MULTINOTCH_METHOD_VERSION,
@@ -592,20 +593,6 @@ def _applied_notch_centers(settings: Any) -> tuple[float, ...]:
             "Applied line-noise notch centers must be a sequence."
         )
     return tuple(float(value) for value in raw_centers)
-
-
-def _frequency_column_names(frequencies: np.ndarray) -> list[str]:
-    """Use four-decimal labels when unique and expand only to avoid collisions."""
-
-    numeric = [float(value) for value in frequencies]
-    for places in range(4, 13):
-        labels = [f"{value:.{places}f}_Hz" for value in numeric]
-        if len(labels) == len(set(labels)):
-            return labels
-    raise ValueError(
-        "The realized FFT grid cannot be represented by unique workbook frequency "
-        "headers through 12 decimal places."
-    )
 
 
 def _resolve_condition_id(event_id_map: Dict[str, Any], condition_label: str) -> int | None:
@@ -1701,7 +1688,7 @@ def post_process(app: Any, condition_labels_present: List[str]) -> None:
                     f"{integrity_error}"
                 )
                 raise
-            freq_column_names = _frequency_column_names(target_frequencies)
+            freq_column_names = frequency_column_names(target_frequencies)
             full_snr_avg = (
                 _aggregate_occurrences(
                     pipeline_plan, full_snr_accum, valid_data_count,
@@ -1772,7 +1759,7 @@ def post_process(app: Any, condition_labels_present: List[str]) -> None:
                 full_fft_df = pd.DataFrame(
                     full_fft_avg,
                     index=final_electrode_names_ordered,
-                    columns=_frequency_column_names(fft_frequencies),
+                    columns=frequency_column_names(fft_frequencies),
                 )
                 dataframes_to_save["FullFFT Amplitude (uV)"] = full_fft_df
             for df_name_iter in dataframes_to_save:

@@ -611,7 +611,10 @@ protocol, eligibility fingerprint, and retained-occurrence metadata are saved.
 FullSNR is never reconstructed from the averaged FullFFT array.
 When the sampling rate and sample count are recorded, the one-sided FullFFT
 grid must agree with both at publication and on read. The original frequency
-values are retained. Boolean flags cannot stand in for amplitudes or ratios.
+values are retained. Check each FullFFT `_Hz` label against its exact bin on
+write and read. The four-decimal labels can expand to avoid collisions. A
+second uniform axis at the wrong rate is invalid even if its labels are unique.
+Boolean flags cannot stand in for amplitudes or ratios.
 
 The writer encodes one spectral matrix at a time. The NPZ retains NumPy's
 original member order, array storage order and ZIP64 headers. The writer
