@@ -201,7 +201,7 @@ def studio_recording_selection(
 
 
 def _object(value: Any, field: str) -> Mapping[str, Any]:
-    if not isinstance(value, Mapping):
+    if type(value) is not dict and not isinstance(value, Mapping):
         raise ValueError(f"{field} must be an object.")
     return value
 
@@ -248,6 +248,13 @@ def normalize_studio_handoff(payload: Mapping[str, Any]) -> dict[str, Any]:
     adapter. Current handoffs require their explicit contract and provenance.
     """
     data = deepcopy(dict(_object(payload, "FPVS config")))
+    validate_studio_handoff(data)
+    return data
+
+
+def validate_studio_handoff(data: Mapping[str, Any]) -> StudioRecordingSelection | None:
+    """Validate a parsed envelope in place without copying or modifying its marker lists."""
+    _object(data, "FPVS config")
     current = any(key in data for key in ("format", "format_version", "kind"))
     if current:
         if "schema_version" in data:
@@ -287,8 +294,7 @@ def normalize_studio_handoff(payload: Mapping[str, Any]) -> dict[str, Any]:
     _validate_protocol_semantics(data, strict=current)
     _validate_toolbox_summary(data)
     _validate_completion(data, strict=current)
-    studio_recording_selection(data)
-    return data
+    return studio_recording_selection(data)
 
 
 def studio_presentation_cadence(data: Mapping[str, Any]) -> dict[str, Any]:
@@ -358,7 +364,7 @@ def studio_presentation_cadence(data: Mapping[str, Any]) -> dict[str, Any]:
         condition = conditions.get(condition_id) if isinstance(condition_id, str) else None
         if condition is None or run.get("condition_name") != condition.get("name"):
             continue
-        if _has_regular_studio_oddballs(run, oddball_code, expected_frames, every):
+        if _has_regular_studio_oddballs(run, condition, oddball_code, expected_frames, every):
             compiled_runs.append({
                 "run_id": run_id,
                 "condition_id": condition_id,
@@ -405,25 +411,36 @@ def _cadence_for_frames(refresh: Fraction, frames: int, every: int) -> dict[str,
     }
 
 
+def _matches_planned_count(condition: Mapping, count: int) -> bool:
+    sequences, repeats = condition.get("sequence_count"), condition.get("oddball_cycle_repeats_per_sequence")
+    return (type(sequences) is int and sequences > 0 and type(repeats) is int and repeats > 0
+            and count == 1 + sequences * repeats)
+
+
 def _has_regular_studio_oddballs(
     run: Mapping[str, Any],
+    condition: Mapping[str, Any],
     oddball_code: Any,
     frames: int,
     every: int,
 ) -> bool:
     events = run.get("trigger_events")
-    if not isinstance(events, list):
+    if not isinstance(events, list) or not _matches_planned_count(condition, len(events)):
         return False
     oddballs = []
-    for event in events:
-        if not isinstance(event, Mapping):
+    for index, event in enumerate(events):
+        if type(event) is not dict and not isinstance(event, Mapping):
             return False
-        if event.get("label") != "oddball_onset":
-            continue
         frame, code = event.get("frame_index"), event.get("code")
-        if type(frame) is not int or frame < 0 or type(code) is not int or code != oddball_code:
+        if type(frame) is not int or type(code) is not int:
             return False
-        oddballs.append(frame)
+        if index == 0:
+            if frame != 0 or event.get("label") != "condition_start" or code != condition.get("trigger_code"):
+                return False
+        elif code != oddball_code or event.get("label") != "oddball_onset":
+            return False
+        else:
+            oddballs.append(frame)
     return _regular_oddball_frames(oddballs, frames, every)
 
 
@@ -896,27 +913,65 @@ def _check_fixation_frame(setup: Mapping, condition: Mapping, refresh: Any, fram
         raise ValueError(f"{problem} disagrees with the recorded fixation lead-in duration.")
 
 
+def _image_role(position: int, every: int, base: int | None) -> str:
+    if position < 0:
+        return "fixation_lead_in"
+    if position == 0:
+        return "condition_start"
+    if base is not None and (position + 1) % every:
+        return "base_onset"
+    return "oddball_onset"
+
+
 def _check_image_plan(setup: Mapping, planned: Mapping, refresh: Any) -> None:
-    """An archived plan can verify its analysis subset without proving any sends."""
+    """Check archived image assignments against the setup, without inferring any sends."""
     problem = "Studio image marker schedule"
     ext = _image_extension(planned, problem)
     full, sparse = ext.get("trigger_events"), planned.get("trigger_events")
     if "acquisition_run" in ext or not isinstance(full, list) or not isinstance(sparse, list) or not sparse:
         raise ValueError(f"{problem} conflicts with the plan-only handoff.")
-    events = [_image_event(event, problem) for event in full]
-    labels = {event[2] for event in events}
-    anchors = [event for event in events if event[2] not in ("base_onset", "fixation_lead_in")]
-    if (("fixation_lead_in" in labels) != (ext["format_version"] == 2)
-            or len(anchors) == len(events) or anchors != [_image_event(item, problem) for item in sparse]):
-        raise ValueError(f"{problem} conflicts with its revision or analysis markers.")
-    if ext["format_version"] == 2:
-        settings = (setup.get("toolbox") or {}).get("image_markers", {})
-        condition = next((c for c in setup["conditions"] if c.get("condition_id") == planned.get("condition_id")), None)
-        if (condition is None or events[0][1:] != [settings.get("fixation_lead_in_code"), "fixation_lead_in"]
-                or events[1] != [0, condition.get("trigger_code"), "condition_start"]
-                or any(e[2] == "fixation_lead_in" for e in events[1:])):
-            raise ValueError(f"{problem} has an inconsistent fixation lead-in.")
-        _check_fixation_frame(setup, condition, refresh, events[0][0], problem)
+    condition_id = _text(planned.get("condition_id"), problem)
+    condition = next((c for c in setup["conditions"] if c.get("condition_id") == condition_id), None)
+    settings = (setup.get("toolbox") or {}).get("image_markers") or {}
+    base = settings.get("base_codes", {}).get(condition_id) if settings.get("mode") == "every_image" else None
+    protocol = setup.get("protocol") or {}
+    every = protocol.get("oddball_every_n")
+    lead = int(ext["format_version"] == 2)
+    if (condition is None or condition.get("name") != planned.get("condition_name")
+            or not _matches_planned_count(condition, len(sparse))
+            or type(every) is not int or every < 2 or (not lead and base is None)):
+        raise ValueError(f"{problem} conflicts with the setup.")
+    count = lead + ((len(sparse) - 1) * every if base is not None else len(sparse))
+    if len(full) != count or count == len(sparse):
+        raise ValueError(f"{problem} has inconsistent supplemental markers.")
+    step = None
+    if refresh is not None:
+        step = _studio_frames_per_stimulus(_rate(refresh, problem), _rate(protocol.get("base_hz"), problem))
+        if step is None:
+            raise ValueError(f"{problem} conflicts with the compiled refresh and base rate.")
+    codes = {"condition_start": condition.get("trigger_code"), "base_onset": base,
+             "oddball_onset": (setup.get("triggers") or {}).get("oddball_trigger_code", 55),
+             "fixation_lead_in": settings.get("fixation_lead_in_code")}
+    previous = None
+    retained = 0
+    for position, item in enumerate(full, -lead):
+        event = _image_event(item, problem)
+        frame, code, role = event
+        expected = _image_role(position, every, base)
+        if position < 0:
+            _check_fixation_frame(setup, condition, refresh, frame, problem)
+        elif step is not None:
+            image = position if base is not None or position == 0 else position * every - 1
+            if frame != image * step:
+                raise ValueError(f"{problem} conflicts with the compiled stimulus grid.")
+        if (role != expected or code != codes[expected] or (position == 0 and frame != 0)
+                or (previous is not None and frame <= previous)):
+            raise ValueError(f"{problem} has an inconsistent {expected}.")
+        previous = frame
+        if role in ("condition_start", "oddball_onset"):
+            if event != _image_event(sparse[retained], problem):
+                raise ValueError(f"{problem} conflicts with the analysis markers.")
+            retained += 1
 
 
 def _image_attempts(receipt: Mapping, backend: str | None) -> list:
@@ -1050,17 +1105,11 @@ def validate_studio_image_markers(
             raise ValueError(f"{problem} has a malformed attempt.")
         index, frame, code, role, elapsed, status = row
         position = i - lead
+        expected = _image_role(position, every, base)
         if position < 0:
-            expected = "fixation_lead_in"
             _check_fixation_frame(setup, condition, compiled_refresh, frame, problem)
             if lead_frames is not None and frame != -lead_frames:
                 raise ValueError(f"{problem} conflicts with the compiled fixation lead-in.")
-        elif position == 0:
-            expected = "condition_start"
-        elif base is not None and (position + 1) % every:
-            expected = "base_onset"
-        else:
-            expected = "oddball_onset"
         if (type(index) is not int or index < 0 or index != offset + i or status != "sent"
                 or type(frame) is not int or (last_frame is not None and frame <= last_frame)
                 or (base is not None and position >= 0 and step is not None and frame != position * step)

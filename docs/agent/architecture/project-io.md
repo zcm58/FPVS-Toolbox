@@ -394,6 +394,8 @@ no send log. A retained frame schedule alone cannot confirm delivery.
 
 For completed sessions and cohort visits, compare the supplemental
 `image_marker_evidence` with the setup and the shorter analysis list.
+Even without a send log, check archived codes, roles, order and cycle count.
+When a compiled refresh is present, check the frame of every planned image marker.
 Revision 1 carries base-image events. Revision 2 adds a fixation lead-in
 before frame zero, with or without base-image events. The first base image
 uses the condition code. Check all sends in original order and compare
@@ -443,7 +445,8 @@ condition and regular compiled oddball events, the importer derives its planned
 base and oddball rates from the compiled refresh and event frame spacing. For
 example, 60.02 Hz across 10 frames per stimulus and 50 frames per oddball gives
 6.002 and 1.2004 Hz. A plan alone with inadequate or inconsistent schedule
-evidence has no inferred cadence. When the sender log and compiled clock
+evidence has no inferred cadence. Require a frame-zero condition start and
+all scheduled oddballs with the assigned codes. When the sender log and compiled clock
 are available, check oddball and base-image positions independently of
 the stored plan. The final stimulus must fit in full. A contradictory
 frame count, image period or duty cycle blocks a single-session import

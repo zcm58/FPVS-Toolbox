@@ -257,6 +257,8 @@ def test_image_marker_plans_still_have_to_match_without_a_sender_log(handoff):
     None, "failed", "order", "transport", "count", "projection", "boolean frame", "unknown version",
     "code map", "missing extension", "missing base", "setup code", "callback", "identity", "missing plan",
     "shifted base", "next offset", "next gap", "next overlap",
+    "plan only", "plan base code", "plan missing base", "plan shifted base", "plan short",
+    "plan wrong start", "plan wrong oddball", "plan wrong mode", "plan reversed", "plan condition",
 ])
 def test_completed_image_markers_must_support_the_analysis_list(handoff, fault):
     handoff["conditions"][0]["oddball_cycle_repeats_per_sequence"] = 2
@@ -283,7 +285,33 @@ def test_completed_image_markers_must_support_the_analysis_list(handoff, fault):
     if fault is None:
         assert normalize_studio_handoff(handoff) == handoff
         return
-    if fault.startswith("next"):
+    if fault.startswith("plan "):
+        del completed["acquisition_evidence"]
+        del ext["acquisition_run"]
+        if fault == "plan only":
+            assert normalize_studio_handoff(handoff) == handoff
+            return
+        if fault == "plan base code":
+            plan[1]["code"] = 55
+        elif fault == "plan missing base":
+            plan.pop(2)
+        elif fault == "plan shifted base":
+            plan[1]["frame_index"] += 1
+        elif fault == "plan short":
+            del plan[-5:]
+            planned["trigger_events"].pop()
+        elif fault == "plan wrong start":
+            plan[0]["code"] = planned["trigger_events"][0]["code"] = 20
+        elif fault == "plan wrong oddball":
+            plan[4]["frame_index"] = planned["trigger_events"][1]["frame_index"] = 41
+        elif fault == "plan wrong mode":
+            settings["mode"] = "standard"
+        elif fault == "plan reversed":
+            del completed["refresh_hz"]
+            plan[1], plan[2] = plan[2], plan[1]
+        elif fault == "plan condition":
+            planned["condition_name"] = "Different"
+    elif fault.startswith("next"):
         other = deepcopy(planned)
         receipt = deepcopy(run)
         other_full = other["image_marker_evidence"]["acquisition_run"]

@@ -16,9 +16,8 @@ from Main_App.projects.studio_handoff import (
     LEGACY_CONFIG_VERSIONS,
     STUDIO_RECORDER_PLATFORMS,
     StudioRecordingSelection,
-    normalize_studio_handoff,
     studio_presentation_cadence,
-    studio_recording_selection,
+    validate_studio_handoff,
 )
 from Main_App.processing.removed_electrode_detection import (
     REMOVED_ELECTRODE_DETECTION_MODE_MANUAL,
@@ -127,7 +126,8 @@ def _import_setup(
 ) -> FPVSConfigImport:
     """Apply the same scientific gates to historical configs and captured study setups."""
     try:
-        payload = normalize_studio_handoff(payload)
+        # The importer already owns the decoded JSON, including long per-image logs.
+        selection = validate_studio_handoff(payload)
     except ValueError as exc:
         raise FPVSConfigImportError(str(exc)) from exc
     project = payload.get("project")
@@ -184,7 +184,7 @@ def _import_setup(
         raise FPVSConfigImportError(str(exc)) from exc
 
     return FPVSConfigImport(
-        recording_selection=studio_recording_selection(payload),
+        recording_selection=selection,
         project_title=title,
         event_map=event_map,
         manual_removed_electrodes=manual_removed_electrodes,

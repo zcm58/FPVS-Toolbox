@@ -916,7 +916,10 @@ def test_compiled_studio_cadence_uses_completed_refresh_and_reports_partial_run_
     ] == [first_run["run_id"]]
 
 
-@pytest.mark.parametrize("issue", ["missing", "wrong_gap", "wrong_code", "unknown_condition"])
+@pytest.mark.parametrize("issue", [
+    "missing", "wrong_gap", "wrong_code", "unknown_condition", "late_start", "start_code",
+    "start_label", "missing_start", "short", "extra", "boolean_frame",
+])
 def test_completed_studio_cadence_requires_matching_planned_frames(tmp_path, issue):
     source = tmp_path / "incomplete-cadence.fpvsconfig"
     payload = json.loads((STUDIO_FIXTURES / "v2-completed-unicorn-60-02.fpvsconfig").read_bytes())
@@ -929,6 +932,20 @@ def test_completed_studio_cadence_requires_matching_planned_frames(tmp_path, iss
         run["trigger_events"][2]["frame_index"] += 1
     elif issue == "wrong_code":
         run["trigger_events"][2]["code"] = 56
+    elif issue == "late_start":
+        run["trigger_events"][0]["frame_index"] = 1
+    elif issue == "start_code":
+        run["trigger_events"][0]["code"] = 56
+    elif issue == "start_label":
+        run["trigger_events"][0]["label"] = "unknown"
+    elif issue == "boolean_frame":
+        run["trigger_events"][0]["frame_index"] = False
+    elif issue == "missing_start":
+        run["trigger_events"].pop(0)
+    elif issue == "short":
+        run["trigger_events"].pop()
+    elif issue == "extra":
+        run["trigger_events"].append({"frame_index": 7199, "code": 87, "label": "unknown"})
     else:
         # The run's schedule is intact, but its condition is absent from this setup.
         payload["conditions"][0]["condition_id"] = "other"
