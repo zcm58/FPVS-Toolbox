@@ -48,6 +48,7 @@ from Main_App.processing.kurtosis_qc import (
 )
 from Main_App.processing.interpolation_methods import (
     MANUAL_INTERPOLATION_KEY, STALE_REPAIR_SOURCE, manual_review_matches_source,
+    require_stored_scalp_donors,
 )
 from Main_App.processing.pipeline_plan import pipeline_fingerprint_payload
 from Main_App.processing.preflight_qc_pruning import safe_cache_directory
@@ -468,6 +469,7 @@ def load_preprocessed_cache(
             raw.close()
             return None, None, 0, "miss_filter_metadata_mismatch"
         try:
+            require_stored_scalp_donors(metadata)
             proof = signal_evidence(raw, settings, restoring=True)
             if proof != metadata.get("signal_evidence"):
                 raise ValueError("Missing or mismatched signal evidence.")

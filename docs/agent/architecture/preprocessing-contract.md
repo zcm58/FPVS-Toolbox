@@ -1346,6 +1346,8 @@ Kurtosis review and interpolation:
   `raw.interpolate_bads(reset_bads=True, mode="accurate", verbose=False)`.
 - Requested targets are recorded before the call. The successful-interpolation
   list is populated only after MNE returns and clears every requested bad.
+  Recording-wide and condition-specific repairs together must leave at least
+  three usable scalp donors. The same check applies to cached and completed results.
   Missing/mismatched geometry, an invalid target, an MNE interpolation error,
   or an uncleared target records a failed status and aborts the recording.
 

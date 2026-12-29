@@ -105,7 +105,9 @@ def test_no_requests_leaves_existing_preprocessing_bit_identical():
     assert "_fpvs_condition_interpolation_provenance" not in params
 
 
-@pytest.mark.parametrize("case", ["missing_condition", "missing_channel", "nonfinite_donor", "stale_timing"])
+@pytest.mark.parametrize("case", [
+    "missing_condition", "missing_channel", "nonfinite_donor", "insufficient_donors", "stale_timing",
+])
 def test_unsafe_request_fails_before_any_raw_mutation(case):
     raw, params = _case()
     if case == "missing_condition":
@@ -114,6 +116,9 @@ def test_unsafe_request_fails_before_any_raw_mutation(case):
         params["_fpvs_condition_interpolation_requests"] = {"A": ["EXG1"]}
     elif case == "nonfinite_donor":
         raw._data[raw.ch_names.index("Cz"), 150] = np.nan
+    elif case == "insufficient_donors":
+        # The condition's Oz repair and the global bad list leave only two donors.
+        raw.info["bads"] = [name for name in BIOSEMI64_CHANNELS if name not in {"Oz", "O1", "O2"}]
     else:
         params["_fpvs_realized_analysis_span_plan"]["spans"][0]["target_coordinates"]["start_relative_sample"] += 1
     before = raw.get_data().tobytes()

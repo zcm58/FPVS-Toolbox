@@ -34,8 +34,31 @@ def _execute(method, context):
     _stage_interpolation(context, method=method)
 
 
+def require_scalp_donors(retained, targets):
+    """Apply the same donor minimum to reviewed, automatic and combined repairs."""
+    if not targets:
+        return
+    scalp = set(retained)
+    if not set(targets).issubset(scalp) or len(scalp.difference(targets)) < 3:
+        raise ValueError("EEG interpolation requires retained targets and at least three good scalp donors.")
+
+
+def require_stored_scalp_donors(entry: Mapping) -> None:
+    """Reject saved repairs that synthesized the scalp from too few usable channels."""
+    geometry = entry.get("geometry")
+    retained = geometry.get("retained_scalp_channels", ()) if isinstance(geometry, Mapping) else ()
+    require_scalp_donors(retained, entry.get("interpolated_channels"))
+    require_scalp_donors(retained, entry.get("interpolation_requested_channels"))
+    proof = entry.get("condition_electrode_interpolation")
+    if isinstance(proof, Mapping):
+        for span in proof.get("spans", ()):
+            require_scalp_donors(retained, span["interpolated_channels"])
+
+
 def interpolate_eeg(raw, method=None):
     if method is None:
+        eeg = [name for name, kind in zip(raw.ch_names, raw.get_channel_types(), strict=True) if kind == "eeg"]
+        require_scalp_donors(eeg, raw.info["bads"])
         raw.interpolate_bads(reset_bads=True, mode="accurate", verbose=False)
     elif method == MINIMUM_NORM_METHOD:
         import numpy as np

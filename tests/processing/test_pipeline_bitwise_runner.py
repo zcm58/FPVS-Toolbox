@@ -532,7 +532,8 @@ def test_condition_repair_oracle_binds_compact_export_to_full_native_recipe(comp
                 "recordings": {"P1__visit": {"raw_file": str(source)}}, "tools": {state.STATE_KEY: repair_state}}
     owner = root / "project.json"
     owner.write_text(json.dumps(manifest))
-    geometry = biosemi64_geometry_identity(retained_channels=["O1", "O2"])
+    # The recording repairs O1 and the condition repairs O2, leaving three donors.
+    geometry = biosemi64_geometry_identity(retained_channels=["P7", "PO7", "O1", "Oz", "O2"])
     protocol = FrequencyProtocol.from_recurrence(10, 5, expected_analyzed_oddball_cycles=10,
                                                expected_analyzed_oddball_cycles_source=EXPECTED_CYCLES_SOURCE_MANUAL)
     events = np.array([[0, 0, 14], *[[100 + n * 50, 0, 55] for n in range(11)]])

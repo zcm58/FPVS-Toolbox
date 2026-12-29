@@ -40,6 +40,7 @@ from Main_App.processing.processing_fingerprint import (
     processing_fingerprint_payload,
 )
 from Main_App.processing.interpolation_burden import build_interpolation_burden
+from Main_App.processing.interpolation_methods import require_stored_scalp_donors
 from Main_App.processing.recording_settings_receipt import (
     recording_settings_match,
     recording_settings_receipts,
@@ -922,6 +923,10 @@ def _stored_signal_problem(settings: Mapping, entry: Mapping) -> str:
     from Main_App.processing.onset_epochs import uses_acquired_reference
     from Main_App.processing.temporal_filters import fir_requested, validate_recording_filter
 
+    try:
+        require_stored_scalp_donors(entry)
+    except (KeyError, TypeError, ValueError) as exc:
+        return f"Review the recording's interpolation donors: {exc} Run Processing again."
     try:
         validate_recording_filter(settings, entry.get("native_sampling_rate_hz"))
     except (ValueError, TypeError, OverflowError) as exc:

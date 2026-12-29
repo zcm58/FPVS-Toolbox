@@ -103,6 +103,25 @@ def test_interpolation_records_only_successfully_repaired_channels() -> None:
     assert params["_fpvs_interpolation_error"] == ""
 
 
+@pytest.mark.parametrize("donors", [0, 1, 2])
+def test_spherical_interpolation_requires_three_good_scalp_donors(donors: int) -> None:
+    raw = _raw(list(BIOSEMI64_CHANNELS), include_references=False)
+    targets = list(BIOSEMI64_CHANNELS[donors:])
+    raw.info["bads"] = targets.copy()
+    before = raw.get_data().tobytes()
+    params = {}
+    with pytest.raises(RuntimeError, match="three.*donor"):
+        _interpolate_current_bads(
+            raw, params, lambda _message: None,
+            filename_for_log="missing_donors.bdf", description="test bads",
+        )
+    assert raw.get_data().tobytes() == before
+    assert raw.info["bads"] == targets
+    assert params["_fpvs_interpolation_status"] == "failed"
+    assert params["_fpvs_interpolation_requested_channels"] == targets
+    assert params["_fpvs_interpolated_channels"] == []
+
+
 def test_interpolation_failure_does_not_claim_a_success(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

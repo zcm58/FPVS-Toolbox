@@ -1938,9 +1938,11 @@ def test_run_full_pipeline_hard_fails_when_locked_fft_crop_is_missing(
 
 
 def test_preprocessed_cache_round_trip_preserves_audit_metadata(tmp_path: Path) -> None:
-    info = mne.create_info(["Fp1", "AF7", "Status"], sfreq=8.0, ch_types=["eeg", "eeg", "stim"])
+    # The claimed P9 and Cz repairs must belong to the retained montage.
+    names = [*BIOSEMI64_CHANNELS, "Status"]
+    info = mne.create_info(names, sfreq=8.0, ch_types=["eeg"] * 64 + ["stim"])
     raw = _with_biosemi64_montage(
-        mne.io.RawArray(np.zeros((3, 16), dtype=float), info, verbose=False)
+        mne.io.RawArray(np.zeros((len(names), 16), dtype=float), info, verbose=False)
     )
     fake_bdf = tmp_path / "fake.bdf"
     fake_bdf.write_bytes(b"raw source")
@@ -1949,7 +1951,7 @@ def test_preprocessed_cache_round_trip_preserves_audit_metadata(tmp_path: Path) 
         "ref_channel1": "EXG1",
         "ref_channel2": "EXG2",
         "downsample_rate": 8,
-        "max_idx_keep": 2,
+        "max_idx_keep": 64,
         "enable_preprocessed_cache": True,
         "auto_detect_removed_electrodes": True,
         "_fpvs_raw_qc_bad_channels": ["P9"],
@@ -2074,9 +2076,7 @@ def test_preprocessed_cache_round_trip_preserves_audit_metadata(tmp_path: Path) 
 
     assert stored == "stored"
     assert payload["version"] == process_runner.PREPROC_CACHE_VERSION
-    assert payload["geometry"] == biosemi64_geometry_identity(
-        retained_channels=("Fp1", "AF7")
-    )
+    assert payload["geometry"] == biosemi64_geometry_identity()
     assert payload["preprocessing_settings"]["line_noise_filter_enabled"] is True
     assert payload["preprocessing_settings"]["line_noise_frequency_hz"] == 60
     assert payload["preprocessing_settings"]["line_noise_filter_method_version"]
@@ -2132,10 +2132,8 @@ def test_preprocessed_cache_round_trip_preserves_audit_metadata(tmp_path: Path) 
     assert load_settings["_fpvs_interpolation_requested_channels"] == ["P9", "Cz"]
     assert load_settings["_fpvs_interpolated_channels"] == ["P9", "Cz"]
     assert load_settings["_fpvs_interpolation_error"] == ""
-    assert load_settings["_fpvs_geometry"] == biosemi64_geometry_identity(
-        retained_channels=("Fp1", "AF7")
-    )
-    assert load_settings["_fpvs_retained_scalp_channels"] == ["Fp1", "AF7"]
+    assert load_settings["_fpvs_geometry"] == biosemi64_geometry_identity()
+    assert load_settings["_fpvs_retained_scalp_channels"] == list(BIOSEMI64_CHANNELS)
     assert load_settings["_fpvs_retained_scalp_set_fingerprint"]
     assert load_settings["_fpvs_fft_multinotch_requested_centers_hz"] == [
         60.0,

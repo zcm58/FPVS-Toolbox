@@ -20,6 +20,7 @@ import numpy as np
 from Main_App.io.recorded_eeg_geometry import validate_raw_eeg_geometry
 from Main_App.io.pipeline_events import canonical_recording_events
 from Main_App.processing.analysis_spans import validate_realized_target_analysis_span_plan
+from Main_App.processing.interpolation_methods import require_scalp_donors
 from Main_App.processing.pipeline_plan import PipelineCancelled, PipelineExecutionError, PipelinePlan
 
 
@@ -127,6 +128,7 @@ def prepare_condition_repairs(
         condition = str(span["condition_label"])
         if condition not in requests:
             continue
+        require_scalp_donors(retained & eeg_names, effective)
         data = raw.get_data(start=start, stop=stop)
         donors = [int(pick) for pick in eeg_picks if raw.ch_names[int(pick)] not in effective]
         if not donors or not np.isfinite(data[donors]).all():
@@ -275,7 +277,8 @@ def validate_condition_interpolation_provenance(
     for recorded, span in zip(recorded_spans, expected_spans):
         condition = span["condition_label"]
         union = set(global_bads) | set(expected[condition])
-        if (not isinstance(recorded, Mapping) or not union.issubset(retained)
+        require_scalp_donors(retained, union)
+        if (not isinstance(recorded, Mapping)
                 or recorded.get("condition_label") != condition
                 or recorded.get("occurrence_key") != str(span.get("occurrence_key") or "")
                 or recorded.get("requested_channels") != expected[condition]

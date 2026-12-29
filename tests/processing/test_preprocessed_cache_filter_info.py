@@ -55,6 +55,16 @@ def _cache_case(tmp_path, *, high_pass=0.1, low_pass=50.0, sfreq=256.0, method=N
     return raw, kwargs, key, fif_path, meta_path
 
 
+def test_cached_interpolation_cannot_leave_one_donor(tmp_path):
+    _, kwargs, _, _, meta = _cache_case(tmp_path)
+    payload = json.loads(meta.read_bytes())
+    payload.update(interpolation_status="succeeded", interpolated_channels=["Fp1"],
+                   interpolation_requested_channels=["Fp1"])
+    meta.write_text(json.dumps(payload), encoding="utf-8")
+    raw, _, _, status = process_runner._load_preprocessed_cache(**kwargs)
+    assert raw is None and status == "miss_signal_evidence"
+
+
 def _eligibility(info, *, high_pass, low_pass):
     protocol = FrequencyProtocol.from_recurrence(
         6, 5, expected_analyzed_oddball_cycles=144,

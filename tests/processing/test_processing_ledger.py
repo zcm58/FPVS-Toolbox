@@ -2738,6 +2738,10 @@ def test_incremental_recording_needs_correct_grid_and_final_reference(tmp_path, 
     ("reference_requested", 1, "initial reference"),
     ("ref_applied", False, "initial reference"),
     ("fir_applied", False, "FIR"),
+    ("interpolated_channels", biosemi64_geometry_identity()["retained_scalp_channels"][:-2], "donor"),
+    ("condition_electrode_interpolation", {"spans": [
+        {"interpolated_channels": biosemi64_geometry_identity()["retained_scalp_channels"][:-1]},
+    ]}, "donor"),
 ])
 def test_incomplete_recording_evidence_blocks_reuse_and_release(tmp_path, field, value, message):
     settings = _settings()
