@@ -116,8 +116,20 @@ def match_edges(
     if rate <= 0 or minimum > maximum:
         raise ValueError("Use a positive sampling frequency and an ordered delay window.")
     samples_per_ms = Fraction(str(rate)) / 1000
-    low = math.ceil(Fraction(str(minimum)) * samples_per_ms)
-    high = math.floor(Fraction(str(maximum)) * samples_per_ms)
+
+    def latency_ms(offset: int) -> float:
+        return offset * samples_per_ms.denominator / samples_per_ms.numerator
+
+    def sample_limit(bound: float, *, lower: bool) -> int:
+        position = Fraction(str(bound)) * samples_per_ms
+        nearest = round(position)
+        # A recurring delay can only be supplied to this API as a rounded float.
+        if latency_ms(nearest) == bound:
+            return nearest
+        return math.ceil(position) if lower else math.floor(position)
+
+    low = sample_limit(minimum, lower=True)
+    high = sample_limit(maximum, lower=False)
     markers = _ordered(marker_samples, "Marker samples", allow_duplicates=True)
     edges = _ordered(edge_samples, "Edge samples")
     breaks = _ordered(break_samples, "Break samples")
@@ -138,7 +150,7 @@ def match_edges(
             owner_max = edge - low if last is None else min(last, edge - low)
             owners = bisect_right(markers, owner_max) - bisect_left(markers, owner_min)
             if owners == 1:
-                matches.append(PhotodiodeMatch(marker, "matched", 1, edge, (edge - marker) / rate * 1000))
+                matches.append(PhotodiodeMatch(marker, "matched", 1, edge, latency_ms(edge - marker)))
                 continue
         matches.append(PhotodiodeMatch(marker, "ambiguous" if count else "missing", count, None, None))
     return tuple(matches)

@@ -76,6 +76,19 @@ def test_fractional_grid_uses_inclusive_latency_endpoints():
     assert result.status == "missing"
 
 
+@pytest.mark.parametrize("offset", [-7, -1, 1, 7])
+def test_reported_delay_can_be_reused_as_an_inclusive_endpoint(offset):
+    def latency(low, high):
+        result, = compare([10], [10 + offset], sfreq=1200, min_delay_ms=low, max_delay_ms=high)
+        return result.latency_ms
+
+    delay = 1000 * offset / 1200
+    assert latency(-10, 10) == delay
+    assert latency(delay, delay) == delay
+    assert latency(-10, np.nextafter(delay, -np.inf)) is None
+    assert latency(np.nextafter(delay, np.inf), 10) is None
+
+
 @pytest.mark.parametrize("markers,edges,settings", [
     ([1.5], [], {}), ([2, 1], [], {}), ([], [1, 1], {}), ([True], [], {}),
     ([], [], {"sfreq": 0}), ([], [], {"min_delay_ms": np.inf}),
