@@ -66,6 +66,8 @@ from Main_App.processing.recording_job_settings import (
     participant_id_for_file,
     recording_id_for_file,
     recording_mapping_payload,
+    rejected_auto_removals,
+    removed_electrode_review_for_file,
     review_metadata_from_settings,
     string_list,
     string_list_mapping,
@@ -83,7 +85,7 @@ from Main_App.projects.studio_recording_identity import (
 )
 
 logger = logging.getLogger("Main_App.Performance.process_runner")
-PREPROC_CACHE_VERSION = "preprocessed-raw-v16-reference-grid-evidence"
+PREPROC_CACHE_VERSION = "preprocessed-raw-v17-reviewed-electrodes"
 KURTOSIS_REVIEW_AUDIT_KEYS = (
     "kurtosis_review_required_channels",
     "kurtosis_corroborated_channels",
@@ -248,6 +250,10 @@ def preprocessed_cache_payload(
             effective_detector_mode == REMOVED_ELECTRODE_DETECTION_MODE_AUTO
         ),
         "removed_electrode_detection_mode": effective_detector_mode,
+        "rejected_auto_removals": (
+            rejected_auto_removals(removed_electrode_review_for_file(file_path, settings))
+            if effective_detector_mode == REMOVED_ELECTRODE_DETECTION_MODE_AUTO else []
+        ),
         "manual_removed_electrodes_enabled": (
             manual_removed_electrodes_are_enabled(settings)
         ),

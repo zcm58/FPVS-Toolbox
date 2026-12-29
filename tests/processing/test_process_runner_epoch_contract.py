@@ -1213,11 +1213,11 @@ def test_run_full_pipeline_continues_after_candidate_burden_review_flag(
     assert export_calls == []
 
 
-@pytest.mark.parametrize("saved", [False, True])
+@pytest.mark.parametrize("review", ["unreviewed", "saved", "rejected"])
 def test_run_full_pipeline_auto_marks_removed_electrode_before_preprocessing(
     monkeypatch,
     tmp_path: Path,
-    saved: bool,
+    review: str,
 ) -> None:
     montage = mne.channels.make_standard_montage("biosemi64")
     names = [*montage.ch_names, "Status"]
@@ -1269,14 +1269,15 @@ def test_run_full_pipeline_auto_marks_removed_electrode_before_preprocessing(
     monkeypatch.setattr(mne, "find_events", lambda *_args, **_kwargs: events)
 
     review_settings = {}
-    if saved:
+    if review != "unreviewed":
         from Main_App.processing.removed_electrode_detection import build_removed_electrode_review_record
 
+        saved = ["P9"] if review == "saved" else []
         review_settings = {
-            "manual_removed_electrodes": {"P03": ["P9"]},
+            "manual_removed_electrodes": {"P03": saved},
             "_fpvs_participant_id_by_file": {str(fake_bdf.resolve()): "P03"},
             "_fpvs_removed_electrode_review_by_pid": {"P03": build_removed_electrode_review_record(
-                original_auto_flagged=[], accepted_auto_flagged=[], manual_additions=["P9"],
+                original_auto_flagged=[] if saved else ["P9"], accepted_auto_flagged=[], manual_additions=saved,
             )},
         }
     result = process_runner._run_full_pipeline_for_file(
@@ -1297,16 +1298,38 @@ def test_run_full_pipeline_auto_marks_removed_electrode_before_preprocessing(
     )
 
     assert result["status"] == "error"
-    assert captured["raw_bads"] == ["P9"]
-    assert captured["raw_qc_bad_channels"] == ["P9"]
-    if saved:
-        assert captured["_fpvs_raw_qc_low_variance_channels"] == ["P9"]
+    assert captured["raw_bads"] == ([] if review == "rejected" else ["P9"])
+    assert captured["raw_qc_bad_channels"] == captured["raw_bads"]
+    assert captured["_fpvs_raw_qc_low_variance_channels"] == ["P9"]
+    if review == "rejected":
+        assert captured["_fpvs_removed_electrode_rejected_auto_flagged"] == ["P9"]
+    if review == "saved":
         assert captured["_fpvs_removed_electrode_original_auto_flagged"] == []
         assert captured["_fpvs_removed_electrode_accepted_auto_flagged"] == []
         assert captured["_fpvs_removed_electrode_manual_additions"] == ["P9"]
         assert captured["_fpvs_removed_electrode_manual_only_missed_by_auto"] == []
         assert captured["_fpvs_removed_electrode_auto_manual_overlap"] == ["P9"]
         assert captured["_fpvs_removed_electrode_agreement_status"] == "exact"
+
+
+def test_cache_rejections_are_scoped_to_the_reviewed_visit(tmp_path):
+    source = tmp_path / "P03_V2.bdf"
+    source.touch()
+    settings = {
+        "removed_electrode_detection_mode": "auto",
+        "_fpvs_participant_id_by_file": {str(source.resolve()): "P03"},
+        "_fpvs_recording_id_by_file": {str(source.resolve()): "P03_V2"},
+    }
+
+    def key(reviews):
+        payload = process_runner._preproc_cache_payload(source, {
+            **settings, "_fpvs_removed_electrode_review_by_recording": reviews,
+        }, mne_version=mne.__version__)
+        return process_runner._preproc_cache_key(payload)
+
+    reject = {"original_auto_flagged": ["P9"], "rejected_auto_flagged": ["P9"]}
+    assert key({"P03_V1": reject}) == key({})
+    assert key({"p03_v2": reject}) != key({})
 
 
 def test_run_full_pipeline_manual_removed_electrodes_supersede_auto_detection(

@@ -1055,7 +1055,7 @@ def test_record_results_persists_complete_source_derivative_contract(tmp_path) -
     entry = ledger["entries"]["P01"]
     assert (
         PROCESSING_FINGERPRINT_VERSION
-        == "processing_fingerprint_v13_v3_trigger_alignment"
+        == "processing_fingerprint_v14_reviewed_electrodes"
     )
     assert entry["geometry"] == plan.geometry_identity
     assert entry["source_derivative_status"] == "complete"

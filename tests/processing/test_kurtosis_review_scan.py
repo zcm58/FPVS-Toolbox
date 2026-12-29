@@ -851,7 +851,8 @@ def test_thread_review_rechecks_headroom_before_replacing_completed_job(tmp_path
 
 
 @pytest.mark.parametrize("excluded", [False, True])
-def test_auto_detector_uses_current_spans_and_direct_authority(tmp_path, monkeypatch, excluded):
+@pytest.mark.parametrize("rejected", [False, True])
+def test_auto_detector_uses_current_spans_and_direct_authority(tmp_path, monkeypatch, excluded, rejected):
     path = (tmp_path / "P01.bdf").resolve()
     path.touch()
     loaded = []
@@ -866,9 +867,11 @@ def test_auto_detector_uses_current_spans_and_direct_authority(tmp_path, monkeyp
         return SimpleNamespace(excluded=excluded, channels_to_interpolate=("Fp2", "AF7"))
 
     monkeypatch.setattr(scan_module, "evaluate_raw_channel_qc", current_raw_qc)
+    review = {"original_auto_flagged": ["AF7"], "rejected_auto_flagged": ["af7"]}
     scan = scan_kurtosis_review(
         [_info(path, "P01")],
-        _settings(removed_electrode_detection_mode="auto"),
+        _settings(removed_electrode_detection_mode="auto",
+                  _fpvs_removed_electrode_review_by_pid={"P01" if rejected else "P02": review}),
         event_map={"Faces": 1, "Objects": 2},
         reviewed_event_plans_by_file={str(path): {"reviewed": True}},
         raw_channel_qc_by_recording={"P01": {"low_variance_channels": ["O2"]}},
@@ -879,7 +882,7 @@ def test_auto_detector_uses_current_spans_and_direct_authority(tmp_path, monkeyp
         assert scan.results[0].skip_reason == scan_module.KURTOSIS_REVIEW_SKIP_RAW_QC_EXCLUDED
         assert "prepare" not in captured
     else:
-        assert captured["prepare"]["direct_bad_channels"] == ("Fp2", "AF7")
+        assert captured["prepare"]["direct_bad_channels"] == (("Fp2",) if rejected else ("Fp2", "AF7"))
 
 
 def test_scan_skips_fully_excluded_recordings_and_condition_sets(

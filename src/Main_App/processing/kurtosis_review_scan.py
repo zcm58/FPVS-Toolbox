@@ -50,6 +50,10 @@ from Main_App.processing.kurtosis_qc import (
 from Main_App.processing.preprocess import prepare_kurtosis_review_evidence
 from Main_App.processing.raw_channel_qc import evaluate_raw_channel_qc
 from Main_App.processing.raw_channel_qc_reuse import PreparedRawChannelQC, raw_channel_qc_inputs
+from Main_App.processing.recording_job_settings import (
+    removed_electrode_review_for_recording,
+    reviewed_raw_qc_channels,
+)
 from Main_App.processing.removed_electrode_detection import (
     REMOVED_ELECTRODE_DETECTION_MODE_AUTO,
     manual_removed_electrodes_for_recording,
@@ -1492,7 +1496,10 @@ def _scan_kurtosis_review_serial(
                     if progress:
                         progress(f"Skipped {path.name}: raw channel QC excluded the recording", index, total)
                     continue
-                direct_bad_channels = tuple(raw_qc_result.channels_to_interpolate)
+                direct_bad_channels = reviewed_raw_qc_channels(
+                    raw_qc_result.channels_to_interpolate, direct_bad_channels,
+                    removed_electrode_review_for_recording(settings, participant, recording),
+                )
                 raw_qc_input_identity = raw_channel_qc_inputs(raw, file_settings, source_qc_spans)
             if progress:
                 progress(f"Preprocessing {path.name} for kurtosis review", index - 1, total)

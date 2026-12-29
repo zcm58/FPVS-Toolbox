@@ -304,7 +304,14 @@ def removed_electrode_review_for_file(
     file_path: Path,
     settings: Dict[str, object],
 ) -> dict[str, object]:
-    recording_id = recording_id_for_file(file_path, settings)
+    return removed_electrode_review_for_recording(
+        settings, participant_id_for_file(file_path, settings), recording_id_for_file(file_path, settings),
+    )
+
+
+def removed_electrode_review_for_recording(
+    settings: Mapping[str, object], participant_id: str, recording_id: str | None,
+) -> dict[str, object]:
     recording_source = settings.get("_fpvs_removed_electrode_review_by_recording")
     if recording_id and isinstance(recording_source, dict):
         direct = recording_source.get(recording_id)
@@ -315,7 +322,6 @@ def removed_electrode_review_for_file(
             if str(raw_id).casefold() == recording_key and isinstance(payload, dict):
                 return dict(payload)
 
-    participant_id = participant_id_for_file(file_path, settings)
     source = settings.get("_fpvs_removed_electrode_review_by_pid")
     if not isinstance(source, dict):
         return {}
@@ -329,10 +335,26 @@ def removed_electrode_review_for_file(
     return {}
 
 
+def rejected_auto_removals(review: Mapping[str, object]) -> list[str]:
+    """Return only dismissals of detector suggestions from this review."""
+    def names(key: str) -> set[str]:
+        value = review.get(f"removed_electrode_{key}", review.get(key))
+        return {item.strip().casefold() for item in string_list(value)}
+
+    return sorted(names("original_auto_flagged") & names("rejected_auto_flagged"))
+
+
+def reviewed_raw_qc_channels(candidates, manual, review: Mapping[str, object]) -> tuple[str, ...]:
+    """A dismissed suggestion cannot override independent manual repairs."""
+    rejected = set(rejected_auto_removals(review))
+    rejected.difference_update(name.casefold() for name in manual)
+    return tuple(name for name in candidates if name.casefold() not in rejected)
+
+
 def apply_removed_electrode_review_metadata(
     file_path: Path,
     settings: Dict[str, object],
-) -> None:
+) -> dict[str, object]:
     review = removed_electrode_review_for_file(file_path, settings)
     for key in REMOVED_ELECTRODE_REVIEW_LIST_KEYS:
         short_key = key.removeprefix("removed_electrode_")
@@ -348,9 +370,9 @@ def apply_removed_electrode_review_metadata(
         settings[prefix + "manual_only_missed_by_auto"] = []
         settings[prefix + "auto_manual_overlap"] = []
         settings[prefix + "agreement_status"] = "Not evaluated (disabled)"
-        return
+        return review
     if not review:
-        return
+        return review
     # Previously saved removals are hidden from the preflight suggestions.
     # Count their detector evidence without inventing a review decision.
     confirmed = string_list(settings[prefix + "final_confirmed_removed"])
@@ -367,6 +389,7 @@ def apply_removed_electrode_review_metadata(
     settings[prefix + "agreement_status"] = removed_electrode_agreement_status(
         original_auto_flagged=flags, final_confirmed=confirmed,
     )
+    return review
 
 
 def review_metadata_from_settings(settings: Dict[str, object]) -> dict[str, object]:

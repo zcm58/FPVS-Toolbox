@@ -472,7 +472,7 @@ export, post-audit, and cleanup when those stages run. The returned per-file
 result includes `timings_ms` and `preproc_cache_status` so users can compare
 first-run and cache-hit runtimes.
 
-The preprocessed Raw cache version is `preprocessed-raw-v16-reference-grid-evidence`.
+The preprocessed Raw cache version is `preprocessed-raw-v17-reviewed-electrodes`.
 The key includes the revision of each original recording file. The worker
 checks those revisions again after loading or preprocessing. The cache
 records the revision of every generated FIF part and checks the full list
@@ -488,7 +488,7 @@ Workbook-only imports retain their historical checks.
 The cache writes double-precision FIF samples for ordinary and condition-repaired
 recordings. Older disposable entries miss and rebuild when the recording next
 runs. Existing published outputs retain their normal incremental ledger
-validation through `processing_fingerprint_v13_v3_trigger_alignment`. The
+validation through `processing_fingerprint_v14_reviewed_electrodes`. The
 processing fingerprint stores the project frequency protocol's canonical payload and
 fingerprint, so equivalent protocol objects and manifests have one identity
 while a rate, analyzed-cycle count, recurrence, or marker-code change
@@ -874,6 +874,10 @@ saved removals with persistent low variance even when preflight hides them
 from new suggestions. Disabled detection reports no misses or overlaps.
 Processing applies the current review to fresh and cached measurements.
 An explicit empty choice clears older decisions in the exported report.
+Both kurtosis review and processing honor rejected automatic suggestions for
+the reviewed recording. Detector measurements remain visible. Manual removals,
+preexisting bad channels and independently approved repairs still apply.
+Changing the rejected set invalidates that recording's preprocessed cache.
 The final confirmed set is still saved to
 `manual_removed_electrodes` so preprocessing behavior stays compatible. The
 provenance fields are copied into per-file audit, raw-QC exclusion payloads,

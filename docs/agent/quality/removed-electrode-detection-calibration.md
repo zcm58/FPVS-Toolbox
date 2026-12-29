@@ -225,11 +225,9 @@ If a calibration change can alter which raw files or channels are included in
 the processed dataset, bump the preprocessing cache and processing-fingerprint
 labels:
 
-- `src/Main_App/workers/process_runner.py`: `PREPROC_CACHE_VERSION`
-- `src/Main_App/processing/processing_ledger.py`:
-  `PROCESSING_FINGERPRINT_VERSION`
-- `src/Tools/Stats/data/group_harmonic_cache.py`:
-  `PROCESSING_FINGERPRINT_VERSION_LABEL`
+- `src/Main_App/processing/preprocessed_cache.py` owns `PREPROC_CACHE_VERSION`.
+- `src/Main_App/processing/processing_fingerprint.py` owns
+  `PROCESSING_FINGERPRINT_VERSION`. The ledger and Stats harmonic cache import it.
 
 Then reprocess a labeled calibration project and compare
 `Quality Check/Processing_QC_Summary.xlsx` against the manual labels.

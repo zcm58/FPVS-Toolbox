@@ -16,7 +16,7 @@ from Main_App.projects.frequency_protocol import (
 )
 
 
-PROCESSING_FINGERPRINT_VERSION = "processing_fingerprint_v13_v3_trigger_alignment"
+PROCESSING_FINGERPRINT_VERSION = "processing_fingerprint_v14_reviewed_electrodes"
 
 DOWNSTREAM_ONLY_PREPROCESSING_KEYS = frozenset(
     {

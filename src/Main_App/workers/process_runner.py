@@ -102,6 +102,7 @@ from Main_App.processing.recording_job_settings import (
     raw_channel_qc_payload_with_review as _raw_channel_qc_payload_with_review,
     recording_id_for_file as _recording_id_for_file,
     recording_is_manually_excluded as _recording_is_manually_excluded,
+    reviewed_raw_qc_channels,
     recording_job_settings as _recording_job_settings,  # noqa: F401 - historical runner import
     session_id_for_file as _session_id_for_file,
     settings_for_file as _settings_for_file,
@@ -860,7 +861,7 @@ def _run_full_pipeline_for_file(
             settings["_fpvs_raw_qc_low_variance_channels"] = list(
                 raw_qc_result.low_variance_channels
             )
-            _apply_removed_electrode_review_metadata(file_path, settings)
+            review = _apply_removed_electrode_review_metadata(file_path, settings)
             if raw_qc_result.excluded:
                 logger.warning(
                     "raw_channel_qc_excluded file=%s reason=%s n_bad=%d n_channels=%d "
@@ -911,7 +912,9 @@ def _run_full_pipeline_for_file(
                 raw_qc_result.n_bad_channels,
                 raw_qc_result.n_channels,
             )
-            raw_qc_bads = _string_list(raw_qc_result.channels_to_interpolate)
+            raw_qc_bads = list(reviewed_raw_qc_channels(
+                raw_qc_result.channels_to_interpolate, raw_qc_result.manual_removed_channels, review,
+            ))
             settings["_fpvs_raw_qc_bad_channels"] = list(raw_qc_bads)
             settings["_fpvs_raw_qc_high_amplitude_channels"] = list(
                 raw_qc_result.high_amplitude_channels
