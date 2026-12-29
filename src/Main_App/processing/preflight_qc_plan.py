@@ -97,7 +97,7 @@ class PreflightQcEventPlan:
     def condition_count(self) -> int:
         return len(self.spans)
 
-    def to_payload(self) -> dict[str, Any]:
+    def to_payload(self, *, studio_visit_sha256: str | None = None) -> dict[str, Any]:
         payload = {
             "sfreq": float(self.sfreq),
             "n_times": int(self.n_times),
@@ -123,6 +123,8 @@ class PreflightQcEventPlan:
                 dict(item) for item in self.unresolved_occurrences
             ],
         }
+        if studio_visit_sha256 is not None:
+            payload["studio_visit_sha256"] = studio_visit_sha256
         return attach_source_analysis_span_plan(payload)
 
 

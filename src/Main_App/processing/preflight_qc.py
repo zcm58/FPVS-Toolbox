@@ -7,6 +7,7 @@ from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass, replace
 import hashlib
+from itertools import zip_longest
 import json
 import logging
 import math
@@ -1724,10 +1725,11 @@ def _scan_one_preflight_file_v2(
     recording_id = str(info.recording_id).strip() if info.recording_id else None
     from Main_App.projects.condition_trigger_maps import resolve_recording_event_schema
     frequency_protocol = normalize_frequency_protocol(qc_settings.get("frequency_protocol"))
+    boundary_codes = ()
     if frequency_protocol.condition_trigger_maps is not None:
-        event_map = resolve_recording_event_schema(
-            frequency_protocol, recording_id or participant_id,
-        ).event_map
+        schema = resolve_recording_event_schema(frequency_protocol, recording_id or participant_id)
+        event_map = schema.event_map
+        boundary_codes = schema.boundary_only_onset_codes
     session_id = str(info.session_id).strip() if info.session_id else None
     session_label = str(info.session_label).strip() if info.session_label else None
     visit_index = info.visit_index
@@ -1859,6 +1861,17 @@ def _scan_one_preflight_file_v2(
             events, event_source = cached_events
             if status_bound is not None and len(events) > status_bound.event_rows:
                 raise RuntimeError("Cached events exceeded the verified BDF Status bound; run preflight QC again.")
+        # Check the complete recording, including conditions omitted from analysis.
+        order = info.studio_order
+        if order is not None:
+            onsets = set(order.codes).union(event_map.values(), boundary_codes)
+            observed = (code for code in events[:, 2] if code in onsets)
+            for number, (planned, actual) in enumerate(zip_longest(order.codes, observed), 1):
+                if planned != actual:
+                    raise ValueError(
+                        f"Studio condition order differs at start {number} in {file_path.name} "
+                        f"(expected {planned or 'end'}, recorded {actual or 'end'}). Check the visit assignment."
+                    )
         raw_protocol = qc_settings.get("frequency_protocol")
         if raw_protocol is None:
             raise RuntimeError(
@@ -1902,6 +1915,7 @@ def _scan_one_preflight_file_v2(
             },
         )
         _record_timing("events_and_plan", event_started)
+        event_plan_payload = event_plan.to_payload(studio_visit_sha256=order.evidence_sha256 if order else None)
         if not event_plan.spans:
             if event_plan.unresolved_occurrences:
                 return PreflightQcFileResult(
@@ -1917,7 +1931,7 @@ def _scan_one_preflight_file_v2(
                         "review_only": True,
                         "cache_status": "marker_review_required",
                         "event_source": event_source,
-                        "event_plan": event_plan.to_payload(),
+                        "event_plan": event_plan_payload,
                         "condition_count": 0,
                         "marker_review_required": True,
                     },
@@ -1929,7 +1943,6 @@ def _scan_one_preflight_file_v2(
             if not event_plan.approved_occurrences:
                 raise RuntimeError("Preflight QC v4 planned no relevant condition intervals.")
 
-        event_plan_payload = event_plan.to_payload()
         excluded_condition_labels = _excluded_condition_labels_for_scan(
             qc_settings,
             participant_id=participant_id,
@@ -2834,6 +2847,19 @@ def scan_preprocessing_qc(
         else None
     )
     resolved_project_root = Path(project_root) if project_root is not None else None
+    if resolved_project_root is not None and _has_condition_context(qc_settings, resolved_event_map):
+        from Main_App.projects.studio_cohort import archived_visit_orders
+
+        legacy = defaultdict(dict)
+        for index, info in enumerate(pending_infos):
+            order = info.studio_order
+            if order is not None and order.archive:
+                legacy[order.archive][order.evidence_sha256] = index
+        for source, requests in legacy.items():
+            for signature, codes in archived_visit_orders(resolved_project_root, source, set(requests)).items():
+                index = requests[signature]
+                info = pending_infos[index]
+                pending_infos[index] = replace(info, studio_order=replace(info.studio_order, codes=codes))
     worker_count = preflight_worker_count(total, max_workers)
     # Each admitted file owns its reader and spectral buffers. Its complete
     # memory reservation includes both stages, even when all files overlap.

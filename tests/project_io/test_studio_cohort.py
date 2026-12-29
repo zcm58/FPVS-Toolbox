@@ -328,6 +328,74 @@ def test_confirm_parses_a_shared_setup_once_per_review(tmp_path, monkeypatch, ma
         assert len(state["visits"]) == 3
 
 
+def test_recording_order_binds_preflight_and_reuse_to_each_approved_visit(tmp_path):
+    import numpy as np
+    from Main_App.io.eeg_geometry import BIOSEMI64_CHANNELS
+    from Main_App.processing.analysis_spans import read_source_analysis_span_plan
+    from Main_App.processing.preflight_qc import scan_preprocessing_qc
+    from Main_App.processing.processing_ledger import entry_matches_studio_approval
+    from Main_App.processing.recording_discovery import prepare_batch_file_infos
+    from tests.bdf_factory import write_bdf
+
+    source = make_source()
+    source["visits"].pop()
+    setup = next(iter(source["setups"].values()))
+    setup["conditions"][0]["oddball_cycle_repeats_per_sequence"] = 12
+    setup["conditions"].append(dict(setup["conditions"][0], name="Faces", condition_id="faces", trigger_code=2))
+    setup["toolbox"]["event_map"]["Faces"] = 2
+    key = digest(setup)
+    source["setups"] = {key: setup}
+    raw = tmp_path / "raw"
+    raw.mkdir()
+    decisions = {}
+    for visit in source["visits"]:
+        visit["setup_id"] = key
+        runs = visit["runs"]
+        runs.append(dict(runs[0], run_id="other", condition_name="Faces", condition_id="faces"))
+        status = np.zeros(24 * 300, dtype=int)
+        for onset, code in [(300, 1), (3900, 2)]:
+            status[onset] = code
+            status[onset + 200 + 250 * np.arange(12)] = 55
+        name = f"P{visit['participant_number']}.bdf"
+        write_bdf(raw / name, variant="BDF", samples_per_record=300, record_onsets=tuple(map(str, range(24))),
+                  eeg_names=[*BIOSEMI64_CHANNELS, "EXG1", "EXG2"], signal_values={"Status": status.reshape(24, 300)})
+        decisions[visit["visit_id"]] = ("matched", name)
+    options = dict(versions=[visit["protocol_version_id"]], omissions={}, decisions=decisions, hardware="biosemi")
+    imported = write_source(tmp_path, source)
+    project = commit_study_review(tmp_path, imported, review_study(imported, raw), **options)
+
+    def check(current):
+        infos = prepare_batch_file_infos(current)
+        settings = {**current.preprocessing, "frequency_protocol": current.frequency_protocol.to_manifest()}
+        scan = scan_preprocessing_qc(infos, settings, project_root=current.project_root,
+                                     event_map=current.event_map, max_workers=1)
+        return {r.participant_id: r for r in scan.results}, {i.subject_id: i for i in infos}
+
+    before, infos = check(project)
+    receipts = {}
+    for pid, row in before.items():
+        assert not row.load_error, row.load_error
+        plan = row.condition_qc["event_plan"]
+        read_source_analysis_span_plan(plan)
+        receipts[pid] = {"studio_visit_sha256": plan["studio_visit_sha256"]}
+        assert entry_matches_studio_approval({}, infos[pid], receipts[pid])
+        assert not entry_matches_studio_approval({}, infos[pid], {})
+
+    source["visits"][0]["runs"].reverse()
+    source["roster_sequence"] += 1
+    updated = write_source(tmp_path, source)
+    revised = commit_study_review(tmp_path, updated, review_study(updated, raw, project), existing=project, **options)
+    for historical in (False, True):
+        if historical:
+            for row in revised.manifest["tools"]["studio_cohort"]["visits"].values():
+                del row["condition_start_codes"]
+        results, infos = check(revised)
+        assert "Studio condition order differs at start 1" in results["001"].load_error
+        assert not entry_matches_studio_approval({}, infos["001"], receipts["001"])
+        assert not results["002"].load_error and results["002"].condition_qc["cache_status"] == "hit"
+        assert entry_matches_studio_approval({}, infos["002"], receipts["002"])
+
+
 def _unicorn_study(hz, presentations):
     source = make_source()
     setup = next(iter(source["setups"].values()))
@@ -633,6 +701,7 @@ def test_same_roster_reexport_preserves_release_and_revisions_cannot_reassign_id
     receipt = manifest["tools"]["studio_cohort"]
     if historical:
         del receipt["project_id"]
+        del receipt["visits"]["exec-1"]["condition_start_codes"]
     receipt["current_result"] = {"processing_run_id": "keep-this-result"}
     path.write_text(json.dumps(manifest), encoding="utf-8")
     before = path.read_bytes()

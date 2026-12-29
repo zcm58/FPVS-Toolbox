@@ -528,6 +528,18 @@ and per-condition occurrence numbers with the session. A continuation can
 start above presentation one. Repeated presentations remain consecutive
 within each condition. Older handoffs may omit these fields.
 
+At preflight, compare the condition starts in each reviewed recording with
+that visit's captured order, including repeated and unselected runs. Use the
+native event list before applying any analysis exclusions. An order mismatch
+requires checking the EEG assignment in **Review Studio Cohort**. Never swap
+files automatically. Identical sequences cannot identify participants.
+
+New matches retain the start codes. Recover earlier orders from the archived
+handoff after verifying the approved visit and setup fingerprints. Bind the
+preflight plan and the retained processing result to the approved visit.
+Changing one visit requires checking that visit again without rescoring
+unchanged recordings.
+
 Each completed run needs a condition ID and matching name from its captured
 setup. When the roster includes planned markers, attempts, counts or a code
 map, review checks them against that run's own condition and oddball codes

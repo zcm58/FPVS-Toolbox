@@ -166,14 +166,14 @@ def unverified_completed_recordings(ledger: Mapping, states: list[ProcessingInpu
 
 def require_retained_studio_sources(processing_plan, prior_ledger, approvals, run_paths):
     """Recheck the ledger read for this freeze before accepting any skipped decision."""
-    if not approvals:
-        return
     entries = (prior_ledger or {}).get("entries", {})
     for state in processing_plan.states:
+        if not approvals and state.info.studio_order is None:
+            continue
         if state.info.path.resolve(strict=False) in run_paths:
             continue
         entry = entries.get(state.processing_id) if isinstance(entries, Mapping) else None
-        if not entry_matches_studio_approval(approvals, state.info.path, entry if isinstance(entry, Mapping) else {}):
+        if not entry_matches_studio_approval(approvals, state.info, entry if isinstance(entry, Mapping) else {}):
             raise ExpectedRecordingConditionPlanError(
                 f"Prior processing evidence for {state.processing_id} differs from the approved Studio source. "
                 "Run Processing again."

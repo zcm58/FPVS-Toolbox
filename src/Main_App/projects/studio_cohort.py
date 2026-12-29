@@ -19,7 +19,7 @@ from uuid import UUID
 
 from Main_App.io.file_filters import is_eeg_recording_file
 from Main_App.io.recording_sources import bdf_change_identity, companion_identity, recording_content_identity, source_hashes_by_file
-from Main_App.io.studio_acquisition_evidence import validate_session_markers
+from Main_App.io.studio_acquisition_evidence import unique_studio_json_fields, validate_session_markers
 from Main_App.projects.raw_identity import infer_raw_participant_id
 from Main_App.projects.studio_archive import archive_reviewed_result, studio_evidence_path
 from Main_App.projects.studio_handoff import (
@@ -660,6 +660,10 @@ def _reviewed_state(imported, review, decisions, omissions, versions, warnings, 
             entry.update(raw_file=name, **review.files[name], recording_id=_studio_recording_id(key))
             method = _visit_method(source, visit, methods)
             entry["method_sha256"] = digest(method)
+            # Preserve an identical historical receipt on a formatting-only re-export.
+            if entry != row.previous:
+                event_map = method[0][0]
+                entry["condition_start_codes"] = [event_map[r["condition_name"].strip()] for r in visit["runs"]]
             platform = _hardware(visit)
             if not _compatible_recording(name, platform):
                 raise ValueError(f"Recording hardware for {key} conflicts with the EEG file format.")
@@ -716,6 +720,64 @@ def _reviewed_state(imported, review, decisions, omissions, versions, warnings, 
         "visits": matches, "source_sha256": imported.source_sha256, "method_sha256": digest(signature[0]),
     }
     return state, signature[0], selection
+
+
+@dataclass(frozen=True)
+class StudioVisitOrder:
+    evidence_sha256: str
+    codes: tuple[int, ...]
+    archive: str | None = None
+
+
+def reviewed_visit_order(state: Mapping, key: str) -> StudioVisitOrder:
+    """Collect only receipt metadata during recording discovery."""
+    row = state["visits"][key]
+    evidence = row.get("evidence_sha256")
+    if not isinstance(evidence, str) or not _SHA.fullmatch(evidence):
+        raise ValueError("Invalid Studio visit fingerprint. Review the study handoff again.")
+    if "condition_start_codes" in row:
+        codes = row["condition_start_codes"]
+        if not isinstance(codes, list) or not codes or any(type(c) is not int or c <= 0 for c in codes):
+            raise ValueError("Invalid Studio condition order. Review the study handoff again.")
+        return StudioVisitOrder(evidence, tuple(codes))
+    # A retained visit may only be present in a previous roster.
+    for receipt in (state, *reversed(state.get("history", ()))):
+        original = receipt["visits"].get(key, {})
+        source = receipt.get("source_sha256")
+        if (original.get("in_source_roster", True) and original.get("evidence_sha256") == evidence
+                and isinstance(source, str) and _SHA.fullmatch(source)):
+            return StudioVisitOrder(evidence, (), source)
+    raise ValueError("Cannot locate the approved Studio visit. Review the study handoff again.")
+
+
+def archived_visit_orders(root: Path, source: str, requested: set[str]) -> dict[str, tuple[int, ...]]:
+    """Recover orders from older receipts once per archive during background preflight."""
+    path = studio_evidence_path(root, source)
+    try:
+        saved = json.loads(path.read_bytes(), object_pairs_hook=unique_studio_json_fields)
+        if saved["source_sha256"] != source:
+            raise ValueError("Mismatched Studio handoff receipt.")
+        handoff = saved["handoff"]
+        orders = {}
+        methods = {}
+        for visit in handoff["visits"]:
+            signature = digest(visit)
+            if signature not in requested:
+                continue
+            setup_id = visit["setup_id"]
+            platform = _hardware(visit)
+            if (setup_id, platform) not in methods:
+                setup = handoff["setups"][setup_id]
+                if digest(setup) != setup_id:
+                    raise ValueError("The archived Studio setup changed after review.")
+                methods[setup_id, platform] = _method(setup, platform)[0]
+            codes = methods[setup_id, platform]
+            orders[signature] = tuple(codes[r["condition_name"].strip()] for r in visit["runs"])
+    except (OSError, KeyError, TypeError, AttributeError, ValueError) as exc:
+        raise ValueError(f"Cannot verify the approved Studio condition order. Review the study again. {exc}") from exc
+    if orders.keys() != requested:
+        raise ValueError("Archived Studio visits differ from the approved roster. Review the study again.")
+    return orders
 
 
 def selected_recording_ids(manifest: Mapping[str, Any] | None) -> set[str] | None:

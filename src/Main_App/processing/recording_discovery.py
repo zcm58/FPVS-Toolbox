@@ -2,13 +2,13 @@
 from __future__ import annotations
 
 import logging
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Iterable, Mapping, Sequence
 
 from Main_App.io.file_filters import is_eeg_recording_file
 from Main_App.projects.grouping import project_group_context
-from Main_App.projects.studio_cohort import selected_recording_ids
+from Main_App.projects.studio_cohort import StudioVisitOrder, reviewed_visit_order, selected_recording_ids
 from Main_App.projects.recordings import (
     ProjectRecordingContext,
     RecordingConfigurationError,
@@ -49,6 +49,7 @@ class RawFileInfo:
     visit_index: int | None = None
     source_id: str | None = None
     days_from_baseline: float | None = None
+    studio_order: StudioVisitOrder | None = None
 
     @property
     def processing_id(self) -> str:
@@ -437,7 +438,7 @@ def raw_file_info_for_path(project: "Project", file_path: Path) -> RawFileInfo:
         if recording.recording_id not in reviewed:
             raise ValueError("This recording is outside the reviewed Studio cohort or version.")
         state = project.manifest["tools"]["studio_cohort"]
-        row = next(r for r in state["visits"].values() if r.get("recording_id") == recording.recording_id)
+        key, row = next((k, r) for k, r in state["visits"].items() if r.get("recording_id") == recording.recording_id)
         stat = selected_path.stat()
         if [stat.st_size, stat.st_mtime_ns] != row["file_identity"]:
             raise ValueError(f"Recording {selected_path.name} changed after review. Review the study handoff again.")
@@ -446,7 +447,8 @@ def raw_file_info_for_path(project: "Project", file_path: Path) -> RawFileInfo:
 
             if row.get("bdf_change_identity") != bdf_change_identity(selected_path, stat):
                 raise ValueError(f"Confirm the current BDF {selected_path.name} by reviewing the Studio handoff again.")
-        return _recording_info_for_source_path(recording_context, recording_context.source(recording.source_id), selected_path)
+        info = _recording_info_for_source_path(recording_context, recording_context.source(recording.source_id), selected_path)
+        return replace(info, studio_order=reviewed_visit_order(state, key))
     if recording_context.is_repeated_session:
         source = _recording_source_for_path(recording_context, selected_path)
         if source is None:

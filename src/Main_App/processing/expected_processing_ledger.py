@@ -1877,6 +1877,11 @@ def build_expected_recording_condition_plan(
         )
         if event_plan is not None:
             from Main_App.processing.marker_integrity import validate_configured_condition_exclusions
+            order = state.info.studio_order
+            if order is not None and event_plan.get("studio_visit_sha256") != order.evidence_sha256:
+                raise ExpectedRecordingConditionPlanError(
+                    f"Check the Studio visit order for {raw_path.name} in preflight again."
+                )
             try:
                 validate_configured_condition_exclusions(
                     event_plan, settings=planning_settings or {},

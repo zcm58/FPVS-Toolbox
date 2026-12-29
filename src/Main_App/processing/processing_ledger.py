@@ -756,12 +756,14 @@ def _entry_matches_source(entry: Mapping, metadata: Mapping) -> bool:
     )
 
 
-def entry_matches_studio_approval(approvals: Mapping, path: Path, entry: Mapping) -> bool:
+def entry_matches_studio_approval(approvals: Mapping, info: RawFileInfo, entry: Mapping) -> bool:
     """Require actual worker evidence for decisions made from a Studio recording."""
-    if not approvals or (entry.get("status") == "excluded"
-                         and entry.get("exclusion_reason") in _PRE_ADMISSION_EXCLUSION_REASONS):
+    if (entry.get("status") == "excluded"
+            and entry.get("exclusion_reason") in _PRE_ADMISSION_EXCLUSION_REASONS):
         return True
-    approved = studio_source_approval(approvals, path)
+    if info.studio_order is not None and entry.get("studio_visit_sha256") != info.studio_order.evidence_sha256:
+        return False
+    approved = studio_source_approval(approvals, info.path)
     return approved is None or approved == entry.get("source_sha256_by_file")
 
 
@@ -769,6 +771,8 @@ def _recording_identity_payload(info: RawFileInfo) -> dict[str, Any]:
     """Return legacy-compatible participant identity plus optional visit data."""
 
     payload: dict[str, Any] = {"participant_id": info.subject_id}
+    if info.studio_order is not None:
+        payload["studio_visit_sha256"] = info.studio_order.evidence_sha256
     if info.recording_id:
         payload["recording_id"] = info.recording_id
     if info.session_id:
@@ -1139,10 +1143,10 @@ def classify_processing_inputs(
                 reason=STALE_REPAIR_SOURCE, expected_outputs=expected_outputs,
             ))
             continue
-        if not entry_matches_studio_approval(approvals, info.path, entry):
+        if not entry_matches_studio_approval(approvals, info, entry):
             states.append(ProcessingInputState(
                 info=info, participant_id=participant_id, status="changed_raw",
-                reason="The processing record does not match the approved Studio recording and companions.",
+                reason="The processing record does not match the approved Studio recording, visit or companions.",
                 expected_outputs=expected_outputs,
             ))
             continue
@@ -1556,7 +1560,7 @@ def _state_still_matches_ledger(
 
     if approvals is None:
         approvals = studio_source_approvals(getattr(project, "manifest", None))
-    if not entry_matches_studio_approval(approvals, state.info.path, entry):
+    if not entry_matches_studio_approval(approvals, state.info, entry):
         return False
     raw_meta = raw_file_metadata(state.info.path)
     if not _entry_matches_source(entry, raw_meta):
@@ -1701,7 +1705,7 @@ def refresh_skipped_ledger_fingerprints(project: Any, plan: ProcessingPlan) -> i
         entry = entries.get(state.processing_id)
         if not isinstance(entry, dict):
             continue
-        if not entry_matches_studio_approval(approvals, state.info.path, entry):
+        if not entry_matches_studio_approval(approvals, state.info, entry):
             raise ValueError(f"Prior processing evidence for {state.processing_id} differs from its Studio approval.")
         updates = {
             "processing_fingerprint_version": PROCESSING_FINGERPRINT_VERSION,
