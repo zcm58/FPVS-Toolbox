@@ -59,9 +59,14 @@ def _validate(regions, noise):
         labels = [s.strip().casefold() for s in region.electrodes]
         if not region.name.strip() or not labels or not all(labels) or len(set(labels)) != len(labels):
             raise ValueError("Each region needs a name and a list of distinct electrodes.")
-        if (not region.targets or not np.isfinite(region.targets).all() or min(region.targets) <= 0
+        if (not region.targets or any(isinstance(hz, bool) or not isinstance(hz, (int, float)) for hz in region.targets)
+                or not np.isfinite(region.targets).all() or min(region.targets) <= 0
                 or len(set(region.targets)) != len(region.targets)):
             raise ValueError("Enter distinct positive frequencies for every region.")
+    if any(type(n) is not int for n in (noise.first, noise.last, noise.rank_skip, noise.rank_radius)):
+        raise ValueError("Use integer bin offsets and an integer ranking radius.")
+    if any(type(flag) is not bool for flag in (noise.drop_low, noise.drop_high, noise.rank_drop_high)):
+        raise ValueError("Noise and ranking exclusions must be boolean flags.")
     if not 1 <= noise.first <= noise.last or noise.rank_radius < 1:
         raise ValueError("Choose positive, ordered noise offsets and a positive ranking radius.")
     if noise.rank_metric not in {"snr", "local_z"}:
@@ -84,6 +89,11 @@ def _check_frequency_support(path, metadata, frequencies):
     domain = spectral_eligibility_from_rows(table.to_dict("records"), protocol=metadata["frequency_protocol"])
     if domain.fingerprint != metadata.get("spectral_eligibility_fingerprint"):
         raise ValueError(f"{path.name} has inconsistent spectral eligibility metadata.")
+    if "sampling_frequency_hz" in metadata or "fft_sample_count" in metadata:
+        rate = metadata.get("sampling_frequency_hz")
+        if (rate is None or metadata.get("fft_sample_count") != domain.analyzed_samples
+                or Fraction(str(rate)) != domain.sampling_rate_hz):
+            raise ValueError(f"{path.name}: FullFFT sampling rate or sample count conflicts with spectral eligibility.")
     low, high = float(domain.applied_filter.applied_high_pass_hz), float(domain.applied_filter.applied_low_pass_hz)
     if np.any((frequencies <= 0) | (frequencies >= float(domain.nyquist_hz)) |
               (frequencies < low) | (frequencies > high)):
@@ -149,14 +159,17 @@ def _responses(path, regions, noise):
         numerator = data[:, np.searchsorted(bins, profile_bins)]
         flanks = np.sort(data[:, np.searchsorted(bins, profile_bins[:, :, None] + offsets)], axis=-1)
         retained = flanks[..., int(noise.drop_low):flanks.shape[-1] - int(noise.drop_high)]
-        noise_mean = retained.mean(axis=-1)
+        # Summing identical bins can shift the mean one ULP and turn a tie
+        # against SNR = 1 into a positive Wilcoxon rank.
+        flat = retained[..., 0] == retained[..., -1]
+        noise_mean = np.where(flat, retained[..., 0], retained.mean(axis=-1))
         if not np.isfinite(numerator).all() or not np.isfinite(noise_mean).all() or (noise_mean <= 0).any():
             raise ValueError(f"{path.name}: incomplete data or zero noise for {region.name}.")
         profile = (numerator / noise_mean).mean(axis=(0, 1))
         target_snr = profile[center]
         if noise.rank_metric == "local_z":
             sd = retained.std(axis=-1, ddof=1)
-            if np.any(retained[..., 0] == retained[..., -1]) or not np.isfinite(sd).all() or np.any(sd <= 0):
+            if np.any(flat) or not np.isfinite(sd).all() or np.any(sd <= 0):
                 raise ValueError(f"{path.name}: local Z requires a positive sample standard deviation for {region.name}.")
             profile = ((numerator - noise_mean) / sd).mean(axis=0).mean(axis=0)
         target = profile[center]
@@ -217,8 +230,11 @@ def export_regional_snr(project_root, regions, noise):
     source_presets = {}
     for record in index.workbooks:
         source = record.path.relative_to(root).as_posix()
-        with xlsx_read_cache_scope():
-            measured, preset = _responses(record.path, regions, noise)
+        try:
+            with xlsx_read_cache_scope(), np.errstate(over="raise", invalid="raise", divide="raise"):
+                measured, preset = _responses(record.path, regions, noise)
+        except FloatingPointError as exc:
+            raise ValueError(f"{record.path.name}: invalid regional response ({exc}).") from exc
         if preset is not None:
             source_presets[source] = preset
         for row in measured:

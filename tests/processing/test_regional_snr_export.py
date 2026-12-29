@@ -38,6 +38,19 @@ def test_average_electrode_ratios_before_group_statistics_and_preserve_inputs(tm
     assert json.loads((report/"method.json").read_text())["noise"]["first"] == 2
 
 
+def test_flat_noise_is_exactly_neutral_without_rounding_small_responses(tmp_path):
+    data = np.full((2, 65), 0.1)
+    data[1, 26] = 0.1000000000000002
+    for i in range(8):
+        _workbook(tmp_path, f"P{i:02}", data)
+    regions = [Region("Flat", ("P7",), (26,)), Region("Small", ("P8",), (26,))]
+    report = export_regional_snr(tmp_path, regions, Noise(first=2, last=5, rank_radius=1))
+    group = pd.read_csv(report / "group.csv", float_precision="round_trip").set_index("region")
+    assert group.loc["Flat", ["median", "wilcoxon_v", "p_greater", "highest_snr"]].tolist() == [1, 0, 1, 0]
+    assert group.loc["Small", "median"] > 1
+    assert group.loc["Small", ["wilcoxon_v", "p_greater", "highest_snr"]].tolist() == [36, 1/256, 8]
+
+
 def test_seventh_image_responses_require_contiguous_noise_bins(tmp_path):
     amplitudes = np.ones((2, 80))
     amplitudes[:, 36] = 4.0
@@ -110,6 +123,11 @@ def test_equal_highest_retained_z_is_not_detected(tmp_path):
     (Region("X",("P7",),(12.,)), Noise(1,1,True,True,1), "no comparison bins"),
     (Region("X",("P7",),(22.,)), replace(Noise(), rank_metric="unknown"), "Choose SNR or local Z"),
     (Region("X",("P7",),(22.,)), replace(Noise(), rank_skip=10), "smaller than the ranking radius"),
+    (Region("X",("P7",),(True,)), Noise(), "positive frequencies"),
+    (Region("X",("P7",),(22.,)), replace(Noise(), last=3.5), "integer"),
+    (Region("X",("P7",),(22.,)), replace(Noise(), rank_skip=True), "integer"),
+    (Region("X",("P7",),(22.,)), replace(Noise(), drop_high=2), "boolean"),
+    (Region("X",("P7",),(22.,)), replace(Noise(), rank_drop_high="False"), "boolean"),
     (Region("X",("P7",),(22.,)), Noise(1,1,False,True,1,"local_z"), "at least two"),
     (Region("X",("P7",),(22.,)), BARNES_ARTICLE_NOISE, "positive sample standard deviation"),
 ])
@@ -118,6 +136,15 @@ def test_invalid_export_leaves_no_report(tmp_path, region, noise, message):
     with pytest.raises(ValueError, match=message):
         export_regional_snr(tmp_path, [region], noise)
     assert not (tmp_path/"Regional SNR").exists()
+
+
+def test_overflow_does_not_publish_infinite_snr(tmp_path):
+    data = np.full((2, 65), 1.e-120)
+    data[0, 26] = 1.e200
+    _workbook(tmp_path, "P01", data)
+    with pytest.raises(ValueError, match="invalid regional response"):
+        export_regional_snr(tmp_path, [Region("X", ("P7",), (26,))], Noise())
+    assert not (tmp_path / "Regional SNR").exists()
 
 
 def test_trial_project_requires_complete_receipt(tmp_path):
@@ -170,3 +197,8 @@ def test_native_noise_and_ranking_bins_must_also_fit_the_applied_filters(monkeyp
     for frequency, message in ((51., "passband"), (0., "passband"), (40.4, "notch")):
         with pytest.raises(ValueError, match=message):
             check(path, meta, np.array([2., frequency]))
+    sampling = dict(sampling_frequency_hz=256., fft_sample_count=30720)
+    assert "Verified" in check(path, {**meta, **sampling}, np.array([2.]))
+    for rate, count in ((200., 30720), (256., 30721), (512., 61440)):
+        with pytest.raises(ValueError, match="sampling rate or sample count"):
+            check(path, dict(meta, sampling_frequency_hz=rate, fft_sample_count=count), np.array([2.]))

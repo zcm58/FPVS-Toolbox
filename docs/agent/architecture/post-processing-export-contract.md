@@ -805,4 +805,6 @@ an intervening metadata write.
 
 Individual ranking can use local SNR or local Z with sample standard deviation. Users can omit adjacent ranking bins and discard the largest remaining competitor. Group summaries always use regional SNR. Native exports validate every requested target, noise and ranking bin against the realized passband and notches. Historical spreadsheets without usable filter provenance carry that limitation in each response.
 
+FullFFT sample counts and rates must agree with the saved Spectral Eligibility table. The mean of identical retained noise bins is their common value. This keeps a matching target at exactly SNR 1 for the signed-rank test without rounding nearby responses. Flat noise cannot support local Z.
+
 The export saves participant responses, group statistics and method settings under `Regional SNR` in the active project. Trial-mapped projects require a completed processing receipt with matching saved settings, native results and digests. Missing electrodes, incomplete windows, zero noise and ambiguous input spectra stop the export before publication. Historical FullFFT labels must describe a uniform grid from zero within four-decimal rounding, so a missing column cannot shift the neighboring bins.
