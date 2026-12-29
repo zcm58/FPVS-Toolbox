@@ -32,6 +32,14 @@ def _check_run_summary(summary: dict, spec: dict, attempts: list[dict], problems
     for key, value in expected.items():
         if summary.get(key) != value:
             problems.append(f"Studio run_summary.json disagrees with runspec.json on {key}.")
+    if summary.get("aborted", False) is not False:
+        problems.append("Studio run_summary.json does not confirm uninterrupted playback.")
+    if "completed_frames" in summary:
+        frames = summary["completed_frames"]
+        total = spec.get("display", {}).get("total_frames", frames)
+        if (type(frames) is not int or type(total) is not int or frames != total
+                or frames <= spec["trigger_events"][-1]["frame_index"]):
+            problems.append("Studio run_summary.json does not cover the compiled run.")
     rows = summary["trigger_log"]
     if not isinstance(rows, list):
         raise ValueError("Expected a trigger log in Studio run_summary.json.")
@@ -42,7 +50,7 @@ def _check_run_summary(summary: dict, spec: dict, attempts: list[dict], problems
     for index, (row, attempt) in enumerate(zip(rows, attempts)):
         csv_time = float(attempt["time_s"]) if attempt["time_s"] else None
         if (any(str(row[key]) != attempt[key] for key in keys)
-                or csv_time != row.get("time_s")):
+                or isinstance(row.get("time_s"), bool) or csv_time != row.get("time_s")):
             problems.append(f"Studio trigger_log.csv row {index + 1} disagrees with run_summary.json.")
             break
 
@@ -87,6 +95,59 @@ def _check_run_companions(
     return evidence
 
 
+def _check_stimulus_markers(spec: dict, plan: list, start: int, mode: str) -> None:
+    """Check the schedule against the independently compiled stimulus sequence."""
+    condition = spec["condition"]
+    # Scene targets can be scheduled without emitting any target markers.
+    if (mode == "standard" and condition.get("stimulus_modality") == "scene"
+            and spec.get("scene_stream") and not spec.get("stimulus_sequence") and len(plan) == start + 1):
+        return
+    if "total_oddball_cycles" in condition:
+        count = condition["total_oddball_cycles"]
+        if type(count) is not int or count != sum(row["label"] == "oddball_onset" for row in plan):
+            raise ValueError("Studio's marker count disagrees with the compiled oddball count.")
+    if mode == "standard" and "stimulus_sequence" not in spec:
+        return
+    stimuli = spec["stimulus_sequence"]
+    if not isinstance(stimuli, list) or not stimuli:
+        raise ValueError("Expected a nonempty Studio stimulus sequence.")
+    total = condition.get("total_stimuli", len(stimuli))
+    if type(total) is not int or total != len(stimuli):
+        raise ValueError("Studio's stimulus sequence disagrees with its compiled length.")
+    display = spec.get("display", {})
+    if not isinstance(display, dict):
+        raise ValueError("Invalid Studio display settings.")
+    regular = not (spec.get("detection") or spec.get("attentional_blink") or spec.get("scene_stream"))
+    period = condition.get("oddball_every_n") if regular else None
+    if period is not None and (type(period) is not int or period <= 1):
+        raise ValueError("Invalid Studio oddball cadence.")
+    step = display.get("frames_per_stimulus") if regular else None
+    if step is not None:
+        if type(step) is not int or step <= 0:
+            raise ValueError("Invalid Studio frames per stimulus.")
+        frames = display.get("total_frames", total * step)
+        if type(frames) is not int or frames != total * step:
+            raise ValueError("Studio's display length disagrees with its stimulus count.")
+    previous = -1
+    cursor = start
+    for index, stimulus in enumerate(stimuli):
+        role, frame = stimulus["role"], stimulus["on_start_frame"]
+        if (role not in ("base", "oddball") or (not index and role != "base")
+                or type(frame) is not int or frame <= previous or (step and frame != index * step)):
+            raise ValueError("Invalid role or onset in Studio's stimulus sequence.")
+        previous = frame
+        if period and (role == "oddball") != ((index + 1) % period == 0):
+            raise ValueError("Studio's stimulus sequence disagrees with its oddball cadence.")
+        if index and mode == "standard" and role == "base":
+            continue
+        label = "condition_start" if not index else f"{role}_onset"
+        if cursor == len(plan) or (plan[cursor]["label"], plan[cursor]["frame_index"]) != (label, frame):
+            raise ValueError("Studio marker disagrees with the compiled stimulus.")
+        cursor += 1
+    if cursor != len(plan):
+        raise ValueError("Studio scheduled a marker without a matching stimulus.")
+
+
 def compare_studio_markers(
     events: Sequence[MffDinEvent | AntCntEvent],
     run_dir: Path,
@@ -112,10 +173,8 @@ def compare_studio_markers(
     mode = spec.get("marker_mode", "standard")
     if mode not in ("standard", "every_image"):
         raise ValueError("Unsupported Studio marker mode.")
-    stimuli = spec.get("stimulus_sequence") if mode == "every_image" else None
-    if mode == "every_image" and (not isinstance(stimuli, list) or len(stimuli) != len(plan) - start):
-        raise ValueError("Every image requires one Studio marker per stimulus.")
     roles = {}
+    codes = {}
     previous_frame = None
     for index, entry in enumerate(plan):
         code, label, frame = entry["code"], entry["label"], entry["frame_index"]
@@ -127,14 +186,7 @@ def compare_studio_markers(
             raise ValueError("The FPVS schedule needs one condition start on frame zero.")
         if previous_frame is not None and frame <= previous_frame:
             raise ValueError("Studio marker frames must increase.")
-        if stimuli is not None and index >= start:
-            stimulus = stimuli[index - start]
-            role = "oddball" if label == "oddball_onset" else "base"
-            if (label not in ("condition_start", "base_onset", "oddball_onset")
-                    or type(stimulus["on_start_frame"]) is not int or stimulus["on_start_frame"] != frame
-                    or stimulus["role"] != role):
-                raise ValueError("Studio image marker disagrees with the compiled stimulus.")
-        elif index > start and label != "oddball_onset":
+        if mode == "standard" and index > start and label != "oddball_onset":
             raise ValueError(f"Unsupported marker role in the selected FPVS run: {label!r}")
         if index == start and "trigger_code" in condition:
             if type(condition["trigger_code"]) is not int or code != condition["trigger_code"]:
@@ -142,6 +194,9 @@ def compare_studio_markers(
         previous_frame = frame
         if roles.setdefault(code, label) != label:
             raise ValueError(f"Studio uses code {code} for multiple roles in this condition.")
+        if codes.setdefault(label, code) != code:
+            raise ValueError(f"Studio uses multiple codes for {label} in this condition.")
+    _check_stimulus_markers(spec, plan, start, mode)
     with (run_dir / "trigger_log.csv").open(encoding="utf-8-sig", newline="") as stream:
         log = csv.DictReader(stream, strict=True)
         required = {"trigger_index", "frame_index", "time_s", "label", "code", "backend_name", "status"}

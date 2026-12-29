@@ -157,11 +157,14 @@ onsets, including reversals within one MFF sample, prevent an ordered match.
 An optional fixation marker occurs before the playback clock starts. It must
 precede frame zero by the compiled fixation length. Keep its sample and verify
 its code, leaving both callback time and elapsed-time difference null. In
-Every image mode the condition start marks the first base image. Check each
-remaining base and oddball marker against its stimulus role and frame.
+Every image mode the condition start marks the first base image. Both modes
+check the available stimulus list, declared oddball count and one code per
+role. Regular FPVS onsets must agree with the compiled frame spacing and
+oddball period. A scene with marker output only at its start can still be
+compared on that single event.
 
 When `run_summary.json` is present, Toolbox cross-checks its project and run
-identity, condition, and logged attempts (including callback times) with
+identity, condition, playback completion and logged attempts (including callback times) with
 `runspec.json` and `trigger_log.csv`. Available runtime metadata must identify
 the same output. The summary and the separate metadata file must agree on
 recording settings when both supply them. `run_summary_checked` reports whether

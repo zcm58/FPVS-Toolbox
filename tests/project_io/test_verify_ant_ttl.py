@@ -38,6 +38,34 @@ def test_second_condition_csv_from_studio_export_keeps_its_session_indices(tmp_p
             for row in comparison["aligned_markers"]] == [(3, 1, 9), (4, 55, 350), (5, 55, 777)]
 
 
+@pytest.mark.parametrize("field", ["frames_per_stimulus", "total_frames"])
+def test_native_cnt_requires_the_compiled_display_grid(tmp_path, field):
+    source = Path(__file__).resolve().parents[1] / "fixtures" / "ant_cnt" / "studio_playback"
+    spec = json.loads((source / "runspec.json").read_text(encoding="utf-8"))
+    spec["display"][field] -= 1
+    (tmp_path / "runspec.json").write_text(json.dumps(spec), encoding="utf-8")
+    copyfile(source / "trigger_log.csv", tmp_path / "trigger_log.csv")
+    assert main([str(source / "studio-native.cnt"), "--studio-run", str(tmp_path)]) == 2
+
+
+def test_scene_without_target_markers_can_match_its_single_onset(tmp_path, capsys):
+    path = write_ant_fixture(tmp_path / "scene.cnt", [("1", 20)])
+    spec = {
+        "run_id": "scene-1", "condition": {
+            "condition_id": "color", "name": "Color", "total_oddball_cycles": 40, "stimulus_modality": "scene",
+        },
+        "scene_stream": {"target_id": "target"}, "stimulus_sequence": [],
+        "trigger_events": [{"code": 1, "frame_index": 0, "label": "condition_start"}],
+    }
+    (tmp_path / "runspec.json").write_text(json.dumps(spec), encoding="utf-8")
+    (tmp_path / "trigger_log.csv").write_text(
+        "trigger_index,frame_index,time_s,code,label,backend_name,status\n"
+        "0,0,0,1,condition_start,ant_mylab_ttl,sent\n", encoding="utf-8",
+    )
+    assert main([str(path), "--studio-run", str(tmp_path)]) == 0
+    assert json.loads(capsys.readouterr().out)["comparison"]["status"] == "ordered_marker_match"
+
+
 def _write_run(path, *, backend="ant_mylab_ttl", status="sent", times=(1.5, 1.7, 1.9), indices=(0, 1, 2)):
     plan = [
         {"code": 1, "label": "condition_start", "frame_index": 0},
@@ -235,10 +263,16 @@ def test_correct_words_with_reversed_time_cannot_match(tmp_path, capsys, samples
     assert "aligned_markers" not in report["comparison"]
 
 
-@pytest.mark.parametrize("change", ["match", "visit", "log_clock", "short_log", "recording"])
+@pytest.mark.parametrize("change", [
+    "match", "visit", "log_clock", "short_log", "recording", "bool_time", "aborted", "partial",
+])
 def test_companion_summary_binds_log_and_plan_to_same_studio_run(tmp_path, capsys, change):
     path = write_ant_fixture(tmp_path / "faces.cnt", [("1", 20), ("55", 220), ("55", 420)])
-    _write_run(tmp_path)
+    _write_run(tmp_path, times=(0, 0.2, 0.4))
+    spec_path = tmp_path / "runspec.json"
+    spec = json.loads(spec_path.read_text(encoding="utf-8"))
+    spec["display"] = {"total_frames": 30}
+    spec_path.write_text(json.dumps(spec), encoding="utf-8")
     with (tmp_path / "trigger_log.csv").open(encoding="utf-8", newline="") as stream:
         attempts = list(csv.DictReader(stream))
     for attempt in attempts:
@@ -248,6 +282,8 @@ def test_companion_summary_binds_log_and_plan_to_same_studio_run(tmp_path, capsy
     metadata = {"recording": {"effective_backend": "ant_mylab_ttl", "ant_sampling_rate_hz": 1000}}
     if change == "log_clock":
         attempts[-1]["time_s"] += 0.01
+    if change == "bool_time":
+        attempts[0]["time_s"] = False
     if change == "short_log":
         attempts.pop()
     if change == "recording":
@@ -257,6 +293,7 @@ def test_companion_summary_binds_log_and_plan_to_same_studio_run(tmp_path, capsy
     (tmp_path / "run_summary.json").write_text(json.dumps({
         "run_id": "faces-2" if change == "visit" else "faces-1", "condition_id": "faces",
         "condition_name": "Faces", "trigger_log": attempts, "runtime_metadata": metadata,
+        "aborted": change == "aborted", "completed_frames": 29 if change == "partial" else 30,
     }), encoding="utf-8")
     assert main([str(path), "--studio-run", str(tmp_path)]) == int(change != "match")
     result = json.loads(capsys.readouterr().out)["comparison"]
@@ -265,6 +302,33 @@ def test_companion_summary_binds_log_and_plan_to_same_studio_run(tmp_path, capsy
     assert ("aligned_markers" in result) == (change == "match")
     if change != "match":
         assert any("run_summary.json" in problem for problem in result["differences"])
+
+
+@pytest.mark.parametrize("change", ["match", "missing", "shift", "count", "code", "cadence"])
+def test_standard_markers_must_cover_the_compiled_oddballs(tmp_path, capsys, change):
+    path = write_ant_fixture(tmp_path / "faces.cnt", [("1", 20), ("55", 220), ("55", 420)])
+    _write_run(tmp_path)
+    spec_path = tmp_path / "runspec.json"
+    spec = json.loads(spec_path.read_text(encoding="utf-8"))
+    spec["condition"].update(total_oddball_cycles=2, oddball_every_n=3, total_stimuli=6)
+    stimuli = [{"role": role, "on_start_frame": frame}
+               for role, frame in zip(("base", "base", "oddball") * 2, (0, 6, 12, 16, 20, 24))]
+    spec["stimulus_sequence"] = stimuli
+    if change == "missing":
+        spec["condition"].update(total_oddball_cycles=3, total_stimuli=9)
+        stimuli.extend({**row, "on_start_frame": row["on_start_frame"] + 30} for row in stimuli[:3])
+    if change == "shift":
+        stimuli[2]["on_start_frame"] += 1
+    if change == "count":
+        spec["condition"]["total_oddball_cycles"] += 1
+    if change == "code":
+        spec["trigger_events"][-1]["code"] = 56
+    if change == "cadence":
+        spec["condition"]["oddball_every_n"] = 4
+    spec_path.write_text(json.dumps(spec), encoding="utf-8")
+    assert main([str(path), "--studio-run", str(tmp_path)]) == (0 if change == "match" else 2)
+    if change != "match":
+        assert not capsys.readouterr().out
 
 
 @pytest.mark.parametrize("change", [
