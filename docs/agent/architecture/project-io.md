@@ -567,10 +567,12 @@ Older handoffs may omit these fields.
 A continuation can start above presentation one. Repeated presentations
 remain consecutive within each condition. Before matching the EEG, follow
 the retained parent visits and check the participant, visit order, protocol,
-remaining runs and retry numbers. Compare known seeds, full marker plans,
-code maps and counts across gaps in the snapshots. An explicitly unstarted
-occurrence consumes no attempt. A missing ancestor leaves the earlier
-history unknown.
+remaining runs, known seeds and retry numbers. Two continuations claiming the same
+parent block matching on both branches. Compare a surviving marker schedule
+with the counts and codes in earlier receipts, even if an intermediate
+visit retains only the link. Keep attempt numbers unknown across that gap.
+An explicitly unstarted occurrence consumes no attempt. A missing ancestor
+leaves the earlier history unknown.
 
 At preflight, compare the condition starts in each reviewed recording with
 that visit's captured order, including repeated and unselected runs. Use the

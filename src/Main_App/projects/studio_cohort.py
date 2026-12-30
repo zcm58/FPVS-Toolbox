@@ -463,7 +463,7 @@ def _accepted_project_id(previous, imported, root):
     raise ValueError("Restore the accepted Studio study export before reviewing a different handoff.")
 
 
-def _retry_plan(run: Mapping) -> dict:
+def _retry_plan(run: Mapping, conflict: str) -> dict:
     """Only immutable observations. Playback and sender attempts belong to each visit."""
     plan = {k: run[k] for k in ("run_id", "condition_id", "condition_name", "presentation_number",
                                 "random_seed", "randomization", "display", "pre_stream_fixation_frames")
@@ -475,13 +475,15 @@ def _retry_plan(run: Mapping) -> dict:
         plan["analysis_markers"] = run["planned_markers"]
         if not isinstance(full.get("planned_markers"), list):
             raise ValueError("Missing full Studio continuation marker plan.")
-    if "planned_markers" in full:
-        plan["planned_markers"] = full["planned_markers"]
     # A receipt can survive a missing prelaunch snapshot. Empty historical
     # summaries establish neither a marker count nor a code map.
     mapping = full.get("code_map")
-    if "planned_event_count" in full and (full["planned_event_count"] or mapping):
-        plan["planned_event_count"] = full["planned_event_count"]
+    if "planned_event_count" in full:
+        count = full["planned_event_count"]
+        if type(count) is not int or count < 0:
+            raise ValueError(conflict)
+        if count or mapping:
+            plan["planned_event_count"] = count
     if mapping:
         if not isinstance(mapping, list) or any(
             not isinstance(m, Mapping) or not isinstance(m.get("label"), str) or type(m.get("code")) is not int
@@ -493,6 +495,23 @@ def _retry_plan(run: Mapping) -> dict:
         }
         if len(plan["code_map"]) != len(mapping):
             raise ValueError("Duplicate role in the retained Studio marker map.")
+    # A schedule and a receipt can survive in different visits. Compare their
+    # shared facts here only, without backfilling either exported record.
+    if "planned_markers" in full:
+        markers = full["planned_markers"]
+        if not isinstance(markers, list) or plan.get("planned_event_count", len(markers)) != len(markers):
+            raise ValueError(conflict)
+        codes: dict[str, int] = {}
+        for marker in markers:
+            if (not isinstance(marker, list) or len(marker) != 3 or type(marker[0]) is not int
+                    or type(marker[1]) is not int or not isinstance(marker[2], str)):
+                raise ValueError(conflict)
+            _, code, label = marker
+            if codes.setdefault(label, code) != code:
+                raise ValueError(conflict)
+        if plan.get("code_map", codes) != codes:
+            raise ValueError(conflict)
+        plan.update(planned_markers=markers, planned_event_count=len(markers), code_map=codes)
     return plan
 
 
@@ -501,7 +520,7 @@ def _same_retry_plan(previous: Mapping, current: Mapping) -> bool:
         left, right = previous[key], current[key]
         if type(left) is not type(right) or left != right:
             return False
-        if key in ("planned_markers", "analysis_markers"):
+        if key == "analysis_markers":
             # Compare directly on long plans, but never equate True with code 1.
             if not isinstance(left, list) or any(
                 not isinstance(m, list) or len(m) != 3 or type(m[0]) is not int
@@ -509,20 +528,23 @@ def _same_retry_plan(previous: Mapping, current: Mapping) -> bool:
                 for markers in (left, right) for m in markers
             ):
                 return False
-        elif isinstance(left, (dict, list)) and key != "code_map":
+        elif isinstance(left, (dict, list)) and key not in ("code_map", "planned_markers"):
             if _canonical_bytes(left) != _canonical_bytes(right):
                 return False
     return True
 
 
-def _check_continuation(visit: Mapping, executions: Mapping) -> None:
+def _check_continuation(visit: Mapping, executions: Mapping, parents: Mapping, successors: Counter) -> None:
     """Verify the retained restart chain without inferring missing history."""
     child_id = visit["visit_id"]
     seen = {child_id}
     protocol = visit.get("protocol_version_id")
     retained = {}
     next_attempts = {}
-    while parent_id := studio_continuation_parent(visit.get("session_id")):
+    runs = visit["runs"]
+    while parent_id := parents.get(visit["visit_id"]):
+        if successors[parent_id] > 1:
+            raise ValueError(f"Studio visit {parent_id} has multiple continuations.")
         parent = executions.get(parent_id)
         if parent is None:
             return
@@ -537,12 +559,17 @@ def _check_continuation(visit: Mapping, executions: Mapping) -> None:
         protocol = protocol or parent.get("protocol_version_id")
         session = parent.get("session_id")
         original = isinstance(session, str) and session and not session.startswith(("continuation-", "recovery-"))
-        prior, runs = parent["runs"], visit["runs"]
-        if prior and runs:
+        prior = parent["runs"]
+        if not prior:
+            # A history-only visit can hide completed runs or another attempt.
+            # Keep the known suffix for comparison, never infer its attempt count.
+            next_attempts.clear()
+        else:
+            adjacent = bool(visit["runs"])
             offset = len(prior) - len(runs)
             if (offset < 0 or any(not isinstance(r, dict) for r in prior)
-                    or any(r.get(k) not in (None, "completed") for r in prior[:offset]
-                           for k in ("state", "completion_status"))):
+                    or (adjacent and any(r.get(k) not in (None, "completed") for r in prior[:offset]
+                                         for k in ("state", "completion_status")))):
                 raise ValueError(conflict)
             # A continuation is a suffix. Positions from the end stay fixed
             # even if a middle visit lacks the original schedule.
@@ -550,7 +577,7 @@ def _check_continuation(visit: Mapping, executions: Mapping) -> None:
                 earlier = prior[index]
                 attempt = earlier.get("attempt_number")
                 status = earlier.get("completion_status")
-                following = next_attempts.pop(index, retry.get("attempt_number"))
+                following = next_attempts.pop(index, retry.get("attempt_number")) if adjacent else None
                 if status == "completed":
                     raise ValueError(conflict)
                 if status == "not_started":
@@ -563,11 +590,12 @@ def _check_continuation(visit: Mapping, executions: Mapping) -> None:
                     or (following is not None and following != attempt + 1)
                 ):
                     raise ValueError(conflict)
-                previous = _retry_plan(earlier)
-                current = retained.get(index) or _retry_plan(retry)
+                previous = _retry_plan(earlier, conflict)
+                current = retained.get(index) or _retry_plan(retry, conflict)
                 if not _same_retry_plan(previous, current):
                     raise ValueError(conflict)
                 retained[index] = previous | current
+            runs = prior
         visit = parent
 
 
@@ -597,6 +625,9 @@ def review_study(imported, folder: Path, existing=None, *, hardware: str | None 
             raise ValueError("This handoff predates or conflicts with the accepted roster. Export the latest study.")
     visits = source["visits"]
     executions = {v["execution_id"]: v for v in visits if v.get("execution_id")}
+    parents = {key: parent for key, v in executions.items()
+               if (parent := studio_continuation_parent(v.get("session_id")))}
+    successors = Counter(parents.values())
     files, unreadable, signal_ids, rates = _recording_inventory(folder, visits)
     signal_counts = Counter(signal_ids.values())
     by_pid: dict[str, list[str]] = {}
@@ -641,7 +672,7 @@ def review_study(imported, folder: Path, existing=None, *, hardware: str | None 
             reason = "Unsupported participant identifier"
         else:
             try:
-                _check_continuation(visit, executions)
+                _check_continuation(visit, executions, parents, successors)
                 setup_id = visit["setup_id"]
                 method_key = setup_id, platform
                 if method_key not in methods:

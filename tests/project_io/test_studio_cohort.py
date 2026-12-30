@@ -1810,7 +1810,24 @@ def test_continuation_checks_known_parent_visits_before_recording_assignment(tmp
         assert row.status == "exception" and "conflicts with parent" in row.problem
 
 
-@pytest.mark.parametrize("change", [None, "seed", "plan", "boolean", "protocol", "count", "code", "image count"])
+@pytest.mark.parametrize("keep_parent", [True, False])
+def test_competing_restarts_block_both_branches_before_matching(tmp_path, keep_parent):
+    source = make_source()
+    parent, child, sibling = source["visits"]
+    parent.update(visit_id="a" * 32, execution_id="a" * 32, state="aborted", issues=["incomplete"])
+    parent["runs"][0]["state"] = "aborted"
+    for i, visit in enumerate((child, sibling), 2):
+        visit.update(participant_number="001", participant_session_number=i,
+                     session_id=f"continuation-{parent['visit_id']}-{str(i) * 32}")
+        visit["runs"][0]["run_id"] = parent["runs"][0]["run_id"]
+    if not keep_parent:
+        source["visits"].remove(parent)
+    review = review_study(write_source(tmp_path, source), tmp_path)
+    assert all(row.status == "exception" and "multiple continuations" in row.problem for row in review.rows[-2:])
+
+
+@pytest.mark.parametrize("change", [None, "seed", "plan", "boolean", "protocol", "count", "code", "image count",
+                                     "receipt only", "receipt count", "receipt code", "gap", "gap seed"])
 def test_retries_compare_only_retained_plans_across_a_missing_snapshot(tmp_path, change):
     source = make_source()
     first, middle, last = source["visits"]
@@ -1846,9 +1863,26 @@ def test_retries_compare_only_retained_plans_across_a_missing_snapshot(tmp_path,
         prior["code_map"][0]["code"] += 1
     elif change == "image count":
         prior["image_marker_evidence"] = {"planned_event_count": 61}
+    elif change in ("receipt only", "receipt count", "receipt code"):
+        source["visits"].remove(first)
+        del last["runs"][0]["planned_event_count"], last["runs"][0]["code_map"]
+        if change == "receipt count":
+            prior["planned_event_count"] += 1
+        elif change == "receipt code":
+            prior["code_map"][0]["code"] += 1
+    elif change in ("gap", "gap seed"):
+        middle["runs"] = []
+        first["runs"][0].update(attempt_number=1, completion_status="interrupted")
+        last["runs"][0]["attempt_number"] = 3
+        if change == "gap seed":
+            first["runs"][0]["random_seed"] += 1
     review = review_study(write_source(tmp_path, source), tmp_path)
     row = review.rows[-1]
-    if change is None:
+    if change == "receipt only":
+        assert not row.problem and "code_map" not in row.visit["runs"][0]
+    elif change == "gap":
+        assert not row.problem and not review.rows[1].visit["runs"]
+    elif change is None:
         assert not row.problem
         assert "planned_markers" not in review.rows[1].visit["runs"][0]
     else:
