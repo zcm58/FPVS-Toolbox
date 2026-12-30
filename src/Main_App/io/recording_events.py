@@ -9,7 +9,7 @@ physical stimulus timing.
 from __future__ import annotations
 
 from dataclasses import dataclass, replace
-from decimal import Decimal, ROUND_HALF_UP
+from decimal import Context, Decimal, ROUND_HALF_UP
 from itertools import chain
 import math
 from numbers import Integral, Real
@@ -179,16 +179,17 @@ def decode_sample_status(
 def _annotation_sample(
     annotation: RecordingAnnotation,
     *,
-    rate: float,
+    rate: Decimal,
+    clock: Context,
     origin: int,
     count: int,
 ) -> tuple[int, float]:
     # Decimal text avoids manufacturing off-grid residuals from float products.
     onset = Decimal(str(annotation.onset_seconds))
-    sample_position = onset * Decimal(str(rate))
-    rounded = sample_position.to_integral_value(rounding=ROUND_HALF_UP)
-    residual_samples = sample_position - rounded
-    if abs(residual_samples) > NATIVE_SAMPLE_TOLERANCE:
+    sample_position = clock.multiply(onset, rate)
+    rounded = sample_position.to_integral_value(rounding=ROUND_HALF_UP, context=clock)
+    residual_samples = clock.subtract(sample_position, rounded)
+    if residual_samples.copy_abs() > NATIVE_SAMPLE_TOLERANCE:
         raise RecordingEventError(
             f"Annotation {annotation.source_id!r} is off the native sample grid; "
             "rounding or quantizing recorded marker times is not permitted."
@@ -196,10 +197,11 @@ def _annotation_sample(
     relative_sample = int(rounded)
     if onset < 0 or not 0 <= relative_sample < count:
         raise RecordingEventError(f"Annotation {annotation.source_id!r} is outside the recording bounds.")
-    end_sample = (onset + Decimal(str(annotation.duration_seconds))) * Decimal(str(rate))
-    if end_sample - count > NATIVE_SAMPLE_TOLERANCE:
-        raise RecordingEventError(f"Annotation {annotation.source_id!r} duration exceeds the recording bounds.")
-    return origin + relative_sample, float(residual_samples / Decimal(str(rate)))
+    if annotation.duration_seconds:
+        end = clock.add(onset, Decimal(str(annotation.duration_seconds)))
+        if clock.subtract(clock.multiply(end, rate), count) > NATIVE_SAMPLE_TOLERANCE:
+            raise RecordingEventError(f"Annotation {annotation.source_id!r} duration exceeds the recording bounds.")
+    return origin + relative_sample, float(clock.divide(residual_samples, rate))
 
 
 def decode_annotation_events(
@@ -242,6 +244,9 @@ def decode_annotation_events(
     previous_order = -1
     marker_samples: set[int] = set()
     events: list[CanonicalEvent] = []
+    # Keep the standard precision even if a caller changes its thread's decimal context.
+    clock = Context(prec=28)
+    native_rate = Decimal(str(rate))
     for annotation in retained:
         if not isinstance(annotation, RecordingAnnotation):
             raise RecordingEventError("Annotations must be RecordingAnnotation records.")
@@ -271,7 +276,7 @@ def decode_annotation_events(
             if label in declared_markers:
                 raise RecordingEventError(f"Marker annotation {label!r} has no explicit code mapping.")
             continue
-        sample, residual = _annotation_sample(annotation, rate=rate, origin=origin, count=count)
+        sample, residual = _annotation_sample(annotation, rate=native_rate, clock=clock, origin=origin, count=count)
         if sample in marker_samples:
             raise RecordingEventError("Annotation markers collide at one sample; source events cannot be collapsed.")
         marker_samples.add(sample)

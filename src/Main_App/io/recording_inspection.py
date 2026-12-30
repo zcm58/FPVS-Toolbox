@@ -7,7 +7,7 @@ physical timing, a source's raw-logging mode, or scientific processing.
 from __future__ import annotations
 
 from dataclasses import asdict, dataclass
-from decimal import Decimal
+from decimal import Context
 from fractions import Fraction
 import hashlib
 import json
@@ -51,6 +51,7 @@ class RecordingInspection:
 
     def summary(self) -> dict:
         """Detached path-free inspection evidence, never an analysis fingerprint."""
+        clock = Context(prec=28)
         result = {
             "schema_version": "recording_inspection_v1",
             "source_sha256": self.source.file_sha256,
@@ -61,7 +62,7 @@ class RecordingInspection:
             "acquisition": self.contract.identity,
             "channels": [
                 {"label": signal.label, "physical_dimension": signal.physical_dimension,
-                 "sampling_rate_hz": str(Decimal(signal.samples_per_record) / self.source.header.record_duration),
+                 "sampling_rate_hz": str(clock.divide(signal.samples_per_record, self.source.header.record_duration)),
                  "physical_minimum": str(signal.physical_minimum),
                  "physical_maximum": str(signal.physical_maximum),
                  "digital_minimum": signal.digital_minimum,
@@ -147,9 +148,9 @@ def inspect_eeg_recording(
         except UnicornUnitError as exc:
             issues.append(InspectionIssue("unit_contract", str(exc)))
     signals = {signal.label.casefold(): signal for signal in source.header.signals if not signal.is_annotation}
-    expected_rate = Decimal(str(capabilities.native_sfreq))
-    expected_samples = source.header.record_duration * expected_rate
-    if expected_samples != expected_samples.to_integral_value():
+    expected_rate = Fraction(str(capabilities.native_sfreq))
+    expected_samples = Fraction(source.header.record_duration) * expected_rate
+    if expected_samples.denominator != 1:
         issues.append(InspectionIssue("native_grid", "Record duration does not contain integral native samples."))
     for name, canonical in contract.source_to_canonical_items:
         signal = signals.get(name.casefold())
@@ -177,10 +178,11 @@ def inspect_eeg_recording(
                 registry.lookup("event_decoders", decoder, "1.0")
             rate = float(expected_rate)
             samples = int(expected_samples) * source.header.data_records
+            first_onset = Fraction(source.first_sample_onset)
             annotations = decode_annotation_events(
                 tuple(RecordingAnnotation(
                     item.source_id, item.source_order,
-                    float(Fraction(item.onset_seconds) - Fraction(source.first_sample_onset)),
+                    float(Fraction(item.onset_seconds) - first_onset),
                     float(item.duration_seconds or 0), item.text,
                 ) for item in source.annotations),
                 sfreq=rate, n_samples=samples, numeric_codes=numeric_annotations,

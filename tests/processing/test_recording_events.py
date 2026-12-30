@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import FrozenInstanceError, replace
+from decimal import Inexact, localcontext
 import json
 from pathlib import Path
 
@@ -179,6 +180,18 @@ def test_invalid_named_codes_fail_even_when_label_is_absent(code):
 def test_offgrid_ties_negative_onsets_and_out_of_bounds_are_rejected(onset):
     with pytest.raises(RecordingEventError):
         _decode([_annotation(0, onset, "55")])
+
+
+def test_native_annotation_grid_is_independent_of_callers_decimal_context():
+    with localcontext() as context:
+        context.prec = 2
+        context.traps[Inexact] = True
+        assert _decode([_annotation(0, 0.404, "55")]).events[0].sample == 101
+        with pytest.raises(RecordingEventError, match="off the native"):
+            _decode([_annotation(0, 0.404001, "55")])
+        with pytest.raises(RecordingEventError, match="duration exceeds"):
+            _decode([_annotation(0, 3.996, "55", 0.004001)])
+        assert not context.flags[Inexact]
 
 
 def test_numeric_tolerance_retains_residual_and_does_not_shift_native_sample():

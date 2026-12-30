@@ -397,6 +397,8 @@ the generic processing contract. Physical qualification questions remain in the
   alphabetical IDs. Marker events are sorted chronologically while original
   annotation storage order and descriptions are retained. Authority is explicit;
   dual-source conflicts, off-grid times and native-sample collisions fail.
+  Record clocks, inspection fingerprints and the 1e-7 sample tolerance for
+  annotation timestamps are independent of the caller's decimal precision.
 - Original units, including `?V`, remain unchanged in the format evidence.
   The explicit built-in Unicorn profile alone resolves the versioned
   `io.unicorn_units` interpretation described below. Valid file structure and

@@ -1,5 +1,5 @@
 from contextlib import contextmanager
-from decimal import Decimal, localcontext
+from decimal import Decimal, Inexact, localcontext
 import hashlib
 import os
 from pathlib import Path
@@ -121,6 +121,27 @@ def test_bdf_d_is_inspection_only_even_when_records_happen_to_be_contiguous(tmp_
     assert "BDF+D" in inspect_bdf_format(path).processing_blockers[0]
 
 
+def test_multiple_annotation_channels_keep_source_order_and_first_clock(tmp_path):
+    path = write_bdf(tmp_path / "channels.bdf", eeg_names=("BDF Annotations", "Fz"),
+                     samples_per_record=2, record_onsets=("0", "2"),
+                     signal_values={"Status": [[0, 55], [2, 3]]})
+    payload = bytearray(path.read_bytes())
+    # Only the second annotation channel reports the acquisition skip.
+    payload[-768:] = b"+2\x14BAD_ACQ_SKIP\x14\x00".ljust(768, b"\x00")
+    path.write_bytes(payload)
+
+    result = inspect_bdf_format(path, digital_channels=("Status",))
+    assert result.digital_signals == (("Status", (0, 55, 2, 3)),)
+    assert result.record_onsets == (Decimal(0), Decimal(2))
+    assert [(a.source_order, a.channel_index, a.is_timekeeping) for a in result.annotations] == [
+        (0, 0, True), (1, 3, False), (2, 0, True), (3, 3, False),
+    ]
+    assert result.processing_blockers == (
+        "BAD_ACQ_SKIP indicates missing samples. Use a continuous recording.",
+        "BDF+C record timestamps are not contiguous.",
+    )
+
+
 def test_annotation_only_markers_do_not_require_stim(tmp_path):
     path = write_bdf(tmp_path / "annotation_only.bdf", status=False,
                      annotations=((b"+0.004\x14" b"1\x14\x00",),))
@@ -182,6 +203,20 @@ def test_requested_channels_must_be_exact_and_unique(tmp_path):
     for names in (("stim",), ("Status", "Status")):
         with pytest.raises(BdfFormatError, match="missing or duplicated"):
             inspect_bdf_format(path, digital_channels=names)
+
+
+@pytest.mark.parametrize("variant", ["BDF", "BDF+C"])
+def test_record_clock_does_not_round_in_callers_decimal_context(tmp_path, variant):
+    onsets = tuple(f"0.{i * 4:03d}" for i in range(40))
+    path = write_bdf(tmp_path / "clock.bdf", variant=variant, record_duration="0.004",
+                     samples_per_record=1, record_onsets=onsets)
+    with localcontext() as context:
+        context.prec = 2
+        context.traps[Inexact] = True
+        result = inspect_bdf_format(path)
+        assert not context.flags[Inexact]
+    assert result.record_onsets == tuple(map(Decimal, onsets))
+    assert not result.processing_blockers
 
 
 def test_exact_high_precision_tal_continuity_does_not_depend_on_decimal_context(tmp_path):

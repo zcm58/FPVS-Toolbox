@@ -7,13 +7,14 @@ See the BDF+ specification and EDF+ sections 2.2.2-2.2.4.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from decimal import Decimal, InvalidOperation
+from decimal import Context, Decimal, InvalidOperation
 from fractions import Fraction
 import hashlib
 import math
 import os
 from pathlib import Path
 import re
+from struct import iter_unpack
 from typing import BinaryIO, Callable
 
 
@@ -380,17 +381,17 @@ def count_bdf_status_transitions(
     return transitions
 
 
-def _tal_annotations(payload: bytes, record: int, channel: int) -> list[BdfAnnotation]:
+def _tal_annotations(
+    payload: bytes, record: int, channel: int, *, order_offset: int = 0, first_channel: bool = True,
+) -> list[BdfAnnotation]:
     result = []
-    chunks = payload.split(b"\x00")
-    if chunks[-1]:
+    if not payload.endswith(b"\x00"):
         raise BdfFormatError("Unterminated BDF+ annotation list.")
-    padding = False
-    for tal_index, tal in enumerate(chunks[:-1]):
-        if not tal:
-            padding = True
-            continue
-        if padding or not tal.endswith(b"\x14"):
+    content = payload.rstrip(b"\x00")
+    if not content:
+        return result
+    for tal_index, tal in enumerate(content.split(b"\x00")):
+        if not tal.endswith(b"\x14"):
             raise BdfFormatError("Malformed BDF+ annotation padding or terminator.")
         parts = tal.split(b"\x14")
         timestamp = parts[0].split(b"\x15")
@@ -411,18 +412,15 @@ def _tal_annotations(payload: bytes, record: int, channel: int) -> list[BdfAnnot
                 raise BdfFormatError("Forbidden control character in BDF+ annotation.")
             result.append(BdfAnnotation(
                 f"record:{record}/channel:{channel}/tal:{tal_index}/text:{text_index}",
-                len(result), record, channel, onset, duration, description,
-                tal_index == 0 and text_index == 0 and not description,
+                order_offset + len(result), record, channel, onset, duration, description,
+                first_channel and tal_index == 0 and text_index == 0 and not description,
             ))
     return result
 
 
 def _signed_24(payload: bytes) -> list[int]:
-    values = []
-    for i in range(0, len(payload), 3):
-        value = int.from_bytes(payload[i:i + 3], "little", signed=False)
-        values.append(value - 16777216 if value & 8388608 else value)
-    return values
+    # The high byte is signed, so shifting it sign-extends the packed value.
+    return [low | (high << 16) for low, high in iter_unpack("<Hb", payload)]
 
 
 def inspect_bdf_format(
@@ -448,7 +446,8 @@ def inspect_bdf_format(
         if _file_identity(opened) != _file_identity(before):
             raise BdfFormatError("BDF source was replaced before inspection.")
         header, header_bytes = _read_header(stream)
-        if before.st_size != header.header_bytes + header.data_records * header.record_bytes:
+        record_bytes = header.record_bytes
+        if before.st_size != header.header_bytes + header.data_records * record_bytes:
             raise BdfFormatError("BDF record count/file size mismatch or truncated samples.")
         digest.update(header_bytes)
         selected = {name: [] for name in digital_channels}
@@ -459,42 +458,50 @@ def inspect_bdf_format(
         if len(optional) != len(optional_digital_channels):
             raise BdfFormatError("Optional digital channels are duplicated.")
         selected.update((name, []) for name in available if name.casefold() in optional)
-        first_annotation = next((i for i, s in enumerate(header.signals) if s.is_annotation), None)
+        digital_spans = []
+        annotation_spans = []
+        offset = 0
+        for index, signal in enumerate(header.signals):
+            end = offset + signal.samples_per_record * 3
+            if signal.is_annotation:
+                annotation_spans.append((index, offset, end))
+            elif signal.label in selected:
+                digital_spans.append((signal.label, offset, end))
+            offset = end
+
+        # Both the record count and duration occupy at most eight ASCII bytes.
+        clock = Context(prec=16)
+        period = Fraction(header.record_duration) if annotation_spans else None
+        expected = None
         for record_index in range(header.data_records):
-            row = stream.read(header.record_bytes)
-            if len(row) != header.record_bytes:
+            row = stream.read(record_bytes)
+            if len(row) != record_bytes:
                 raise BdfFormatError("BDF source changed or ended while inspecting records.")
             digest.update(row)
-            offset = 0
-            record_onset = Decimal(record_index) * header.record_duration
-            for channel_index, signal in enumerate(header.signals):
-                size = signal.samples_per_record * 3
-                payload = row[offset:offset + size]
-                offset += size
-                if signal.is_annotation:
-                    entries = _tal_annotations(payload, record_index, channel_index)
-                    # Native evidence includes TALs outside the reader's sample range.
-                    if _has_acquisition_skip(entries):
-                        blockers.append(_ACQUISITION_SKIP)
-                    if channel_index == first_annotation:
-                        record_onset = _clock_onset(entries)
-                    for entry in entries:
-                        annotations.append(BdfAnnotation(
-                            entry.source_id, len(annotations), entry.record_index,
-                            entry.channel_index, entry.onset_seconds, entry.duration_seconds,
-                            entry.text, entry.is_timekeeping and channel_index == first_annotation,
-                        ))
-                elif signal.label in selected:
-                    selected[signal.label].extend(_signed_24(payload))
-            if record_index == 0 and not Decimal(0) <= record_onset < Decimal(1):
-                raise BdfFormatError("First BDF+ record onset must be a fractional second.")
-            if record_onsets:
-                expected = Fraction(record_onsets[-1]) + Fraction(header.record_duration)
-                if Fraction(record_onset) < expected:
-                    raise BdfFormatError("Overlapping or reversed BDF+ record timestamps.")
-                if Fraction(record_onset) != expected and header.variant == "BDF+C":
-                    blockers.append("BDF+C record timestamps are not contiguous.")
-            record_onsets.append(record_onset)
+            for label, start, end in digital_spans:
+                selected[label].extend(_signed_24(row[start:end]))
+            if period is None:
+                record_onsets.append(clock.multiply(header.record_duration, record_index))
+                continue
+            for channel_index, start, end in annotation_spans:
+                first_channel = channel_index == annotation_spans[0][0]
+                entries = _tal_annotations(row[start:end], record_index, channel_index,
+                                           order_offset=len(annotations), first_channel=first_channel)
+                # Native evidence includes TALs outside the reader's sample range.
+                if _has_acquisition_skip(entries):
+                    blockers.append(_ACQUISITION_SKIP)
+                if first_channel:
+                    record_onsets.append(_clock_onset(entries))
+                annotations.extend(entries)
+            onset = Fraction(record_onsets[-1])
+            if expected is None:
+                if not 0 <= onset < 1:
+                    raise BdfFormatError("First BDF+ record onset must be a fractional second.")
+            elif onset < expected:
+                raise BdfFormatError("Overlapping or reversed BDF+ record timestamps.")
+            elif onset != expected and header.variant == "BDF+C":
+                blockers.append("BDF+C record timestamps are not contiguous.")
+            expected = onset + period
         if stream.read(1):
             raise BdfFormatError("BDF source grew during inspection.")
     after = path.stat()

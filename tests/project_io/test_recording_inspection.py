@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import replace
-from decimal import Decimal
+from decimal import Decimal, localcontext
 import hashlib
 import json
 from pathlib import Path
@@ -233,6 +233,18 @@ def test_unverified_mapping_is_visible_and_evidence_changes_fingerprint(tmp_path
     assert any(issue.code == "unverified_mapping" for issue in unverified.issues)
     assert unverified.inspection_fingerprint != verified.inspection_fingerprint
     assert unverified.summary()["acquisition"]["reference_policy"] == "average_scalp"
+
+
+@pytest.mark.parametrize("duration", ["1", "1.00001"])
+def test_inspection_grid_and_fingerprint_do_not_depend_on_decimal_precision(tmp_path, duration):
+    path = write_bdf(tmp_path / "native.bdf", variant="BDF", eeg_names=UNICORN_CHANNELS,
+                     record_duration=duration, signal_values=_status())
+    expected = _inspect(path, event_authority="status").inspection_fingerprint
+    with localcontext() as context:
+        context.prec = 2
+        result = _inspect(path, event_authority="status")
+        assert (result.events is not None) == (duration == "1")
+        assert result.inspection_fingerprint == expected
 
 
 def test_native_rate_mismatch_prevents_canonical_event_grid(tmp_path) -> None:
