@@ -671,6 +671,27 @@ def test_disabled_project_setting_is_not_performed_and_runs_no_fft(
     assert result.frequency_protocol_fingerprint == ""
 
 
+def test_sample_validation_bounds_masks_and_checks_the_last_channel(monkeypatch):
+    settings = _settings(mains_hz=60, low_pass_hz=50.0)
+    settings["raw_spectral_screening"] = RawSpectralScreeningSettings(enabled=False).to_manifest()
+    data = np.broadcast_to(np.array([1., 2., 3., 4., np.inf])[:, None], (5, 2**21))
+    isfinite = np.isfinite
+    batches = []
+
+    def record_mask(values, **kwargs):
+        if isinstance(values, np.ndarray) and values.ndim == 2:
+            batches.append(values.shape)
+        return isfinite(values, **kwargs)
+
+    monkeypatch.setattr(np, "isfinite", record_mask)
+    with pytest.raises(ValueError, match="finite float64 EEG samples"):
+        evaluate_condition_spectral_qc_v2(
+            data, sfreq=2048., settings=settings, effective_upper_frequency_hz=50.,
+        )
+    assert sum(rows for rows, _ in batches) == len(data)
+    assert all(rows * samples <= 8 * 1024**2 for rows, samples in batches)
+
+
 def test_notch_collisions_are_visible_without_an_observed_peak() -> None:
     result = evaluate_condition_spectral_qc_v2(
         _condition_data(n_channels=2),

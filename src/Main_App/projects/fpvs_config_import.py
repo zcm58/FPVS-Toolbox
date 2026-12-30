@@ -88,9 +88,15 @@ def read_fpvs_config(path: Path, *, pending_hardware: bool = False) -> FPVSConfi
     config_path = Path(path)
     try:
         source_bytes = config_path.read_bytes()
+        # Fingerprint the same bytes we decode, including any BOM. Release each
+        # file-sized buffer before building the next representation.
+        source_sha256 = hashlib.sha256(source_bytes).hexdigest()
+        source_text = source_bytes.decode("utf-8-sig")
+        del source_bytes
         payload = json.loads(
-            source_bytes.decode("utf-8-sig"), parse_constant=_reject_json_constant, object_pairs_hook=unique_studio_json_fields,
+            source_text, parse_constant=_reject_json_constant, object_pairs_hook=unique_studio_json_fields,
         )
+        del source_text
     except StudioAcquisitionEvidenceError as exc:
         raise FPVSConfigImportError(str(exc)) from exc
     except OSError as exc:
@@ -101,13 +107,13 @@ def read_fpvs_config(path: Path, *, pending_hardware: bool = False) -> FPVSConfi
         raise FPVSConfigImportError("FPVS config must contain a JSON object.")
 
     if payload.get("format") == "fpvs-study-handoff":
-        from Main_App.projects.studio_cohort import validate_study_handoff
+        from Main_App.projects.studio_cohort import import_study_handoff
 
         try:
-            return validate_study_handoff(payload, config_path, source_bytes)
+            return import_study_handoff(payload, config_path, source_sha256=source_sha256)
         except (KeyError, AttributeError, TypeError) as exc:
             raise FPVSConfigImportError("Invalid visit or setup in the Studio study roster.") from exc
-    return _import_setup(payload, config_path, source_bytes, pending_hardware=pending_hardware)
+    return _import_setup(payload, config_path, source_sha256, pending_hardware=pending_hardware)
 
 
 def with_study_roster(imported: FPVSConfigImport, study: Mapping[str, Any]) -> FPVSConfigImport:
@@ -121,7 +127,7 @@ def with_study_roster(imported: FPVSConfigImport, study: Mapping[str, Any]) -> F
 
 
 def _import_setup(
-    payload: Mapping[str, Any], config_path: Path, source_bytes: bytes, *, platform: str | None = None,
+    payload: Mapping[str, Any], config_path: Path, source_sha256: str, *, platform: str | None = None,
     pending_hardware: bool = False,
 ) -> FPVSConfigImport:
     """Apply the same scientific gates to historical configs and captured study setups."""
@@ -191,7 +197,7 @@ def _import_setup(
         oddball_marker_code=oddball_marker_code,
         frequency_protocol=frequency_protocol,
         source_filename=config_path.name,
-        source_sha256=hashlib.sha256(source_bytes).hexdigest(),
+        source_sha256=source_sha256,
         provenance={key: payload[key] for key in (
             "format", "format_version", "schema_version", "kind", "producer", "metadata",
             "experiment_category", "project", "conditions", "condition_defaults", "protocol",

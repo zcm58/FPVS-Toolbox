@@ -499,7 +499,8 @@ def _amplitude_spectrum(
     from Main_App.processing.amplitude_spectrum import undoubled_spectrum
 
     frequencies, amplitudes = undoubled_spectrum(averaged_microvolts, sampling_rate_hz)
-    return frequencies, amplitudes * 2
+    amplitudes *= 2
+    return frequencies, amplitudes
 
 
 def _full_snr(

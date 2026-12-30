@@ -17,7 +17,7 @@ from Main_App.processing.fft_multinotch import (
     SkippedNotchCenter,
     resolve_effective_centers,
 )
-from Main_App.processing.raw_channel_qc import SCALP_CHANNELS
+from Main_App.processing.raw_channel_qc import SCALP_CHANNELS, _finite_rows
 from Main_App.processing.pipeline_plan import PipelineCancelled
 from Main_App.processing.temporal_filters import BUTTERWORTH_ORDERS, FFT_HANN_METHOD, filter_edge_version, selected_temporal_filter
 from Main_App.processing.spectral_eligibility import (
@@ -1108,7 +1108,7 @@ def _evaluate_condition_spectral_qc_v2(
         names = tuple(str(name) for name in channel_names)
         if len(names) != n_channels:
             raise ValueError("channel_names must match the number of data rows.")
-    if not np.isfinite(array).all():
+    if not _finite_rows(array).all():
         raise ValueError("Condition spectral QC requires finite float64 EEG samples.")
 
     requested_notches, effective_notches, skipped_notches = _configured_notch_centers(

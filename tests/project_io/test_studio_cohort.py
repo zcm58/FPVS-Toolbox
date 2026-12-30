@@ -38,6 +38,18 @@ def write_source(tmp, source):
     return read_fpvs_config(dest)
 
 
+def test_import_fingerprints_exact_source_bytes_before_decoding(tmp_path):
+    source = make_source()
+    source["project_title"] = "Mémoire – 视觉"
+    source["roster_revision"] = digest(source["visits"])
+    path = tmp_path / "cohort.fpvsconfig"
+    encoded = json.dumps(source, ensure_ascii=False, indent=2).encode("utf-8-sig")
+    path.write_bytes(encoded)
+    imported = read_fpvs_config(path)
+    assert imported.source_sha256 == hashlib.sha256(encoded).hexdigest()
+    assert imported.provenance == source
+
+
 @pytest.mark.parametrize("change", [
     None, "block", "short", "duplicate", "gap", "index", "seed", "boolean", "missing seeds",
     "fixation", "snapshot only", "snapshot seed", "snapshot order", "snapshot mode",

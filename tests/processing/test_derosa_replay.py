@@ -90,6 +90,36 @@ def test_normalization_preserves_the_historical_fft_and_grid(samples):
     np.testing.assert_array_equal(hz, native_hz)
 
 
+@pytest.mark.parametrize("samples", [127, 128])
+@pytest.mark.parametrize("batch_rows", [1, 3])
+def test_channel_batches_keep_full_fft_bytes_and_leave_input_untouched(monkeypatch, samples, batch_rows):
+    from Main_App.exports.post_process import _amplitude_spectrum
+    from Main_App.processing import amplitude_spectrum
+
+    x = np.random.default_rng(42).normal(size=(7, samples * 2))[:, ::2]
+    x[1, ::2] = -0.0
+    original = x.tobytes()
+    x.flags.writeable = False
+    fft = np.fft.fft
+    expected = np.abs(fft(x, axis=1)[:, :samples // 2 + 1]) / samples
+    sizes = []
+
+    def record_batch(batch, **kwargs):
+        sizes.append(len(batch))
+        assert not np.shares_memory(batch, x)
+        return fft(batch, **kwargs)
+
+    monkeypatch.setattr(amplitude_spectrum, "_FFT_WORKSPACE_BYTES", batch_rows * samples * 16)
+    monkeypatch.setattr(np.fft, "fft", record_batch)
+    for method, reference in ((amplitude_spectrum.undoubled_spectrum, expected), (_amplitude_spectrum, expected * 2)):
+        sizes.clear()
+        hz, result = method(x, 256.)
+        assert sum(sizes) == len(x) and max(sizes) == batch_rows
+        assert hz.tobytes() == np.fft.rfftfreq(samples, 1 / 256.).tobytes()
+        assert result.tobytes() == reference.tobytes()
+        assert x.tobytes() == original
+
+
 def test_electrode_table_preserves_printed_label_and_denominator():
     ids = np.array([2, 4])
     values = {hz: np.full((128, 2), hz) for hz in [6., 7.2]}

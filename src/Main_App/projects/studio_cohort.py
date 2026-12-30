@@ -60,6 +60,10 @@ def _valid_manual_version_assignment(visit: Mapping[str, Any]) -> bool:
 
 
 def validate_study_handoff(source: Mapping[str, Any], config_path: Path, source_bytes: bytes):
+    return import_study_handoff(source, config_path, source_sha256=hashlib.sha256(source_bytes).hexdigest())
+
+
+def import_study_handoff(source: Mapping[str, Any], config_path: Path, *, source_sha256: str):
     from Main_App.projects.fpvs_config_import import FPVSConfigImportError, with_study_roster
 
     if source.get("format") != FORMAT or type(source.get("format_version")) is not int or source["format_version"] != 1:
@@ -158,24 +162,24 @@ def validate_study_handoff(source: Mapping[str, Any], config_path: Path, source_
     for key, setup in setups.items():
         for platform in platforms.get(key, (None,)):
             try:
-                imported = _study_setup(setup, platform, config_path, source_bytes)
+                imported = _study_setup(setup, platform, config_path, source_sha256)
                 return with_study_roster(imported, source)
             except FPVSConfigImportError as exc:
                 errors.append(str(exc))
     raise FPVSConfigImportError("No supported as-run setup can seed this project. " + " ".join(errors))
 
 
-def _study_setup(setup, platform, config_path, source_bytes):
+def _study_setup(setup, platform, config_path, source_sha256):
     from Main_App.projects.fpvs_config_import import FPVSConfigImportError, _import_setup
 
-    result = _import_setup(setup, config_path, source_bytes, platform=platform)
+    result = _import_setup(setup, config_path, source_sha256, platform=platform)
     if result.frequency_protocol is None:
         raise FPVSConfigImportError("A captured study setup must include its frequency protocol.")
     return result
 
 
 def _method(setup: dict, platform: str | None) -> tuple:
-    result = _study_setup(setup, platform, Path("study.fpvsconfig"), b"")
+    result = _study_setup(setup, platform, Path("study.fpvsconfig"), hashlib.sha256(b"").hexdigest())
     return (result.event_map, result.frequency_protocol.to_manifest(), result.oddball_marker_code)
 
 
