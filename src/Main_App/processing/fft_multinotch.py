@@ -179,9 +179,14 @@ def build_fft_multinotch_mask(
     frequencies = np.fft.rfftfreq(sample_count, d=1.0 / sample_rate)
     mask = np.ones(frequencies.shape, dtype=np.float64)
     for center in centers:
-        distance = np.abs(frequencies - center)
+        # Include both endpoints in the search, then apply the original
+        # strict distance test to resolve any floating-point boundary ties.
+        first = np.searchsorted(frequencies, center - half_width)
+        stop = np.searchsorted(frequencies, center + half_width, side="right")
+        distance = np.abs(frequencies[first:stop] - center)
         inside = distance < half_width
-        mask[inside] *= 0.5 * (
+        band = mask[first:stop]
+        band[inside] *= 0.5 * (
             1.0 - np.cos(np.pi * distance[inside] / half_width)
         )
     return mask
@@ -315,10 +320,17 @@ def apply_fft_multinotch(
                 centers_hz=effective,
             )
             masks_by_length[segment_length] = mask
+        # Keep NumPy's original transform and promotion rules for other
+        # precisions. Native float64 EEG can share one spectrum per segment.
+        spectrum = np.empty(mask.shape, dtype=np.complex128) if raw._data.dtype == np.float64 else None
         for pick in eeg_picks:
             signal = raw._data[pick, start:stop]
-            spectrum = np.fft.rfft(signal)
-            signal[:] = np.fft.irfft(spectrum * mask, n=segment_length)
+            if spectrum is None:
+                signal[:] = np.fft.irfft(np.fft.rfft(signal) * mask, n=segment_length)
+                continue
+            np.fft.rfft(signal, out=spectrum)
+            spectrum *= mask
+            np.fft.irfft(spectrum, n=segment_length, out=signal)
 
     filtered_channels = tuple(raw.ch_names[pick] for pick in eeg_picks)
     return _result(

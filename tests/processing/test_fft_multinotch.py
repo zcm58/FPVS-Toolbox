@@ -231,6 +231,38 @@ def test_only_eeg_channels_are_filtered_and_stim_name_is_explicitly_excluded() -
     assert raw._data[2].tobytes() == auxiliary_before
 
 
+@pytest.mark.parametrize("n_times", [2048, 2049])
+@pytest.mark.parametrize("dtype", [np.float64, np.float32])
+def test_shared_spectrum_matches_original_mask_and_channel_bytes(n_times, dtype, monkeypatch):
+    data = np.random.default_rng(361).normal(size=(3, n_times))
+    raw = _raw(data, sfreq=512.)
+    # MNE normally promotes input to float64. Exercise other backing precision explicitly.
+    raw._data = raw._data.astype(dtype)
+    frequencies = np.fft.rfftfreq(n_times, d=1 / 512.)
+    mask = np.ones_like(frequencies)
+    for center in (60., 120., 180.):
+        distance = np.abs(frequencies - center)
+        inside = distance < .5
+        mask[inside] *= .5 * (1. - np.cos(np.pi * distance[inside] / .5))
+    expected = np.empty_like(raw._data)
+    for i, signal in enumerate(raw._data):
+        expected[i] = np.fft.irfft(np.fft.rfft(signal) * mask, n=n_times)
+
+    rfft = np.fft.rfft
+    buffers = []
+
+    def track(signal, **kwargs):
+        buffers.append(kwargs.get("out"))
+        return rfft(signal, **kwargs)
+
+    monkeypatch.setattr(np.fft, "rfft", track)
+    apply_fft_multinotch(raw, fundamental_hz=60, low_pass=None, stim_channel=None)
+    assert raw._data.tobytes() == expected.tobytes()
+    if dtype is np.float64:
+        assert len(buffers) == 3 and buffers[0] is not None
+        assert all(buffer is buffers[0] for buffer in buffers)
+
+
 def test_nonfinite_selected_data_raises_before_any_channel_is_mutated() -> None:
     rng = np.random.default_rng(77)
     data = rng.standard_normal((2, 1024))

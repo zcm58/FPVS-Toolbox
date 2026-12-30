@@ -124,7 +124,9 @@ def _grid(raw, onset, spec, rate):
     native = Fraction(str(source_rate))
     start = onset + spec["source_sample_offset"] + native * Fraction(str(spec["offset_seconds"]))
     stop = start + (spec["sample_count"] - 1) * native / Fraction(str(rate))
-    if not isfinite(first) or not isfinite(last) or start < 0 or stop > raw.n_times - 1:
+    # MNE can expose a NumPy integer. Fraction's cross-product with a long
+    # decimal denominator must use Python integers to avoid int64 overflow.
+    if not isfinite(first) or not isfinite(last) or start < 0 or stop > int(raw.n_times) - 1:
         raise ValueError("The requested onset-locked epoch extends beyond the available recording.")
     # Preserve the existing interpolation arithmetic for fractional coordinates.
     if start.denominator == 1:
@@ -158,14 +160,30 @@ def _sample_epoch(raw, grid):
     # An integral last point needs no following sample from the recording.
     upper = int(following[-1]) + 1
     picks = mne.pick_types(raw.info, eeg=True, exclude=[])
-    values = raw.get_data(picks=picks, start=lower, stop=upper)
-    if not len(values):
+    if not len(picks):
         raise ValueError("The recording has no retained EEG channels to sample.")
+    # A prepared Raw already owns the filtered native samples. Keep lazy
+    # recordings on MNE's reader and never modify either source.
+    if raw.preload:
+        values = raw._data[:, lower:upper]
+        rows = picks
+    else:
+        values = raw.get_data(picks=picks, start=lower, stop=upper)
+        rows = range(len(picks))
     index = samples - lower
-    left = values[:, index]
-    output = left + (coords - samples) * (values[:, following - lower] - left)
-    if not np.isfinite(output).all():
-        raise ValueError("The onset-locked EEG epoch contains non-finite samples.")
+    right = following - lower
+    fraction = coords - samples
+    # Preserve the layout of the previous indexed expression, including a
+    # single retained channel, while limiting temporaries to one row.
+    order = "F" if len(picks) > 1 else "C"
+    output = np.empty((len(picks), len(coords)), dtype=np.result_type(values, fraction), order=order)
+    for channel, pick in enumerate(rows):
+        source = values[pick]
+        left = source[index]
+        sampled = left + fraction * (source[right] - left)
+        if not np.isfinite(sampled).all():
+            raise ValueError("The onset-locked EEG epoch contains non-finite samples.")
+        output[channel] = sampled
     info = mne.pick_info(raw.info, picks)
     with info._unlock():
         info["sfreq"] = grid["output_rate_hz"]

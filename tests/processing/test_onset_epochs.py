@@ -116,6 +116,44 @@ def test_resampling_can_land_exactly_on_the_final_native_sample(origin):
         _grid(raw, 0, _spec(1e-17, 0, 31), 60)
 
 
+def test_long_decimal_rate_compares_epoch_end_without_integer_overflow():
+    raw = mne.io.RawArray(np.arange(19.0)[None], mne.create_info(["Oz"], 250, "eeg"), verbose=False)
+    rate = 250 / 3.1
+    with np.errstate(over="raise"):
+        grid = _grid(raw, 3, _spec(.00001, -1, 4), rate)
+        assert grid["source_last_coordinate"] == 2.0025 + 3 * (250 / rate)
+        with pytest.raises(ValueError, match="beyond"):
+            _grid(raw, 3, _spec(.00001, -1, 7), rate)
+
+
+@pytest.mark.parametrize("rate", [200, 512])
+def test_onset_sampling_matches_original_indexed_expression_without_copying_raw(rate, monkeypatch):
+    samples = np.random.default_rng(124).normal(size=(5, 10003))
+    samples[0, 11:17] = -0.0
+    info = mne.create_info(["Fz", "STI", "Cz", "EOG", "Pz"], 512, ["eeg", "stim", "eeg", "eog", "eeg"])
+    info["bads"] = ["Cz"]
+    raw = mne.io.RawArray(samples, info, first_samp=907, verbose=False)
+    raw._data.flags.writeable = False
+    offset = 0 if rate == 512 else .00017
+    grid = _grid(raw, 7, _spec(offset, 1, 3001), rate)
+    first = grid["source_start_coordinate"] - grid["source_first_samp"]
+    coords = first + np.arange(grid["N_used"]) * (512 / rate)
+    values = raw.get_data(picks=[0, 2, 4])
+    index = coords.astype(np.intp)
+    left = values[:, index]
+    expected = left + (coords - index) * (values[:, np.ceil(coords).astype(np.intp)] - left)
+
+    def unexpected_copy(*args, **kwargs):
+        raise AssertionError("Preloaded data should not be copied through get_data.")
+
+    monkeypatch.setattr(raw, "get_data", unexpected_copy)
+    actual, picked = _sample_epoch(raw, grid)
+    assert picked["ch_names"] == ["Fz", "Cz", "Pz"] and picked["bads"] == ["Cz"]
+    assert actual.strides == expected.strides
+    assert actual.tobytes() == expected.tobytes()
+    assert not np.shares_memory(actual, raw._data)
+
+
 def test_native_shift_and_inclusive_last_sample_on_nonzero_origin():
     raw = _raw([0, 2, 2, 0, 0, 0, 0], first_samp=907)
     onset = _event_sample(raw, 2, "Status")
