@@ -13,6 +13,7 @@ from Main_App.Shared.post_process import (
     _can_batch_target_noise,
     _create_output_subfolder,
     _eeg_pick_indices,
+    _epochs_for_average,
     _mean_epochs_float64,
     _resolve_frequency_protocol,
     post_process,
@@ -72,6 +73,32 @@ def test_mean_epochs_float64_preserves_broadcast_layout_result_bytes() -> None:
     actual = _mean_epochs_float64(epoch_data)
 
     assert actual.tobytes() == expected.tobytes()
+
+
+@pytest.mark.parametrize("samples", [1, 127])
+@pytest.mark.parametrize("mixed", [False, True])
+def test_builtin_epoch_view_preserves_mean_and_isolates_custom_writes(samples, mixed):
+    channels = ["eeg", "eog" if mixed else "eeg", "eeg", "eeg"]
+    info = mne.create_info(["Fp1", "E1", "Cz", "Oz"], 256.0, channels)
+    if mixed:
+        info["bads"] = ["Cz"]
+    values = np.random.default_rng(451).normal(size=(17, 4, samples))
+    epochs = mne.EpochsArray(values, info, tmin=0, verbose=False)
+    resident = epochs.get_data(copy=False)
+    original = resident.tobytes()
+    picks = _eeg_pick_indices(epochs, is_evoked=False)
+    indexed = epochs.get_data(picks=picks, copy=True)
+    expected = np.mean(indexed.astype(np.float64), axis=0)
+
+    selected = _epochs_for_average(epochs, picks, custom=False)
+    assert np.shares_memory(selected, resident) == (not mixed and samples > 1)
+    mean = _mean_epochs_float64(selected)
+    assert mean.tobytes() == expected.tobytes()
+    mean *= 1e6
+    custom = _epochs_for_average(epochs, picks, custom=True)
+    assert custom.tobytes() == indexed.tobytes()
+    custom[:] = 0.0
+    assert resident.tobytes() == original
 
 
 @pytest.mark.parametrize("object_kind", ["epochs", "evoked"])

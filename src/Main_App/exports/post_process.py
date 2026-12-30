@@ -239,12 +239,26 @@ def _elapsed_ms(started_at: float) -> int:
     return int((perf_counter() - started_at) * 1000)
 
 
+def _epochs_for_average(epochs, picks: np.ndarray, *, custom: bool) -> np.ndarray:
+    """Only the built-in mean may borrow the complete resident EEG array."""
+    if not custom and np.array_equal(picks, np.arange(len(epochs.ch_names))):
+        data = epochs.get_data(copy=False)
+        # Keep MNE's indexed layout for unusual strides and for a single time
+        # point, where the reduction over epochs can become contiguous.
+        if data.flags.c_contiguous and data.shape[-1] > 1:
+            return data
+        return data[:, picks]
+    return epochs.get_data(picks=picks, copy=True)
+
+
 def _mean_epochs_float64(epoch_data: np.ndarray) -> np.ndarray:
     """Average epochs without copying a contiguous native-float64 array."""
 
     epoch_array = np.asarray(epoch_data)
     if epoch_array.dtype == np.dtype(np.float64) and (
         epoch_array.flags.c_contiguous or epoch_array.flags.f_contiguous
+        # MNE's advanced channel selection is dense in channel, epoch, time order.
+        or (epoch_array.ndim == 3 and epoch_array.swapaxes(0, 1).flags.c_contiguous)
     ):
         averaging_data = epoch_array
     else:
@@ -973,6 +987,10 @@ def post_process(app: Any, condition_labels_present: List[str]) -> None:
     pipeline_identity = pipeline_fingerprint_payload(getattr(app, "settings", None), plan=pipeline_plan)
     preset = (getattr(app, "settings", None) or {}).get("_fpvs_run_pipeline_preset")
     preset_metadata = {"pipeline_preset": preset} if preset is not None else {}
+    custom_repetition_average = any(
+        method.stage_id == "repetition_average" and method.implementation is not None
+        for method in pipeline_plan.methods
+    )
     custom_occurrence_aggregation = any(
         method.stage_id == "occurrence_average" and method.implementation is not None
         for method in pipeline_plan.methods
@@ -1284,7 +1302,7 @@ def post_process(app: Any, condition_labels_present: List[str]) -> None:
                 if onset_epoching and (is_evoked or frequency_protocol.status != "onset_only" or len(data_list) != 1):
                     raise SpectralEligibilityError("Expected one group of reviewed onset epochs per condition.")
                 if is_evoked:
-                    if any(method.stage_id == "repetition_average" and method.implementation is not None for method in pipeline_plan.methods):
+                    if custom_repetition_average:
                         raise PipelineExecutionError(
                             "A different repetition-averaging method requires the original Epochs; this Evoked input is already averaged."
                         )
@@ -1296,9 +1314,8 @@ def post_process(app: Any, condition_labels_present: List[str]) -> None:
                 else:  # Epochs
                     read_started = perf_counter()
                     ep_data = (
-                        data_object.get_data(
-                            picks=eeg_pick_indices,
-                            copy=True,
+                        _epochs_for_average(
+                            data_object, eeg_pick_indices, custom=custom_repetition_average,
                         )
                         if data_eeg is None
                         else data_eeg.get_data()
@@ -1362,7 +1379,9 @@ def post_process(app: Any, condition_labels_present: List[str]) -> None:
                 ).recorded_channel_geometry:
                     ordered_electrode_names_for_df = current_ch_names_from_obj
                 elif num_channels == len(DEFAULT_ELECTRODE_NAMES_64):
-                    avg_data = avg_data[_biosemi64_indices(current_ch_names_from_obj), :]
+                    order = _biosemi64_indices(current_ch_names_from_obj)
+                    if not avg_data.flags.c_contiguous or order != list(range(num_channels)):
+                        avg_data = avg_data[order, :]
                     ordered_electrode_names_for_df = list(DEFAULT_ELECTRODE_NAMES_64)
                     app.log(f"    Standardized channel order to {num_channels} channels.")
                 else:
@@ -1430,16 +1449,25 @@ def post_process(app: Any, condition_labels_present: List[str]) -> None:
                     ).to_payload()
                 )
 
-                avg_data_uv = avg_data * 1e6
+                # The built-in mean owns its result. An Evoked or a custom
+                # implementation can instead expose a view of the source.
+                if not is_evoked and not custom_repetition_average:
+                    avg_data *= 1e6
+                    avg_data_uv = avg_data
+                else:
+                    avg_data_uv = avg_data * 1e6
+                del avg_data
                 if data_idx == 0:
+                    peak_uv = max(abs(avg_data_uv.min()), abs(avg_data_uv.max()))
                     app.log(
-                        f"    Scaling to uV. Max: {np.max(np.abs(avg_data_uv)):.2f} uV"
+                        f"    Scaling to uV. Max: {peak_uv:.2f} uV"
                     )
 
                 fft_started = perf_counter()
                 spectrum_result = pipeline_plan.execute(
                     "spectrum", _amplitude_spectrum, avg_data_uv, sfreq,
                 )
+                del avg_data_uv
                 if not isinstance(spectrum_result, tuple) or len(spectrum_result) != 2:
                     raise PipelineExecutionError("Amplitude spectrum must return its frequency and amplitude arrays.")
                 fft_frequencies, fft_amplitudes = spectrum_result

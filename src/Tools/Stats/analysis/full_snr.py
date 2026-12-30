@@ -17,6 +17,8 @@ from typing import Sequence
 import numpy as np
 import pandas as pd
 
+from Main_App.processing.amplitude_spectrum import undoubled_amplitudes
+
 __all__ = [
     "compute_full_snr_df",
     "compute_full_snr",
@@ -25,11 +27,13 @@ __all__ = [
 ]
 
 
+_SNR_BATCH_VALUES = 16 * 1024
+
+
 def _fft_amplitudes(data_uv: np.ndarray) -> np.ndarray:
-    num_times = data_uv.shape[1]
-    num_bins = num_times // 2 + 1
-    fft_spectrum = np.fft.fft(data_uv, axis=1)
-    return np.abs(fft_spectrum[:, :num_bins]) / num_times * 2
+    amplitudes = undoubled_amplitudes(data_uv)
+    amplitudes *= 2
+    return amplitudes
 
 
 def _compute_snr_matrix_for_amplitudes(
@@ -39,41 +43,53 @@ def _compute_snr_matrix_for_amplitudes(
     """Return full-spectrum SNR using the shared +/-bin noise rule."""
     amplitudes = np.asarray(amplitudes, dtype=float)
     num_channels, num_bins = amplitudes.shape
-    noise_sum = np.zeros((num_channels, num_bins), dtype=amplitudes.dtype)
-    noise_min = np.full((num_channels, num_bins), np.inf, dtype=amplitudes.dtype)
-    noise_max = np.full((num_channels, num_bins), -np.inf, dtype=amplitudes.dtype)
+    # Keep whole frequency rows and the original offset order. All channels
+    # share the same edge windows and retained neighbor counts.
     counts = np.zeros(num_bins, dtype=np.intp)
-
+    windows = []
     for offset in range(-window_size, window_size + 1):
-        if -1 <= offset <= 1:
+        if abs(offset) <= 1 or abs(offset) >= num_bins:
             continue
         if offset < 0:
-            if num_bins + offset <= 0:
-                continue
-            source = amplitudes[:, : num_bins + offset]
+            source = slice(0, num_bins + offset)
             dest = slice(-offset, num_bins)
         else:
-            if num_bins - offset <= 0:
-                continue
-            source = amplitudes[:, offset:]
+            source = slice(offset, num_bins)
             dest = slice(0, num_bins - offset)
+        windows.append((source, dest))
+        counts[dest] += 1
 
-        if source.shape[1] == 0:
-            continue
+    result = np.zeros_like(amplitudes)
+    rows = max(1, _SNR_BATCH_VALUES // max(1, num_bins))
+    enough_bins = counts >= 4
+    retained_counts = counts - 2
+    for start in range(0, num_channels, rows):
+        batch = slice(start, start + rows)
+        _snr_batch(amplitudes[batch], result[batch], windows, enough_bins, retained_counts, window_size)
+    return result
 
+
+def _snr_batch(
+    amplitudes: np.ndarray, result: np.ndarray, windows: list[tuple[slice, slice]],
+    enough_bins: np.ndarray, retained_counts: np.ndarray, window_size: int,
+) -> None:
+    num_bins = amplitudes.shape[1]
+    noise_sum = np.zeros(amplitudes.shape)
+    noise_min = np.full(amplitudes.shape, np.inf)
+    noise_max = np.full(amplitudes.shape, -np.inf)
+    for indices, dest in windows:
+        source = amplitudes[:, indices]
         noise_sum[:, dest] += source
         min_slice = noise_min[:, dest]
         max_slice = noise_max[:, dest]
         np.minimum(min_slice, source, out=min_slice)
         np.maximum(max_slice, source, out=max_slice)
-        counts[dest] += 1
 
     # Convert the sum to the trimmed mean without changing the arithmetic
     # order. Bins with too few neighbors are excluded from the final ratio.
-    enough_bins = counts >= 4
     np.subtract(noise_sum, noise_min, out=noise_sum, where=enough_bins)
     np.subtract(noise_sum, noise_max, out=noise_sum, where=enough_bins)
-    np.divide(noise_sum, counts - 2, out=noise_sum, where=enough_bins)
+    np.divide(noise_sum, retained_counts, out=noise_sum, where=enough_bins)
 
     # Ordinary bins keep their established reduction order. When a removed
     # peak overwhelms the retained mean or rounding can switch availability,
@@ -94,10 +110,10 @@ def _compute_snr_matrix_for_amplitudes(
             retained = neighbors[1:-1]
             noise_sum[ch, i] = fsum(retained) / len(retained)
 
-    return np.divide(
+    np.divide(
         amplitudes,
         noise_sum,
-        out=np.zeros_like(amplitudes),
+        out=result,
         where=enough_bins & (noise_sum > 1e-12),
     )
 

@@ -110,6 +110,38 @@ def test_compute_full_snr_from_amplitudes_reuses_precomputed_fft_values() -> Non
     np.testing.assert_allclose(from_amplitudes, from_data, rtol=1e-12, atol=1e-12)
 
 
+def test_bounded_fft_and_snr_keep_edge_and_trimmed_bins_byte_exact(monkeypatch) -> None:
+    from Main_App.processing import amplitude_spectrum
+    from Tools.Stats.analysis import full_snr
+
+    samples = np.random.default_rng(310).normal(size=(7, 258))[:, ::2]
+    samples.flags.writeable = False
+    reference = np.abs(np.fft.fft(samples, axis=1)[:, :65]) / 129 * 2
+    expected = compute_full_snr_from_amplitudes(reference)
+    amplitudes = reference.copy()
+    amplitudes[3, :32] = 1e-12
+    amplitudes[5, 31] = 1e18
+    amplitudes[6] = 0
+    amplitudes.flags.writeable = False
+    trimmed = compute_full_snr_from_amplitudes(amplitudes)
+
+    batches = []
+    original = full_snr._snr_batch
+
+    def record(batch, *args):
+        batches.append(batch.shape)
+        return original(batch, *args)
+
+    monkeypatch.setattr(amplitude_spectrum, "_FFT_WORKSPACE_BYTES", 2 * 129 * 16)
+    monkeypatch.setattr(full_snr, "_SNR_BATCH_VALUES", 3 * 65)
+    monkeypatch.setattr(full_snr, "_snr_batch", record)
+    assert compute_full_snr(samples, 256.0).tobytes() == expected.tobytes()
+    assert batches == [(3, 65), (3, 65), (1, 65)]
+    assert compute_full_snr_from_amplitudes(amplitudes).tobytes() == trimmed.tobytes()
+    prefix = compute_full_snr_prefix_from_amplitudes(amplitudes, output_bin_count=37)
+    assert prefix.tobytes() == trimmed[:, :37].tobytes()
+
+
 def test_full_snr_keeps_undercovered_bins_zero_next_to_estimated_bins() -> None:
     amplitudes = np.array([[10.0, 20.0, 30.0, 40.0, 50.0, 60.0, 70.0]])
     original_bytes = amplitudes.tobytes()
