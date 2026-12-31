@@ -169,6 +169,19 @@ def test_missing_or_ambiguous_onset_is_rejected(status, count):
         _event_sample(_raw(status), 1, "Status")
 
 
+@pytest.mark.parametrize("onset", [0, 65533, 65536, 131072])
+def test_status_pulses_keep_exact_edges_across_blocks(onset):
+    status = np.full(131073, float(1 << 16))
+    status[onset:onset + 8] += 255
+    raw = _raw(status, first_samp=321)
+    raw._data.flags.writeable = False
+    assert _event_sample(raw, 255, "Status") == onset
+    assert raw._data[1].tobytes() == status.tobytes()
+    status[-1] = .5
+    with pytest.raises(ValueError, match="finite integer"):
+        _event_sample(_raw(status), 255, "Status")
+
+
 def test_downsampling_cannot_alias_unfiltered_input():
     raw = _raw([0, 1, 0, 0, 0, 0])
     with pytest.raises(ValueError, match="low-pass"):

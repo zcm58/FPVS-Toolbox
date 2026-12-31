@@ -255,7 +255,7 @@ def test_condition_repairs_use_selected_interpolation_and_reference(monkeypatch)
     np.testing.assert_array_equal(processed.get_data(), expected.get_data())
 
 
-@pytest.mark.parametrize("change", ["valid", "outside_span", "stimulus", "grid", "channels", "geometry", "provenance", "mutated_provenance", "nonfinite"])
+@pytest.mark.parametrize("change", ["valid", "outside_span", "stimulus", "signed_zero", "grid", "channels", "geometry", "provenance", "mutated_provenance", "nonfinite"])
 def test_replacement_condition_repairs_are_confined_to_authorized_eeg_spans(monkeypatch, change):
     raw, params = condition_case()
     called = []
@@ -272,6 +272,9 @@ def test_replacement_condition_repairs_are_confined_to_authorized_eeg_spans(monk
             recording._data[repairs.eeg_picks[0], 0] += 1
         elif change == "stimulus":
             recording._data[-1, start] += 1
+        elif change == "signed_zero":
+            assert recording._data[-1, 1] == 0
+            recording._data[-1, 1] *= -1
         elif change == "grid":
             recording.crop(tmin=0.01)
         elif change == "channels":

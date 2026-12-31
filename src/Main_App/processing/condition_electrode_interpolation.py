@@ -226,12 +226,19 @@ def execute_condition_repairs(
             events is not None and not np.array_equal(events, after_events)
         ):
             raise ValueError("Condition repairs must preserve canonical events.")
-        after = raw.get_data()
-        if after[non_eeg_picks].tobytes() != original[non_eeg_picks].tobytes():
-            raise ValueError("Condition repairs cannot change non-EEG samples.")
-        if after[eeg_picks][:, ~allowed].tobytes() != original[eeg_picks][:, ~allowed].tobytes():
-            raise ValueError("Condition repairs cannot change EEG outside approved sample spans.")
-        if not np.isfinite(after[eeg_picks][:, allowed]).all():
+        # Keep the independent pre-method snapshot, but compare one row at a
+        # time. Byte equality also protects signed zero and NaN payloads.
+        after = raw._data if raw.preload else raw.get_data()
+        if after.shape != original.shape:
+            raise ValueError("Condition repairs must preserve the admitted sampling grid.")
+        for pick in non_eeg_picks:
+            if after[pick].tobytes() != original[pick].tobytes():
+                raise ValueError("Condition repairs cannot change non-EEG samples.")
+        protected = ~allowed
+        for pick in eeg_picks:
+            if after[pick][protected].tobytes() != original[pick][protected].tobytes():
+                raise ValueError("Condition repairs cannot change EEG outside approved sample spans.")
+        if any(not np.isfinite(after[pick][allowed]).all() for pick in eeg_picks):
             raise ValueError("Condition repairs produced nonfinite EEG samples.")
         if not isinstance(result, dict) or result != provenance:
             raise ValueError("Condition repairs must return the authoritative prepared provenance.")

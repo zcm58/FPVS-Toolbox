@@ -99,10 +99,18 @@ def _event_sample(raw, code, stim):
         if not 0 < code <= 65535:
             raise ValueError("BioSemi onset codes must fit the 16 digital input bits.")
         signal = raw.get_data(picks=[stim])[0]
-        if not np.isfinite(signal).all() or np.any(signal != np.trunc(signal)):
-            raise ValueError("The Status channel must contain finite integer digital words.")
-        active = (signal.astype(np.int64) & 0xffff) == code
-        samples = np.flatnonzero(active & np.r_[True, ~active[:-1]])
+        # Limit the float and integer workspaces to one block. Find edges on
+        # the complete boolean trace so a pulse spanning two blocks stays one.
+        active = np.empty(signal.size, dtype=bool)
+        for start in range(0, signal.size, 65536):
+            block = signal[start:start + 65536]
+            if not np.isfinite(block).all() or np.any(block != np.trunc(block)):
+                raise ValueError("The Status channel must contain finite integer digital words.")
+            words = block.astype(np.int64)
+            words &= 0xffff
+            np.equal(words, code, out=active[start:start + len(block)])
+        active[1:] &= ~active[:-1]
+        samples = np.flatnonzero(active)
     if len(samples) != 1:
         raise ValueError(f"Expected one onset for code {code} per trial file, found {len(samples)}.")
     return int(samples[0])
