@@ -100,6 +100,7 @@ from Main_App.processing.expected_processing_ledger import (
     save_expected_recording_condition_plan as save_expected_recording_condition_plan,
 )
 from Main_App.projects.grouping import (
+    ProjectGroupContext,
     condition_output_folder_name as _condition_folder_name,
     project_group_context,
     resolve_group_output_directory,
@@ -687,8 +688,7 @@ def _project_subfolder(project: Any, key: str, default_name: str) -> Path:
     return path if path.is_absolute() else project_root / path
 
 
-def _group_folder_name(project: Any, group_id: str | None) -> str | None:
-    context = project_group_context(project)
+def _group_folder_name(context: ProjectGroupContext, group_id: str | None) -> str | None:
     if not group_id:
         if context.has_group_metadata:
             raise ValueError(
@@ -702,10 +702,12 @@ def _expected_excel_paths(
     project: Any,
     info: RawFileInfo,
     condition_labels: Sequence[str],
+    *,
+    group_context: ProjectGroupContext | None = None,
 ) -> tuple[Path, ...]:
     validate_condition_output_names(condition_labels)
     root = _excel_root(project)
-    group_folder = _group_folder_name(project, info.group)
+    group_folder = _group_folder_name(group_context or project_group_context(project), info.group)
     paths: list[Path] = []
     for label in condition_labels:
         condition_folder = _condition_folder_name(label)
@@ -1140,11 +1142,13 @@ def classify_processing_inputs(
         historical_settings = recover_recording_settings(project, ledger, files)
     states: list[ProcessingInputState] = []
     validate_companions: set[str] = set()
+    # Normalizing the entire roster for every recording makes planning quadratic.
+    group_context = project_group_context(project) if files else None
     for info in files:
         _check_cancelled(cancel_event)
         participant_id = info.subject_id
         processing_id = info.processing_id
-        expected_outputs = _expected_excel_paths(project, info, condition_labels)
+        expected_outputs = _expected_excel_paths(project, info, condition_labels, group_context=group_context)
         expected_identity = recording_identities.get(processing_id.casefold(), settings_identity)
         entry = entries.get(processing_id)
         raw_meta = raw_file_metadata(info.path)
@@ -1764,9 +1768,12 @@ def output_group_folder_by_file(
     project: Any,
     files: Sequence[RawFileInfo],
 ) -> dict[str, str]:
+    if not files:
+        return {}
+    context = project_group_context(project)
     mapping: dict[str, str] = {}
     for info in files:
-        group_folder = _group_folder_name(project, info.group)
+        group_folder = _group_folder_name(context, info.group)
         if group_folder:
             mapping[str(info.path.resolve())] = group_folder
     return mapping

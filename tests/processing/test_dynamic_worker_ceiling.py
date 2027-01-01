@@ -53,6 +53,8 @@ def test_automatic_ram_tiers_and_explicit_overrides(gib, requested, expected):
     ({"max_workers": 3}, {}, 3),
     ({"max_parallel_workers_override": 0, "max_workers": 9}, {"max_workers": "4"}, 4),
     ({"max_parallel_workers_override": "invalid"}, {}, None),
+    ({"max_parallel_workers_override": True}, {"max_workers": 2}, 2),
+    ({"max_workers": float("inf")}, {}, None),
     ({}, {"max_workers": 0}, None),
 ])
 def test_current_and_legacy_project_worker_settings(settings, options, expected):
@@ -101,6 +103,48 @@ def test_process_cgroup_bounds_automatic_and_explicit_workers_and_live_memory(mo
     assert mp_env.compute_dynamic_worker_ceiling(16, cpu_count=24) == 8
     snapshot = budget.probe_memory_snapshot()
     assert (snapshot.total_bytes, snapshot.physical_available_bytes) == (32 * gib, 3 * gib)
+    assert snapshot.permits_workers(8) and not snapshot.permits_workers(9)
+
+
+def test_windows_commit_poll_reuses_binding_but_samples_live_values(monkeypatch, request):
+    import ctypes
+    from Main_App.workers import review_resource_budget as budget
+
+    bindings = []
+    used = iter((1, 3, None, 2))
+
+    def query(buffer, size):
+        current = next(used)
+        if current is None:
+            return 0
+        info = ctypes.cast(buffer, query.argtypes[0]).contents
+        assert info.cb == size == ctypes.sizeof(info)
+        info.CommitLimit, info.CommitTotal, info.PageSize = 4, current, 4096
+        return 1
+
+    def bind(name, **kwargs):
+        bindings.append(name)
+        return SimpleNamespace(GetPerformanceInfo=query)
+
+    monkeypatch.setattr(ctypes, "WinDLL", bind, raising=False)
+    budget._windows_commit_binding.cache_clear()
+    request.addfinalizer(budget._windows_commit_binding.cache_clear)
+    assert [budget._windows_commit_available() for _ in range(4)] == [12288, 4096, None, 8192]
+    assert bindings == ["psapi"]
+
+
+def test_incomplete_finite_memory_quota_fails_only_live_admission(monkeypatch):
+    from Main_App.workers import review_resource_budget as budget
+
+    gib = 1024**3
+    monkeypatch.setattr(budget, "os", SimpleNamespace(name="posix"))
+    monkeypatch.setattr(budget.psutil, "virtual_memory", lambda: SimpleNamespace(total=128 * gib, available=80 * gib))
+    monkeypatch.setattr(budget, "cgroup_limits", lambda: (4, 16 * gib, None))
+    with pytest.raises(budget.ReviewMemoryProbeError, match="cgroup memory limit"):
+        budget.probe_memory_snapshot()
+    monkeypatch.setattr(budget, "cgroup_limits", lambda: (None, None, None))
+    snapshot = budget.probe_memory_snapshot()
+    assert (snapshot.total_bytes, snapshot.physical_available_bytes) == (128 * gib, 80 * gib)
 
 
 def test_eight_gib_cgroup_caps_explicit_override(monkeypatch):
@@ -137,3 +181,8 @@ def test_linux_cgroup_inherits_strictest_visible_ancestor_budget(tmp_path, monke
         (group / "cpu.cfs_quota_us").write_text("350000")
         (group / "cpu.cfs_period_us").write_text("100000")
     assert linux_cgroup.cgroup_limits(proc) == (4, 60, 10)
+    for directory in (group, leaf):
+        previous = (directory / usage).read_text()
+        (directory / usage).write_text("unknown")
+        assert linux_cgroup.cgroup_limits(proc) == (4, 60, None)
+        (directory / usage).write_text(previous)

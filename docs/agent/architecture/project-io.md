@@ -633,6 +633,10 @@ alone cannot establish that relationship. Keep the original roster and its
 receipts. Use the saved EEG location and reviewed recording identities to
 preview changes against the last accepted handoff and the last processed cohort.
 Carry forward a match or review only while its source evidence is still valid.
+For a mixed-version cohort, record both explicit Boolean confirmations in the
+receipt. They cover comparability warnings and cannot override method checks.
+Repeat the preview's BrainVision sampling-rate checks at confirmation. A
+changed saved rate requires a fresh review.
 One physical EEG signal can belong to only one matched visit, including
 retained visits. Duplicate filenames linked to the same BDF or BrainVision
 headers pointing to a common signal require an explicit recording choice.
@@ -648,9 +652,10 @@ at BIDS admission and before preprocessing cache lookup. Reuse signal-based
 results only with matching worker evidence. BIDS admission separately hashes
 the complete source when reading or reusing a dataset.
 If the EEG folder moves, reconfirm the files in the new folder. Toolbox
-relocates cohort-owned registrations and preserves their earlier receipts.
-A deferred registration must trace back to a matching approval in the same
-study. Moving the folder leaves it deferred. For locked projects the group
+checks the entire relative path, including subfolders, against the latest
+approved match for each recording in that study. Earlier receipts remain
+available for inspection. Moving the folder leaves deferred recordings
+deferred. For locked projects the group
 and recording locks cover the reviewed folder change. Unrelated registrations
 still block relocation. Results exports treat a lone legacy Studio `N/A`
 electrode entry as unknown and reject it alongside named electrodes.

@@ -85,17 +85,17 @@ def namespace_cache_publication_lock(cache_directory: Path) -> Iterator[bool]:
         return
     try:
         descriptor = os.open(lock_path, os.O_RDWR | os.O_CREAT, 0o600)
-        stream = os.fdopen(descriptor, "r+b")
-        if os.fstat(stream.fileno()).st_size == 0:
-            stream.write(b"0")
-            stream.flush()
-        stream.seek(0)
+        stream = os.fdopen(descriptor, "r+b", buffering=0)
         if os.name == "nt":
             import msvcrt
             msvcrt.locking(stream.fileno(), msvcrt.LK_NBLCK, 1)
         else:
             import fcntl
             fcntl.flock(stream.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        # Only the owner may initialize the byte. A losing buffered writer
+        # would retry a denied flush on close and mask the busy result.
+        if os.fstat(stream.fileno()).st_size == 0:
+            stream.write(b"0")
         acquired = True
     except OSError:
         pass

@@ -372,7 +372,10 @@ def test_deferred_revision_cannot_erase_a_recorded_execution(tmp_path):
     assert manifest.read_bytes() == before
 
 
-@pytest.mark.parametrize("fault", ["before_preview", "visit", "missing_id", "setup", "order", "roster"])
+@pytest.mark.parametrize("fault", [
+    "before_preview", "visit", "replaced_visit", "missing_id", "setup", "order", "roster",
+    "missing_visits", "null_visits", "null_entry", "invalid_recording",
+])
 def test_changed_in_memory_roster_cannot_publish_after_preview(tmp_path, fault):
     source = make_source()
     imported = write_source(tmp_path, source)
@@ -385,8 +388,19 @@ def test_changed_in_memory_roster_cannot_publish_after_preview(tmp_path, fault):
     visit = preview.rows[0].visit
     if fault == "visit":
         visit["runs"][0]["completed_frames"] = 0
+    elif fault == "replaced_visit":
+        imported.provenance["visits"][0] = {**visit, "participant_session_number": True}
+        assert imported.provenance["visits"][0] == visit  # Equal in Python, distinct in the receipt.
     elif fault == "missing_id":
         del visit["visit_id"]
+    elif fault == "missing_visits":
+        del imported.provenance["visits"]
+    elif fault == "null_visits":
+        imported.provenance["visits"] = None
+    elif fault == "null_entry":
+        imported.provenance["visits"][0] = None
+    elif fault == "invalid_recording":
+        visit["recording"] = "changed"
     elif fault == "setup":
         imported.provenance["setups"][visit["setup_id"]]["project"]["name"] = "Changed"
     elif fault == "order":
@@ -679,7 +693,7 @@ def _write_brainvision_recording(header):
 
 @pytest.mark.parametrize("suffix", [".vhdr", ".bvrh"])
 @pytest.mark.parametrize("configured", [500, 1000, None])
-def test_brainvision_review_separates_studio_and_saved_sampling_rates(tmp_path, suffix, configured):
+def test_brainvision_review_separates_studio_and_saved_sampling_rates(tmp_path, suffix, configured, monkeypatch):
     from tests.test_brain_products_reader import _write_bvcdf, _write_bvrf
 
     source = make_source()
@@ -706,10 +720,19 @@ def test_brainvision_review_separates_studio_and_saved_sampling_rates(tmp_path, 
         assert "500 Hz" in note and "1000 Hz" in note and name in note
     else:
         assert not note
-    project = commit_study_review(
-        tmp_path / "projects", imported, review, decisions={"exec-1": ("matched", name)},
-        omissions={}, versions=[visit["protocol_version_id"]], hardware="brain_products",
-    )
+    def commit():
+        return commit_study_review(
+            tmp_path / "projects", imported, review, decisions={"exec-1": ("matched", name)},
+            omissions={}, versions=[visit["protocol_version_id"]], hardware="brain_products",
+        )
+
+    if configured:
+        with monkeypatch.context() as patch:
+            patch.setattr("Main_App.io.brain_products.read_sampling_rate", lambda path: 250.0)
+            with pytest.raises(ValueError, match="EEG folder changed"):
+                commit()
+        assert not (tmp_path / "projects").exists()
+    project = commit()
     assert project.preprocessing["downsample"] == 256
     retained = review_study(imported, raw, project)
     assert retained.rows[0].status == "matched"
@@ -1407,9 +1430,11 @@ def test_method_gates_and_double_mixed_version_confirmation(tmp_path):
     review = review_study(imported, raw)
     options = dict(decisions={r.visit["visit_id"]: ("matched", r.candidates[0]) for r in review.rows},
                    omissions={}, versions=[a, b], hardware="biosemi")
-    with pytest.raises(ValueError, match="both comparability"):
-        commit_study_review(tmp_path / "projects", imported, review, warnings=(True,), **options)
-    project = commit_study_review(tmp_path / "projects", imported, review, warnings=(True, True), **options)
+    for warnings in [(True,), (True, False), (True, 1), (1.0, True), (True, True, True)]:
+        with pytest.raises(ValueError, match="both comparability"):
+            commit_study_review(tmp_path / "projects", imported, review, warnings=warnings, **options)
+    assert not (tmp_path / "projects").exists()
+    project = commit_study_review(tmp_path / "projects", imported, review, warnings=iter((True, True)), **options)
     assert project.manifest["tools"]["studio_cohort"]["mixed_version_confirmations"] == [True, True]
     # The same explicit acknowledgement cannot waive an incompatible EEG/processing method.
     modified = deepcopy(next(iter(source["setups"].values())))
@@ -1718,20 +1743,62 @@ def test_studio_managed_files_reject_linked_parents(tmp_path, parent):
     assert not list(elsewhere.iterdir())
 
 
+@pytest.mark.parametrize("history", ["never_matched", "superseded", "superseded_then_deferred"])
+def test_relocation_cannot_claim_a_different_registration_with_the_same_basename(tmp_path, history):
+    from Main_App.projects.project import Project
+
+    source = make_source()
+    source["visits"] = source["visits"][:1]
+    imported = write_source(tmp_path, source)
+    folder = tmp_path / "raw"
+    (folder / "other").mkdir(parents=True)
+    (folder / "P001.bdf").write_bytes(b"approved")
+    (folder / "other/P001.bdf").write_bytes(b"unrelated")
+    options = dict(decisions={"exec-1": ("matched", "P001.bdf")}, omissions={},
+                   versions=[source["visits"][0]["protocol_version_id"]], hardware="biosemi")
+    root = tmp_path / "projects"
+
+    def commit(folder, current=None):
+        return commit_study_review(root, imported, review_study(imported, folder, current), existing=current, **options)
+
+    project = None
+    if history != "never_matched":
+        options["decisions"]["exec-1"] = ("matched", "other/P001.bdf")
+        project = commit(folder)
+        options["decisions"]["exec-1"] = ("matched", "P001.bdf")
+    project = commit(folder, project)
+    if history == "superseded_then_deferred":
+        options["decisions"]["exec-1"] = ("awaiting_eeg", None)
+        project = commit(folder, project)
+    path = project.project_root / "project.json"
+    manifest = json.loads(path.read_bytes())
+    recording = next(iter(manifest["recordings"].values()))
+    assert Path(recording["raw_file"]) == folder / "P001.bdf"
+    recording["raw_file"] = str(folder / "other/P001.bdf")
+    path.write_text(json.dumps(manifest), encoding="utf-8")
+    project = Project.load(project.project_root)
+    before = path.read_bytes()
+    moved = folder.rename(tmp_path / "moved")
+    with pytest.raises(ValueError, match="outside this Studio cohort"):
+        commit(moved, project)
+    assert path.read_bytes() == before
+
+
 @pytest.mark.parametrize("locked", [False, True])
 @pytest.mark.parametrize("restore", [False, True])
-def test_reviewed_relocation_keeps_deferred_ownership_and_locks(tmp_path, locked, restore):
+@pytest.mark.parametrize("relative", ["P002.bdf", "session/P002.bdf"])
+def test_reviewed_relocation_keeps_deferred_ownership_and_locks(tmp_path, locked, restore, relative):
     from Main_App.projects.project import Project
     from Main_App.processing.processing_controller import prepare_batch_files
 
     source = make_source()
     source["visits"] = source["visits"][:2]
     folder = tmp_path / "original"
-    folder.mkdir()
-    for n in (1, 2):
-        (folder / f"P{n:03}.bdf").write_bytes(bytes([n]))
+    (folder / relative).parent.mkdir(parents=True)
+    (folder / "P001.bdf").write_bytes(b"first")
+    (folder / relative).write_bytes(b"second")
     imported = write_source(tmp_path, source)
-    decisions = {"exec-1": ("matched", "P001.bdf"), "exec-2": ("matched", "P002.bdf")}
+    decisions = {"exec-1": ("matched", "P001.bdf"), "exec-2": ("matched", relative)}
 
     def commit(folder, current=None):
         return commit_study_review(
@@ -1749,13 +1816,15 @@ def test_reviewed_relocation_keeps_deferred_ownership_and_locks(tmp_path, locked
     project = commit(folder, project)
     assert len(selected_recording_ids(project.manifest)) == 1
     if restore:
-        decisions["exec-2"] = ("matched", "P002.bdf")
+        decisions["exec-2"] = ("matched", relative)
     moved = folder.rename(tmp_path / "relocated")
     project = Project.load(commit(moved, project).project_root)
     assert project.groups_locked == locked
-    assert {Path(row["raw_file"]).parent for row in project.recordings.values()} == {moved}
+    assert {Path(row["raw_file"]) for row in project.recordings.values()} == {
+        moved / "P001.bdf", moved / relative,
+    }
     assert set(prepare_batch_files(project)) == {moved / "P001.bdf"} | (
-        {moved / "P002.bdf"} if restore else set()
+        {moved / relative} if restore else set()
     )
     assert project.manifest["tools"]["studio_cohort"]["history"][-1]["raw_folder"] == str(folder)
     if locked:

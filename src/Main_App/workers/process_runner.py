@@ -129,13 +129,14 @@ from Main_App.processing.preprocessed_cache import (  # noqa: F401
 from Main_App.io.memmap_paths import file_memmap_path as _memmap_path_for_file
 from Main_App.workers.eeg_worker_runtime import initialize_eeg_worker, worker_fir_scope
 from Main_App.workers.mp_env import compute_dynamic_worker_ceiling
-from Main_App.workers.processing_admission import AdmissionWait, ProcessingAdmission, ProcessingWorkerAdmission
+from Main_App.workers.processing_admission import (
+    AdmissionWait, ProcessingAdmission, current_worker_admission, initialize_recording_worker,
+)
 
 import numpy as np
 import psutil  # soft memory cap
 
 logger = logging.getLogger("Main_App.Performance.process_runner")
-_WORKER_ADMISSION: ProcessingWorkerAdmission | None = None
 
 
 class _SourceEpochSetIncompleteError(RuntimeError):
@@ -302,16 +303,14 @@ def _worker_init() -> None:
     initialize_eeg_worker()
 
 
-def _admitted_worker_init(native_initializer, *admission_args) -> None:
-    global _WORKER_ADMISSION
-    native_initializer()
-    _WORKER_ADMISSION = ProcessingWorkerAdmission(*admission_args)
+_DEFAULT_WORKER_INIT = _worker_init
 
 
 def _process_admitted_file(file_path, settings, event_map, save_folder, project_root, index):
     started_ns = time.monotonic_ns()
-    if _WORKER_ADMISSION is not None:
-        _WORKER_ADMISSION.start(index)
+    admission = current_worker_admission()
+    if admission is not None:
+        admission.start(index)
     result = _process_one_file(file_path, settings, event_map, save_folder, project_root)
     result["_fpvs_worker_interval_ns"] = (started_ns, time.monotonic_ns())
     return result
@@ -486,6 +485,7 @@ def _run_full_pipeline_for_file(
     from Main_App.projects import validate_condition_output_names
 
     validate_condition_output_names(event_map)
+    admission = current_worker_admission()
     t0 = time.perf_counter()
     timings_ms: Dict[str, int] = {}
     export_receipts: List[Dict[str, object]] = []
@@ -1069,10 +1069,10 @@ def _run_full_pipeline_for_file(
                 log_func=_worker_log,
                 filename_for_log=file_path.name,
                 recording_contract=resolve_recording_contract(settings, raw=raw),
-                **({"before_notch": _WORKER_ADMISSION.before_notch,
-                    "before_kurtosis_scoring": _WORKER_ADMISSION.before_kurtosis,
-                    "before_processing_finish": _WORKER_ADMISSION.before_finish}
-                   if _WORKER_ADMISSION is not None else {}),
+                **({"before_notch": admission.before_notch,
+                    "before_kurtosis_scoring": admission.before_kurtosis,
+                    "before_processing_finish": admission.before_finish}
+                   if admission is not None else {}),
             )
             _record_timing("preprocessing", section_started)
             if raw_proc is None:
@@ -1151,8 +1151,8 @@ def _run_full_pipeline_for_file(
             # The signal is reusable even when the current review decisions changed.
             _apply_removed_electrode_review_metadata(file_path, settings)
 
-        if _WORKER_ADMISSION is not None:
-            _WORKER_ADMISSION.before_tail(raw_proc)
+        if admission is not None:
+            admission.before_tail(raw_proc)
         # A successful read or write just validated this Raw and recorded its geometry.
         geometry_identity = (
             settings["_fpvs_geometry"] if cache_status in {"hit", "stored"}
@@ -1995,7 +1995,19 @@ def _run_project_parallel(
     if not files:
         return {"cancelled": False}
 
+    cancelled = False
+
+    def _cancelled() -> bool:
+        nonlocal cancelled
+        if cancel_event is not None and cancel_event.is_set():
+            cancelled = True
+        return cancelled
+
+    if _cancelled():
+        return {"cancelled": True}
     current_sources = _condition_repair_sources_for_files(files, params.settings)
+    if _cancelled():
+        return {"cancelled": True}
     _requests, retired_repair_warnings = reconcile_condition_interpolation_sources(
         params.project_root, current_sources=current_sources,
     )
@@ -2015,6 +2027,8 @@ def _run_project_parallel(
     excluded_results: List[Dict[str, object]] = []
     active_files: list[Path] = []
     for file_path in files:
+        if _cancelled():
+            return {"cancelled": True}
         if _file_in_preflight_recording_exclusions(file_path, params.settings):
             preflight_info = inspect_bdf_header(file_path)
             result = _make_excluded_result(
@@ -2091,8 +2105,8 @@ def _run_project_parallel(
             }
         )
 
-    if not active_files:
-        return {"cancelled": False}
+    if _cancelled() or not active_files:
+        return {"cancelled": cancelled}
 
     worker_ceiling = min(len(active_files), compute_dynamic_worker_ceiling(params.max_workers))
     maxw = 0
@@ -2114,17 +2128,11 @@ def _run_project_parallel(
     total_rejected = 0
     broken_pool_reported = False
     files_with_audit = 0
-    cancelled = False
     shutdown_wait = True
     interrupted_files: List[str] = []
 
-    def _cancelled() -> bool:
-        nonlocal cancelled
-        if cancel_event is not None and cancel_event.is_set():
-            cancelled = True
-        return cancelled
-
     pool = None
+    pool_used = False
     peak_pool_workers = 0
     pool_starts = 0
     admission_wait = None
@@ -2164,6 +2172,14 @@ def _run_project_parallel(
                 memory_percent, memory_limit_ratio,
             )
 
+    def _release_idle_pool() -> None:
+        nonlocal pool, pool_used, maxw
+        pool.shutdown(wait=True, cancel_futures=True)
+        pool = None
+        pool_used = False
+        maxw = 0
+        admission.reset_pool(0)
+
     def _prepare_idle_pool() -> bool:
         nonlocal pool, maxw, peak_pool_workers, pool_starts
         if in_flight or not remaining:
@@ -2182,10 +2198,7 @@ def _run_project_parallel(
                     if offset is not None:
                         admission.solo_owner = remaining_indices[offset]
                         return True
-            pool.shutdown(wait=True, cancel_futures=True)
-            pool = None
-            maxw = 0
-            admission.reset_pool(0)
+            _release_idle_pool()
         population, solo_owner = admission.next_population(remaining_indices, worker_ceiling)
         if not population:
             _memory_status(admission.last_wait)
@@ -2193,9 +2206,12 @@ def _run_project_parallel(
         maxw = population
         admission.reset_pool(population, solo_owner)
         logger.debug("[MP STAGE] pool_create_start max_workers=%d files=%d", maxw, total)
+        # Preserve the profiling hook without importing this module (and NumPy)
+        # while spawn unpickles the default initializer in a new child.
+        initializer = initialize_eeg_worker if _worker_init is _DEFAULT_WORKER_INIT else _worker_init
         pool = ProcessPoolExecutor(
-            max_workers=maxw, mp_context=ctx, initializer=_admitted_worker_init,
-            initargs=(_worker_init, *admission.initializer_args()),
+            max_workers=maxw, mp_context=ctx, initializer=initialize_recording_worker,
+            initargs=(initializer, *admission.initializer_args()),
         )
         peak_pool_workers = max(peak_pool_workers, maxw)
         pool_starts += 1
@@ -2284,7 +2300,7 @@ def _run_project_parallel(
 
         def _submit_next_available() -> bool:
             """Submit one file if capacity and (if enabled) memory is OK."""
-            nonlocal remaining, peak_in_flight, max_memory_percent, growth_drain
+            nonlocal remaining, peak_in_flight, max_memory_percent, growth_drain, pool_used
             if not remaining:
                 _memory_status(admission.phase_wait if admission.requests else None)
                 return False
@@ -2301,9 +2317,11 @@ def _run_project_parallel(
             if len(in_flight) >= maxw:
                 _memory_status(admission.phase_wait if admission.requests else None)
                 return False
-            if in_flight and maxw < worker_ceiling and admission.joint_fit(remaining_indices, maxw + 1):
-                # Refilling every free slot prevents a reduced pool from ever
-                # draining. Finish its current owners before a fresh resize.
+            # Current owners finish before a resize. The pending queue alone
+            # must fill a larger pool without crossing an exclusive boundary.
+            if (in_flight and maxw < min(worker_ceiling, len(remaining_indices))
+                    and not any(admission.exclusive[i] for i in remaining_indices[:maxw + 1])
+                    and admission.joint_fit(remaining_indices, maxw + 1)):
                 growth_drain = True
                 logger.info("processing_pool_growth_drain workers=%d pending_files=%d", maxw, len(remaining))
                 _memory_status(AdmissionWait("pool_growth_drain"))
@@ -2320,6 +2338,11 @@ def _run_project_parallel(
                 max_memory_percent = percent_used
             if not mem_ok:
                 _memory_status(AdmissionWait("system_ram_soft_limit"), memory_percent=percent_used)
+                # Idle workers can keep RAM above the cap. An unused executor has no children to release.
+                if not in_flight and pool_used:
+                    _release_idle_pool()
+                return False
+            if _cancelled():
                 return False
 
             f = remaining[offset]
@@ -2339,6 +2362,7 @@ def _run_project_parallel(
                 params.project_root,
                 index,
             )
+            pool_used = True
             remaining.pop(offset)
             remaining_indices.pop(offset)
             in_flight[fut] = f

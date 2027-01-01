@@ -36,6 +36,72 @@ def _save(tmp_path, parts):
     return cache.save_preflight_qc_cache(tmp_path, result={"complete": True}, **parts)
 
 
+@pytest.mark.parametrize("outcome", ["publish", "timeout", "cancel", "external_busy"])
+def test_review_workers_share_bounded_publication_before_namespace_lock(tmp_path, monkeypatch, outcome):
+    from threading import Event
+    from contextlib import nullcontext
+
+    attempts, releases = [], []
+    cancel = Event()
+
+    def acquire(*, timeout):
+        assert 0 < timeout <= 0.5
+        attempts.append(timeout)
+        if outcome == "cancel":
+            cancel.set()
+        return outcome != "timeout"
+
+    lock = SimpleNamespace(acquire=acquire, release=lambda: releases.append(True))
+    monkeypatch.setattr(cache, "_REVIEW_PUBLICATION_GATE", None)
+    cache.set_review_publication_gate(lock, cancel)
+    _save(tmp_path, _parts(tmp_path, "events"))
+    assert not attempts
+    parts = _parts(tmp_path, "raw_diagnostics")
+    directory = cache.preflight_qc_cache_directory(tmp_path, namespace="raw_diagnostics")
+    if outcome == "publish":
+        _save(tmp_path, parts)
+        assert cache.load_preflight_qc_cache(tmp_path, **parts) == {"complete": True}
+    else:
+        directory.mkdir()
+        external = outcome == "external_busy"
+        with pruning.namespace_cache_publication_lock(directory) if external else nullcontext(True) as held:
+            assert held
+            with pytest.raises(InterruptedError if outcome == "cancel" else OSError):
+                _save(tmp_path, parts)
+        assert not list(directory.glob("*.json"))
+    assert len(attempts) == 1
+    assert releases == ([] if outcome == "timeout" else [True])
+
+
+@pytest.mark.parametrize("stage", ["prepare_pruning_candidates", "fsync", "replace_cache_file"])
+def test_cancelled_review_preserves_previous_diagnostics(tmp_path, monkeypatch, stage):
+    from threading import Event, Lock
+
+    parts = _parts(tmp_path, "raw_diagnostics")
+    old = _save(tmp_path, parts)
+    previous = old.read_bytes()
+    parts["settings"]["threshold"] = 10
+    lock, cancel = Lock(), Event()
+    monkeypatch.setattr(cache, "_REVIEW_PUBLICATION_GATE", (lock, cancel))
+
+    owner = cache.os if stage == "fsync" else cache
+    operation = getattr(owner, stage)
+
+    def cancel_after_operation(*args, **kwargs):
+        result = operation(*args, **kwargs)
+        cancel.set()
+        return result
+
+    monkeypatch.setattr(owner, stage, cancel_after_operation)
+    with pytest.raises(InterruptedError):
+        _save(tmp_path, parts)
+    assert not lock.locked()
+    assert old.read_bytes() == previous
+    assert not list(old.parent.glob("*.tmp"))
+    new = cache.preflight_qc_cache_path(tmp_path, **parts)
+    assert new.exists() == (stage == "replace_cache_file")
+
+
 @pytest.mark.parametrize("namespace", ["", "events", "occurrences", "raw_diagnostics"])
 def test_cold_publication_writes_one_complete_index(tmp_path, monkeypatch, namespace):
     writes = []
@@ -239,6 +305,23 @@ def test_advisory_lock_is_nonblocking_and_survives_body_exception(tmp_path):
     with pruning.namespace_cache_publication_lock(directory) as acquired:
         assert acquired
     assert (directory / ".publication.lock").exists()
+
+
+def test_busy_empty_lock_file_is_not_written_by_the_losing_process(tmp_path):
+    path = tmp_path / ".publication.lock"
+    with path.open("x+b") as owner:
+        if sys.platform == "win32":
+            import msvcrt
+            msvcrt.locking(owner.fileno(), msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(owner.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        with pruning.namespace_cache_publication_lock(tmp_path) as acquired:
+            assert not acquired
+        assert path.stat().st_size == 0
+    with pruning.namespace_cache_publication_lock(tmp_path) as acquired:
+        assert acquired
+    assert path.read_bytes() == b"0"
 
 
 def test_process_exit_does_not_leave_a_stuck_lock(tmp_path):

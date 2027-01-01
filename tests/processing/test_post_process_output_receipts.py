@@ -323,6 +323,37 @@ def test_metric_rows_reuse_canonical_fingerprint_without_changing_metric_bytes(
     assert epochs.get_data(copy=True).tobytes() == original_bytes
 
 
+def test_dense_spectra_released_between_conditions(tmp_path, monkeypatch):
+    from weakref import ref
+    from Main_App.exports import post_process as module
+
+    full_snr = module._full_snr
+    write = module.write_results_workbook
+    matrices, frames = [], []
+
+    def calculate(amplitudes, **kwargs):
+        assert all(frame() is None for frame in frames)
+        snr = full_snr(amplitudes, **kwargs)
+        matrices.extend((ref(amplitudes), ref(snr)))
+        return snr
+
+    def publish(**kwargs):
+        assert all(matrix() is None for matrix in matrices)
+        for name in ("FullFFT Amplitude (uV)", "FullSNR"):
+            frames.append(ref(kwargs["dataframes_to_save"][name]))
+        frames.append(ref(kwargs["spectral_metric_qc_df"]))
+        return write(**kwargs)
+
+    monkeypatch.setattr(module, "_full_snr", calculate)
+    monkeypatch.setattr(module, "write_results_workbook", publish)
+    app = _app(tmp_path, _epochs())
+    app.preprocessed_data["Objects"] = [_epochs(sampling_rate=40.0)]
+    post_process(app, ["Faces", "Objects"])
+
+    assert len(matrices) == 4 and len(frames) == 6
+    assert [receipt["status"] for receipt in app.export_receipts] == ["written", "written"]
+
+
 def test_metric_row_fingerprint_refreshes_for_each_condition(tmp_path):
     from Main_App.io.condition_data import read_condition_sheet
 

@@ -84,7 +84,10 @@ def _stable_document(path: Path) -> Any:
              "Malformed native processing-run journal framing")
     values = [_json_load(path, line) for line in content.splitlines()]
     _require(all(isinstance(value, dict) and isinstance(value.get("timestamp"), str)
-                 and value.get("processing_fingerprint_version") == "processing_fingerprint_v13_v3_trigger_alignment"
+                 and value.get("processing_fingerprint_version") in (
+                     "processing_fingerprint_v13_v3_trigger_alignment",
+                     "processing_fingerprint_v14_reviewed_electrodes",
+                 )
                  for value in values), "Uncharacterized processing-run journal schema")
     return values
 

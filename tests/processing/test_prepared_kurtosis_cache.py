@@ -522,7 +522,7 @@ def test_bad_checksum_is_rejected_before_parsing_any_snapshot(recording, monkeyp
         stream.seek(-1, 2)
         stream.write(bytes([value ^ 1]))
     monkeypatch.setattr(cache, "admitted_checkpoint_snapshot", lambda size, *_: size)
-    monkeypatch.setattr(cache.np, "load", lambda *_a, **_k: pytest.fail("Unverified checkpoint parsed"))
+    monkeypatch.setattr(cache.np.lib.npyio.NpzFile, "__init__", lambda *_a, **_k: pytest.fail("Unverified checkpoint parsed"))
     assert cache.load_checkpoint(identity) is None
 
 

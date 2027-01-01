@@ -45,19 +45,26 @@ CPU and platform limits. Windows additionally
 respects the 61-worker maximum supported by `ProcessPoolExecutor`. Linux
 includes the process's cgroup CPU quota and memory limit across its visible
 ancestors. Each stage separately checks current physical availability and, on
-Windows, commit headroom. Linux admission also checks remaining cgroup memory.
-Estimates, host reserves and process floors
-determine admitted concurrency. Unsupported routes retain exclusive native work.
+Windows, commit headroom. On Linux, each visible finite memory limit needs
+readable current usage. Processing and QC recheck cgroup CPU limits and the
+one-worker RAM tier before admitting new work. A falling limit leaves existing
+jobs eligible for phase grants. An active pool retains every worker floor
+until it drains. If a requested phase plus those floors and the host reserve
+exceeds the new physical limit, report the capacity error immediately.
+If every owner needs a grant and their combined reservation exceeds that
+limit, reject any request that cannot fit alone first. If the group still
+cannot advance, release one owner with a capacity error. A sole owner can finish without
+reserving unused emergency memory. It must still pass both live checks.
+Unsupported routes retain exclusive native work.
 These checks cannot prevent another application allocating after a snapshot.
 
 The shared RAM recommendations also serve `compute_effective_max_workers`.
 That older API retains its twenty-worker ceiling for Sensitivity Analysis and
 historical callers without live admission.
-The GUI resolves current project ceilings for preflight, preparation and normal
-runs rather than reusing a previous run's worker count. Saved canonical and legacy
-worker settings remain compatible; a positive value is a ceiling, not a guaranteed
-number of active workers. RAM preload remains an explicit setting and is not
-silently changed to disk loading when headroom falls.
+The GUI resolves project ceilings for each run. Direct preflight and kurtosis
+calls use `project_worker_override` for current and legacy settings when the
+caller omits `max_workers`. A positive value limits concurrency. Admission can
+use fewer workers. Low headroom never changes the explicit RAM preload setting.
 
 Preflight reserves marker and diagnostic-window evidence across the entire
 recording. For a confirmed BioSemi64 BDF with characterized source geometry,
@@ -79,10 +86,10 @@ Common long-running work:
   source/protocol identity and receipt check still runs. Canonical plan order
   determines returned rows and the first exception, regardless of completion
   order. All readers close before the caller publishes a ledger or completion.
-  CPU affinity and the project worker ceiling bound the population. Before
-  every submission, live available physical RAM and Windows commit headroom
-  account for background use; no owned-memory add-back or Raw-worker floor is
-  applied. A 32 MiB scratch allowance plus bounded uncompressed NPY metadata and
+  Cell validation and resumed repairs use the shared process CPU, affinity,
+  RAM tier and project ceiling. Each submission checks current physical RAM
+  and Windows commit headroom without adding back owned memory or applying
+  the Raw-worker floor. A 32 MiB scratch allowance plus bounded NPY metadata and
   declaration workspace reserves small header/checksum allocations, without
   loading dense FFT/metric arrays. Unknown, legacy, changed or oversized budget
   inputs run alone through the native validator. Reduced headroom drains current
@@ -113,24 +120,30 @@ Common long-running work:
   re-inclusion can use the normal scanner fallback rather than restart
   speculative work. The worker performs maintenance while awaiting final
   cleanup, never by closing memmaps on the GUI thread.
-  Step 6 reuses completed
-  sources and stops queued speculative work. No-action steps 2, 3, and 5 show
+  Step 6 reuses completed sources and stops queued speculative work. With a
+  one-worker limit, finish an active prefetch before starting a foreground
+  load. No-action steps 2, 3, and 5 show
   a brief counted summary with Continue; step 4 retains the editable electrode
   table and Save / Next. These controls have no timed delay or preload-completion
   requirement. CI coverage is `tests/gui/test_qc_source_prefetch_qt.py`; local
   verification uses source-cache, scanner, orchestration, and worker doubles.
 - The standard GUI's QC-16 preparation uses the spawned review-only pool in
-  `Main_App.workers.kurtosis_review_process`. The background scan classifies
+  `Main_App.workers.kurtosis_review_process`. A failed memory probe stops a
+  settings-backed scan. Only the legacy settings-free path can use a worker
+  count alone. The background scan classifies
   canonical exclusions and validates approved timing before scheduling eligible
   recordings. The CPU/affinity and current project ceiling bound the pool;
   Auto prepares batches on the qualified built-in route with up to seven workers
   within its shared RAM and CPU ceiling. Explicit worker limits and other
   routes retain the shared calculation. Initial memory pressure does not
-  permanently shrink the ceiling. A drained
-  executor can shrink or grow with current headroom. A new multi-worker population
-  requires a first-fit group of pending recordings whose combined credits, shared
-  emergency reserve and worker floors fit both live memory limits. An existing pool
-  continues while it can admit useful work. Every reservation includes all live
+  permanently shrink the ceiling. Pause refills for growth only when enough
+  ordinary recordings remain queued to fill the larger pool after active jobs
+  finish. A drained executor can resize with current headroom. A new pool needs
+  a first-fit group of pending recordings whose combined credits, shared
+  emergency reserve and worker floors fit both live memory limits. If headroom
+  drops before submission, replan the idle pool. Uncharacterized recordings
+  always run alone in a single-worker pool. On interruption, signal cancellation
+  before joining workers that may be waiting for a grant. Every reservation includes all live
   worker floors, even when worker identity is still being established. The
   GUI-neutral `review_resource_budget` module obtains source-bound ordinary
   BDF geometry using the existing validated lazy loader and bounds loading,
@@ -152,7 +165,8 @@ Common long-running work:
   unpinned routes retain the exclusive legacy source-size fallback. No signal
   arrays or cross-run geometry cache are retained by the scheduler.
   Before admissions, the first-fit queue refreshes OS physical availability
-  and Windows CommitLimit-minus-CommitTotal. When both budgets cover all
+  and Windows CommitLimit-minus-CommitTotal. Reuse the Windows API binding
+  and allocate a fresh result buffer for each poll. When both budgets cover all
   reservations and pool floors in full, admission skips process working-set
   queries. Otherwise the queue queries known owners and refreshes host headroom
   before deciding. Only matching-process unique resident pages offset physical
@@ -234,10 +248,18 @@ Common long-running work:
   budget, and owned-memory offsets require matching process identity. Active
   jobs are accounted for until they finish; executors resize only after draining.
   Pool sizing checks a group of recordings against live headroom and all
-  worker floors. When a larger group fits, a reduced pool drains before
-  resizing. Current jobs, phase grants and cancellation continue through
-  the drain. Wait telemetry separates idle time from time with recordings
-  in flight, and reports physical RAM, commit, and soft-limit reasons.
+  worker floors. A reduced pool drains for growth only if a larger group fits
+  and enough queued recordings remain before the next exclusive boundary.
+  Current jobs, phase grants and cancellation continue through
+  the drain. Recheck cancellation after admission and progress callbacks,
+  before submitting more work. A single recording that cannot fit even at
+  total host capacity fails explicitly. If the system RAM cap blocks a
+  submission, release a fully idle pool that has run jobs. A fresh executor
+  has no worker memory to reclaim. Temporary pressure remains cancellable.
+  For a slow run, inspect `processing_memory_admission` for the shortfall
+  and `processing_memory_wait_summary` for seconds by reason and activity.
+  Windows commit can block admission even with free physical RAM. Compare
+  `worker_ceiling` and `peak_in_flight` in `mp_run_summary`.
   The scheduler keeps source order among recordings that fit. An exclusive
   recording waits for its predecessors to finish before starting. Each admitted
   job receives its own event plan and recording-specific kurtosis decision.
@@ -463,14 +485,14 @@ Rules:
   Queue faults request cancellation and retain the run lock until the
   controller stops. The GUI records completed results, reports controller
   failure, and skips downstream processing for that failed run.
-- The spawned-worker initializer calls `set_worker_thread_limits()`. It retains
-  a `threadpoolctl` limiter for already-loaded BLAS/OpenMP pools, sets the
-  environment for subsequently loaded libraries, and limits NumExpr if already
-  imported. This changes only child-process thread counts; the parent keeps its
-  existing thread policy. Scientific parameters and processing order are
-  unchanged. `tests/processing/test_worker_thread_limits.py` verifies effective
-  runtime limits across repeated tasks in one real spawned child and byte-exact
-  synthetic FIR/notch/resampling/FFT/kurtosis parity against an uncapped child.
+- Keep `initialize_recording_worker` and its initializer arguments lightweight.
+  Spawn imports their modules before it calls the initializer. Importing
+  `process_runner` there would create native thread pools at the parent's size.
+  The child sets a one-thread environment before that import. Both recording
+  and review workers also call `set_worker_thread_limits()` to limit preloaded
+  BLAS/OpenMP and NumExpr without changing the parent.
+  `tests/processing/test_worker_thread_limits.py` checks import order, repeated
+  work and byte-exact synthetic FIR/notch/resampling/FFT/kurtosis results.
 - Log diagnostics with structured logging.
 - Main App preprocessing cancellation is a hard-stop request: `MpRunnerBridge.cancel()`
   sets the shared cancel event, `run_project_parallel()` terminates active

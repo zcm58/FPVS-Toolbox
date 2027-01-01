@@ -107,6 +107,18 @@ def test_required_commit_probe_failure_is_actionable(setup):
         build([Estimate()])
 
 
+@pytest.mark.parametrize("initial_gib,live_gib", [(1.5, 1.5), (16, 3)])
+def test_drained_pool_does_not_wait_for_more_than_total_capacity(setup, initial_gib, live_gib):
+    snapshot, build = setup
+    initial = int(initial_gib * GIB)
+    snapshot[0] = ReviewMemorySnapshot(initial, initial, 8 * GIB, True)
+    state = build([Estimate()])
+    live = int(live_gib * GIB)
+    snapshot[0] = ReviewMemorySnapshot(live, live, 8 * GIB, True)
+    with pytest.raises(ReviewMemoryProbeError, match="physical memory capacity"):
+        state.next_population([0], 1)
+
+
 def test_physical_owned_pages_do_not_earn_private_commit_credit(monkeypatch, setup):
     snapshot, build = setup
     state = build([Estimate()])
@@ -149,6 +161,136 @@ def test_healthy_singleton_does_not_require_hypothetical_source_rate_tail(setup)
     state = build([Estimate(2 * GIB, 6 * GIB)])
     snapshot[0] = ReviewMemorySnapshot(16 * GIB, 8 * GIB, 8 * GIB, True)
     assert state.next_population([0], 7) == (1, 0)
+
+
+def test_lower_quota_stops_refills_but_keeps_owner_grants_and_real_pool_floors(setup):
+    snapshot, build = setup
+    state = build([Estimate(2 * GIB, GIB)] * 3)
+    state.reset_pool(3)
+    state.submitted(0)
+    snapshot[0] = ReviewMemorySnapshot(16 * GIB, 6 * GIB, 14 * GIB, True, quota_cpus=2)
+    state.events.put({"type": "request", "index": 0, "required_bytes": 3 * GIB})
+    state.grant_waiting()
+    assert state.requests == {0: 3 * GIB}  # Three floors and the host reserve still apply.
+    snapshot[0] = ReviewMemorySnapshot(16 * GIB, 14 * GIB, 14 * GIB, True, quota_cpus=2)
+    state.grant_waiting()
+    assert state.grant_status[0] == 1
+    assert state.first_fitting([1, 2]) is None
+    assert state.last_wait.reason == "live_worker_limit"
+    snapshot[0] = ReviewMemorySnapshot(16 * GIB, 14 * GIB, 14 * GIB, True, quota_cpus=3)
+    assert state.first_fitting([1, 2]) == 0
+
+
+@pytest.mark.parametrize("total, expected_status", [(6, -2), (7, 1)])
+def test_processing_grant_after_hard_capacity_drop(monkeypatch, setup, total, expected_status):
+    snapshot, build = setup
+    snapshot[0] = ReviewMemorySnapshot(16 * GIB, 15 * GIB, 15 * GIB, True)
+    state = build([Estimate(2 * GIB, GIB)] * 3)
+    state.reset_pool(3)
+    for index in range(3):
+        assert state.fits(index)
+        state.submitted(index)
+    state.workers[123] = (1.0, 0)
+    monkeypatch.setattr(admission, "probe_owned_memory", lambda *_: OwnedMemory(GIB, GIB))
+    state.events.put({"type": "request", "index": 0, "required_bytes": 3 * GIB})
+
+    # Other jobs can release their recording credits, but the pool stays live.
+    snapshot[0] = ReviewMemorySnapshot(7 * GIB, 6 * GIB, 6 * GIB, True)
+    state.grant_waiting()
+    assert not state.grant_events[0].is_set()
+    state.completed(1)
+    state.completed(2)
+    for physical, commit in ((5, 6), (6, 5)):
+        snapshot[0] = ReviewMemorySnapshot(7 * GIB, physical * GIB, commit * GIB, True)
+        state.grant_waiting()
+        assert not state.grant_events[0].is_set()
+
+    # 3 GiB request + three floors + host margin needs 7 GiB total.
+    # The owner's 1 GiB reduces the required free bytes only.
+    snapshot[0] = ReviewMemorySnapshot(total * GIB, (total - 1) * GIB, 6 * GIB, True)
+    state.grant_waiting()
+    assert state.grant_events[0].is_set()
+    assert state.grant_status[0] == expected_status
+    assert not state.requests
+
+
+@pytest.mark.parametrize("borrower", [False, True])
+def test_simultaneous_phase_requests_cannot_deadlock_after_limit_drop(setup, borrower):
+    snapshot, build = setup
+    snapshot[0] = ReviewMemorySnapshot(16 * GIB, 15 * GIB, 15 * GIB, True)
+    state = build([Estimate(2 * GIB, (4 if borrower else 1) * GIB), Estimate(2 * GIB, GIB)])
+    state.reset_pool(2)
+    state.submitted(0)
+    state.submitted(1)
+    if borrower:
+        state.events.put({"type": "request", "index": 0, "required_bytes": 3 * GIB})
+        state.grant_waiting()
+        assert state.emergency_owner == 0
+        state.grant_events[0].clear()
+    for index in (1, 0):
+        required = 4 if borrower and index == 0 else 3
+        state.events.put({"type": "request", "index": index, "required_bytes": required * GIB})
+
+    # Available bytes alone cannot prove the requests will never fit.
+    snapshot[0] = ReviewMemorySnapshot(16 * GIB, 5 * GIB, 5 * GIB, True)
+    state.grant_waiting()
+    assert not any(event.is_set() for event in state.grant_events)
+    total = (8 if borrower else 7) * GIB
+    snapshot[0] = ReviewMemorySnapshot(total, total, total, True)
+    state.grant_waiting()
+    rejected = 0 if borrower else 1
+    assert state.grant_events[rejected].is_set() and state.grant_status[rejected] == -2
+    assert not state.grant_events[1 - rejected].is_set()
+    state.completed(rejected)
+    state.grant_waiting()
+    assert state.grant_status[1 - rejected] == 1
+
+
+@pytest.mark.parametrize("order", [(0, 1), (1, 0)])
+@pytest.mark.parametrize("top_up", [False, True])
+def test_impossible_request_releases_only_its_own_file_after_limit_drop(setup, order, top_up):
+    snapshot, build = setup
+    snapshot[0] = ReviewMemorySnapshot(16 * GIB, 15 * GIB, 15 * GIB, True)
+    state = build([Estimate(2 * GIB, 4 * GIB), Estimate(2 * GIB, 2 * GIB)])
+    state.reset_pool(2)
+    for index in range(2):
+        state.submitted(index)
+    if top_up:
+        state.events.put({"type": "request", "index": 1, "required_bytes": 3 * GIB})
+        state.grant_waiting()
+        assert state.emergency_owner == 1
+        state.grant_events[1].clear()
+        state.grant_status[1] = 0
+
+    # Two worker floors and the host reserve leave exactly 4 GiB.
+    snapshot[0] = ReviewMemorySnapshot(7 * GIB, 7 * GIB, 7 * GIB, True)
+    for index in order:
+        state.events.put({"type": "request", "index": index, "required_bytes": (6, 4)[index] * GIB})
+    state.grant_waiting()
+    assert state.grant_status == [-2, 0]
+    assert state.grant_events[0].is_set() and not state.grant_events[1].is_set()
+    state.completed(0)
+    state.grant_waiting()
+    assert state.grant_status[1] == 1 and state.grant_events[1].is_set()
+    assert state.active == {1: 4 * GIB}
+
+
+def test_last_owner_can_drop_only_the_unused_reserve_after_a_hard_limit_drop(setup):
+    snapshot, build = setup
+    state = build([Estimate(2 * GIB, 4 * GIB), Estimate()])
+    state.reset_pool(2)
+    state.submitted(0)
+    state.events.put({"type": "request", "index": 0, "required_bytes": 3 * GIB})
+    snapshot[0] = ReviewMemorySnapshot(6 * GIB, 5 * GIB, 6 * GIB, True)
+    state.grant_waiting()
+    assert not state.grant_events[0].is_set()
+    snapshot[0] = ReviewMemorySnapshot(6 * GIB, 6 * GIB, 6 * GIB, True)
+    state.grant_waiting()
+    assert state.grant_status[0] == 1 and state.solo_owner == 0
+    snapshot[0] = ReviewMemorySnapshot(16 * GIB, 15 * GIB, 15 * GIB, True)
+    assert state.first_fitting([1]) is None
+    state.completed(0)
+    assert state.first_fitting([1]) == 0
 
 
 def test_only_one_source_rate_borrower_runs_until_its_file_completes(setup):

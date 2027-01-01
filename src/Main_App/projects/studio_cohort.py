@@ -354,6 +354,7 @@ class StudyReview:
     signal_ids: dict = field(default_factory=dict)
     header_sha256: str = ""
     sampling_rates: dict[str, float] = field(default_factory=dict)
+    check_rates: bool = False
 
     def rate_warning(self, visit: Mapping, name: str) -> str:
         return _rate_warning(visit, name, self.sampling_rates)
@@ -378,12 +379,16 @@ def _review_header_digest(source: Mapping) -> str:
     return digest({key: value for key, value in source.items() if key != "visits"})
 
 
-def _reviewed_visit_hashes(rows: tuple[ReviewRow, ...], revision: str) -> list[str]:
+def _reviewed_visit_hashes(rows: tuple[ReviewRow, ...], visits: list, revision: str) -> list[str]:
     """Verify the list digest with the same canonical bytes needed for the per-visit receipts."""
     roster = hashlib.sha256(b"[")
     hashes = []
     for index, row in enumerate(rows):
         data = _canonical_bytes(row.visit)
+        # A reloaded copy must match the reviewed bytes. Python equality
+        # alone treats a JSON boolean and the integer 1 as interchangeable.
+        if visits[index] is not row.visit and _canonical_bytes(visits[index]) != data:
+            raise ValueError("Studio visit evidence changed after review. Reopen the roster before confirming.")
         if index:
             roster.update(b",")
         roster.update(data)
@@ -394,9 +399,8 @@ def _reviewed_visit_hashes(rows: tuple[ReviewRow, ...], revision: str) -> list[s
     return hashes
 
 
-def _recording_inventory(folder: Path, visits, *, hash_names: set[str] | None = None):
+def _recording_inventory(folder: Path, *, check_rates: bool, hash_names: set[str] | None = None):
     files, unreadable, signal_ids, rates = {}, {}, {}, {}
-    check_rates = any(_configured_rate(visit) is not None for visit in visits)
     for path in sorted(folder.rglob("*")):
         if not is_eeg_recording_file(path) or not path.is_file():
             continue
@@ -632,7 +636,8 @@ def review_study(imported, folder: Path, existing=None, *, hardware: str | None 
     parents = {key: parent for key, v in executions.items()
                if (parent := studio_continuation_parent(v.get("session_id")))}
     successors = Counter(parents.values())
-    files, unreadable, signal_ids, rates = _recording_inventory(folder, visits)
+    check_rates = any(_configured_rate(visit) is not None for visit in visits)
+    files, unreadable, signal_ids, rates = _recording_inventory(folder, check_rates=check_rates)
     signal_counts = Counter(signal_ids.values())
     by_pid: dict[str, list[str]] = {}
     for name in files:
@@ -729,7 +734,7 @@ def review_study(imported, folder: Path, existing=None, *, hardware: str | None 
         row.get("in_source_roster", True) or key in overlapping or _retained_recording_needs_review(row, files, same_folder))}
     return StudyReview(tuple(rows), files, omitted, folder, baseline, previous, unreadable,
                        imported.source_sha256, existing.project_root if existing is not None else None, signal_ids,
-                       _review_header_digest(source), rates)
+                       _review_header_digest(source), rates, check_rates)
 
 
 def _hardware(visit):
@@ -779,14 +784,18 @@ def _studio_recording_id(visit_id: str) -> str:
 
 def _reviewed_state(imported, review, decisions, omissions, versions, warnings, hardware):
     source = imported.provenance
+    visits = source.get("visits")
     if (_review_header_digest(source) != review.header_sha256
-            or source.get("visits") != [row.visit for row in review.rows]):
+            or not isinstance(visits, list) or len(visits) != len(review.rows)):
         raise ValueError("The Studio roster changed after review. Reopen the roster before confirming.")
-    hashes = _reviewed_visit_hashes(review.rows, source["roster_revision"])
+    hashes = _reviewed_visit_hashes(review.rows, visits, source["roster_revision"])
     if not versions or set(versions) - {version_key(r.visit) for r in review.rows}:
         raise ValueError("Select an experiment version present in the roster.")
-    if len(versions) > 1 and tuple(warnings) != (True, True):
-        raise ValueError("Mixing versions requires both comparability confirmations.")
+    confirmations = []
+    if len(versions) > 1:
+        confirmations = list(warnings)
+        if len(confirmations) != 2 or any(value is not True for value in confirmations):
+            raise ValueError("Mixing versions requires both comparability confirmations.")
     if set(omissions) != set(review.omitted) or any(v not in {"retain", "archive"} for v in omissions.values()):
         raise ValueError("Explicitly resolve each omitted visit before changing project membership.")
     matches = {}
@@ -877,7 +886,7 @@ def _reviewed_state(imported, review, decisions, omissions, versions, warnings, 
         **({"website_study": dict(source["website_study"])} if source.get("website_study") else {}),
         "study_id": source["study_id"], "project_id": source["project_id"], "roster_revision": source["roster_revision"],
         "roster_sequence": source["roster_sequence"], "raw_folder": str(review.folder),
-        "versions": sorted(versions), "mixed_version_confirmations": list(warnings) if len(versions) > 1 else [],
+        "versions": sorted(versions), "mixed_version_confirmations": confirmations,
         "visits": matches, "source_sha256": imported.source_sha256, "method_sha256": digest(signature[0]),
     }
     return state, signature[0], selection
@@ -1002,8 +1011,13 @@ def commit_study_review(projects_root, imported, review, *, decisions, omissions
     present = {row.visit.get("visit_id") for row in review.rows}
     hash_names.update(visit["raw_file"] for key, visit in review.prior.get("visits", {}).items()
                       if key not in present and visit["decision"] == "matched" and omissions.get(key) != "archive")
-    files, _, signal_ids, _ = _recording_inventory(review.folder, imported.provenance["visits"], hash_names=hash_names)
-    if files.keys() != review.files.keys() or any(signal_ids.get(k) != review.signal_ids.get(k) for k in hash_names) or any(
+    # Repeat the preview's checks without interpreting unverified, mutable visits.
+    files, _, signal_ids, rates = _recording_inventory(
+        review.folder, check_rates=review.check_rates, hash_names=hash_names,
+    )
+    if rates != review.sampling_rates or files.keys() != review.files.keys() or any(
+        signal_ids.get(k) != review.signal_ids.get(k) for k in hash_names
+    ) or any(
         any(review.files[name].get(k) != v for k, v in current.items()) for name, current in files.items()
     ):
         raise ValueError("The EEG folder changed after review. Reopen the roster to check its matches.")
@@ -1094,10 +1108,12 @@ def _relocate_study_sources(current, manifest, folder, previous):
     """Rebase cohort-owned registrations after the analyst chooses the moved EEG folder."""
     old_folder = Path(previous["raw_folder"])
     # Deferral drops the active recording_id, but the retained registration
-    # must still be attributable to a previously reviewed match. Never infer
-    # ownership from the filename or the "studio_" prefix alone.
-    owned_ids = set()
+    # must still agree with the latest match. A mismatch cannot be authorized
+    # by a superseded approval for the same recording.
+    ownership = {}
     for receipt in (previous, *reversed(previous.get("history", ()))):
+        if len(ownership) == len(current.recordings):
+            break
         if receipt.get("study_id") != previous["study_id"]:
             continue
         for key, visit in receipt.get("visits", {}).items():
@@ -1105,16 +1121,23 @@ def _relocate_study_sources(current, manifest, folder, previous):
                 continue
             recording_id = visit.get("recording_id")
             row = current.recordings.get(recording_id)
-            if (row and recording_id == _studio_recording_id(key)
-                    and row["visit_index"] == visit.get("participant_session_number")
-                    and Path(row["raw_file"]).name == visit.get("raw_file")):
-                owned_ids.add(recording_id)
+            if not row or recording_id in ownership:
+                continue
+            # Inventory names retain subfolders. Compare the full reviewed
+            # relative path, including for a deferred visit moved previously.
+            path = Path(row["raw_file"])
+            ownership[recording_id] = (
+                recording_id == _studio_recording_id(key)
+                and row["visit_index"] == visit.get("participant_session_number")
+                and path.is_relative_to(old_folder)
+                and path.relative_to(old_folder).as_posix() == visit.get("raw_file")
+            )
     expected_groups = deepcopy(current.groups)
     for source_id, source in current.recording_sources.items():
         if not source.get("reviewed_files_only") or Path(source["raw_input_folder"]) != old_folder:
             continue
         members = {key: row for key, row in current.recordings.items() if row["source_id"] == source_id}
-        if members.keys() - owned_ids:
+        if any(not ownership.get(key) for key in members):
             raise ValueError(f"Recording source {source_id} also contains registrations outside this Studio cohort. "
                              "Review its source folder in the project before relocating the study.")
         manifest["recording_sources"][source_id]["raw_input_folder"] = str(folder)

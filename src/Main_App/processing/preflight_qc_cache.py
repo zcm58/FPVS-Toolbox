@@ -15,6 +15,7 @@ import os
 import tempfile
 import threading
 from collections.abc import Mapping, Sequence
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
@@ -37,6 +38,36 @@ PREFLIGHT_QC_CACHE_RELATIVE_DIRECTORY = (
     / PREFLIGHT_QC_CACHE_METHOD_DIRECTORY
 )
 _CACHE_WRITE_LOCK = threading.Lock()
+_REVIEW_PUBLICATION_GATE = None
+
+
+def set_review_publication_gate(lock, cancel_event) -> None:
+    """Install a lock shared only by the spawned workers in one review pool."""
+    global _REVIEW_PUBLICATION_GATE
+    _REVIEW_PUBLICATION_GATE = (lock, cancel_event)
+
+
+def _check_review_cancellation(cancelled) -> None:
+    if cancelled is not None and cancelled.is_set():
+        raise InterruptedError("Review cancelled while caching diagnostics")
+
+
+@contextmanager
+def _review_publication(namespace: str):
+    if namespace != "raw_diagnostics" or _REVIEW_PUBLICATION_GATE is None:
+        yield
+        return
+    lock, cancelled = _REVIEW_PUBLICATION_GATE
+    # Peers frequently finish together. Bound the wait even if one crashes.
+    acquired = not cancelled.is_set() and lock.acquire(timeout=0.25)
+    try:
+        _check_review_cancellation(cancelled)
+        if not acquired:
+            raise OSError("Review publication gate is busy")
+        yield cancelled
+    finally:
+        if acquired:
+            lock.release()
 
 
 def preflight_qc_cache_directory(project_root: Path, *, namespace: str = "") -> Path:
@@ -221,7 +252,7 @@ def save_preflight_qc_cache(
         allow_nan=False,
     ) + "\n"
 
-    with _CACHE_WRITE_LOCK:
+    with _CACHE_WRITE_LOCK, _review_publication(namespace) as cancelled:
         if not safe_cache_directory(Path(project_root), cache_directory):
             raise OSError("Preflight cache directory is not a safe project-local directory")
         cache_directory.mkdir(parents=True, exist_ok=True)
@@ -233,7 +264,9 @@ def save_preflight_qc_cache(
                 namespace=namespace, schema_version=PREFLIGHT_QC_CACHE_SCHEMA_VERSION,
                 method_directory=PREFLIGHT_QC_CACHE_METHOD_DIRECTORY,
             )
-            _publish_cache_file(cache_directory, destination, fingerprint, serialized)
+            _check_review_cancellation(cancelled)
+            _publish_cache_file(cache_directory, destination, fingerprint, serialized, cancelled)
+            _check_review_cancellation(cancelled)
             prune_after_publication(
                 Path(project_root), destination, prepared,
                 namespace=namespace, schema_version=PREFLIGHT_QC_CACHE_SCHEMA_VERSION,
@@ -244,7 +277,7 @@ def save_preflight_qc_cache(
 
 
 def _publish_cache_file(
-    cache_directory: Path, destination: Path, fingerprint: str, serialized: str,
+    cache_directory: Path, destination: Path, fingerprint: str, serialized: str, cancelled,
 ) -> None:
     """Publish the completed cache while its namespace lock remains held."""
 
@@ -264,6 +297,7 @@ def _publish_cache_file(
             stream.write(serialized)
             stream.flush()
             os.fsync(stream.fileno())
+        _check_review_cancellation(cancelled)
         replace_cache_file(temporary_path, destination)
     finally:
         try:

@@ -309,13 +309,49 @@ def _read_companion_selection(
     x_max: float,
     included_electrodes_upper: set[str] | None,
 ) -> tuple[pd.DataFrame, List[float], List[str]] | None:
+    if session._spectral_sheets is None and not isinstance(session._source, bytes):
+        from Main_App.io.spectral_data import (
+            _checked_companion_path,
+            _declared_sheet,
+            _select_sheet_columns,
+        )
+
+        # Select and read against the same verified grid, even during publication.
+        source = Path(session._source)
+        payload = _declared_sheet(source, sheet_name)
+        if payload is None:
+            return None
+        frequencies, columns = _companion_columns(payload.columns[sheet_name], x_min, x_max)
+        if not columns:
+            _checked_companion_path(source, payload)
+            return pd.DataFrame(columns=["Electrode"]), [], []
+        selected = _select_sheet_columns(
+            source, payload, sheet_name, ["Electrode", *columns],
+            included_electrodes_upper=included_electrodes_upper,
+        )
+        return selected, frequencies, columns
+
     frame = session.spectral_sheet(sheet_name)
     if frame is None:
         return None
-    if "Electrode" not in frame.columns:
+    frequencies, columns = _companion_columns(frame.columns, x_min, x_max)
+    if not columns:
+        return pd.DataFrame(columns=["Electrode"]), [], []
+    selected = frame.loc[:, ["Electrode", *columns]]
+    if included_electrodes_upper is not None:
+        selected = selected.loc[
+            selected["Electrode"].map(lambda value: str(value).strip().upper()).isin(
+                included_electrodes_upper
+            )
+        ]
+    return selected.reset_index(drop=True).copy(), frequencies, columns
+
+
+def _companion_columns(header, x_min: float, x_max: float) -> tuple[list[float], list[str]]:
+    if "Electrode" not in header:
         raise KeyError("Electrode")
     pairs = []
-    for column in frame.columns:
+    for column in header:
         if not isinstance(column, str) or not column.endswith("_Hz"):
             continue
         try:
@@ -327,16 +363,7 @@ def _read_companion_selection(
     pairs.sort(key=lambda item: item[0])
     frequencies = [frequency for frequency, _column in pairs]
     columns = [column for _frequency, column in pairs]
-    if not columns:
-        return pd.DataFrame(columns=["Electrode"]), [], []
-    selected = frame.loc[:, ["Electrode", *columns]]
-    if included_electrodes_upper is not None:
-        selected = selected.loc[
-            selected["Electrode"].map(lambda value: str(value).strip().upper()).isin(
-                included_electrodes_upper
-            )
-        ]
-    return selected.reset_index(drop=True).copy(), frequencies, columns
+    return frequencies, columns
 
 
 # Historical import seam retained for external and test callers.

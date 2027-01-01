@@ -5,11 +5,13 @@ from __future__ import annotations
 from dataclasses import dataclass
 from queue import Empty
 
+from Main_App.workers.mp_env import set_blas_threads_multiprocess
 from Main_App.workers.processing_resource_budget import build_processing_estimate
 from Main_App.workers.review_resource_budget import (
     ReviewMemoryProbeError,
     ReviewMemorySnapshot,
     memory_admission_fits,
+    phase_capacity_action,
     probe_memory_snapshot,
     probe_owned_memory,
     single_review_capacity_bytes,
@@ -195,6 +197,9 @@ class ProcessingAdmission:
         if self.requests:
             self.last_wait = self.phase_wait or AdmissionWait("phase_grant_pending", snapshot)
             return None
+        if not snapshot.permits_workers(len(self.active) + 1):
+            self.last_wait = AdmissionWait("live_worker_limit", snapshot)
+            return None
         reason = "exclusive_boundary" if any(self.exclusive[item] for item in self.active) else "queue_boundary"
         if self.solo_owner is not None:
             reason = "solo_owner"
@@ -220,7 +225,7 @@ class ProcessingAdmission:
                 or any(self.exclusive[item] for item in self.active)):
             return False
         snapshot, owned = self._probe() if probe is None else probe
-        if self.requests:
+        if self.requests or not snapshot.permits_workers(population):
             return False
         group = []
         for index in indices:
@@ -242,6 +247,15 @@ class ProcessingAdmission:
                 return population, None
         # Check the known healthy native path without a hypothetical fallback.
         offset = self.first_fitting(indices, solo=True, population=1, probe=probe)
+        if offset is None and indices:
+            # Transient pressure can clear. A smaller host or cgroup cannot
+            # release more than its total, even for a drained singleton.
+            snapshot = probe[0]
+            if single_review_capacity_bytes(snapshot, self.credits[indices[0]]) > snapshot.total_bytes:
+                raise ReviewMemoryProbeError(
+                    "Processing cannot fit the minimum recording and worker reserves within physical "
+                    "memory capacity. Check the available host or container memory limit and restart processing."
+                )
         return (0, None) if offset is None else (1, indices[offset])
 
     def submitted(self, index):
@@ -277,13 +291,21 @@ class ProcessingAdmission:
                 status = -1
             elif required <= self.active[index]:
                 status = 1
-            elif self.emergency_owner not in (None, index):
+            elif self.emergency_owner is not None and self.emergency_owner not in self.requests:
                 if self.phase_wait is None:
                     self.phase_wait = AdmissionWait("fallback_reserve_occupied")
                 continue
             else:
                 snapshot, owned_memory = self._probe()
-                if single_review_capacity_bytes(snapshot, required) > snapshot.total_bytes:
+                action = phase_capacity_action(
+                    snapshot, self.population, index, required, self.active, self.requests,
+                    self.credits, self.estimates, borrower=self.emergency_owner,
+                )
+                if action == "wait":
+                    continue
+                if action == "solo":
+                    self.solo_owner = index
+                if action == "reject":
                     status = -2
                 else:
                     self.last_wait = None
@@ -303,6 +325,21 @@ class ProcessingAdmission:
         self.cancel_event.set()
         self.events.close()
         self.events.cancel_join_thread()
+
+
+_worker_admission: ProcessingWorkerAdmission | None = None
+
+
+def initialize_recording_worker(native_initializer, *admission_args) -> None:
+    """Limit the child before its first numerical import, including profiling hooks."""
+    global _worker_admission
+    set_blas_threads_multiprocess()
+    native_initializer()
+    _worker_admission = ProcessingWorkerAdmission(*admission_args)
+
+
+def current_worker_admission() -> ProcessingWorkerAdmission | None:
+    return _worker_admission
 
 
 class ProcessingWorkerAdmission:
@@ -339,7 +376,10 @@ class ProcessingWorkerAdmission:
                     self.credit = required
                     return
                 if status == -2:
-                    raise MemoryError("Actual processing phase plus worker/host reserve exceeds physical RAM.")
+                    raise MemoryError(
+                        "Actual processing phase plus active pool and host reserves exceeds physical RAM. "
+                        "Retry with fewer workers or more memory."
+                    )
                 raise MemoryError("Actual processing phase exceeds its validated memory reservation.")
         raise InterruptedError("Processing cancelled while awaiting memory admission.")
 

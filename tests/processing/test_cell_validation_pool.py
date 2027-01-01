@@ -6,12 +6,14 @@ import os
 from pathlib import Path
 from threading import Event, Lock, current_thread, main_thread
 import time
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
 
 from Main_App.processing import recording_condition_outcomes as outcomes
 from Main_App.workers import cell_validation_pool as pool
+from Main_App.workers import mp_env
 from Main_App.workers.review_resource_budget import ReviewMemorySnapshot
 from tests.processing.test_recording_condition_outcomes import _expected, _written_receipt
 
@@ -44,8 +46,10 @@ def _fixture(tmp_path):
     return plan, receipts
 
 
-def _host(monkeypatch, *, cpu=24, total=128, available=112, commit=112, windows=True):
-    monkeypatch.setattr(pool, "_usable_cpus", lambda: cpu)
+def _host(monkeypatch, *, cpu=24, affinity=24, total=128, available=112, commit=112, windows=True):
+    monkeypatch.setattr(mp_env, "cgroup_limits", lambda: (None, None, None))
+    monkeypatch.setattr(mp_env.os, "process_cpu_count", lambda: cpu, raising=False)
+    monkeypatch.setattr(mp_env.psutil, "Process", lambda: SimpleNamespace(cpu_affinity=lambda: range(affinity)))
     snapshot = ReviewMemorySnapshot(total * GIB, available * GIB,
                                     None if commit is None else commit * GIB, windows)
     monkeypatch.setattr(pool, "probe_memory_snapshot", lambda: snapshot)
@@ -128,6 +132,28 @@ def test_credits_include_actual_small_metadata_but_never_load_dense_arrays(tmp_p
     legacy = tmp_path / "legacy.xlsx"
     legacy.write_bytes(b"Unsupported budget domain; native reader retains authority")
     assert pool.cell_validation_credit(legacy) is None
+
+
+def test_credit_reads_observed_manifest_size_and_detects_growth(tmp_path, monkeypatch):
+    plan, _ = _fixture(tmp_path)
+    path = Path(plan.recordings[0].cells[0].expected_workbook).resolve()
+    payload = path.read_bytes()
+    requests = []
+    original = Path.open
+
+    class Manifest(io.BytesIO):
+        def read(self, size=-1):
+            requests.append(size)
+            return super().read(size)
+
+    def observed(file, *args, **kwargs):
+        return Manifest(payload) if file == path else original(file, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "open", observed)
+    assert pool.cell_validation_credit(path) is not None
+    assert requests == [len(payload) + 1]
+    payload += b" "  # Valid trailing JSON, but larger than the recorded size.
+    assert pool.cell_validation_credit(path) is None
 
 
 def test_credit_opens_each_companion_once(tmp_path, monkeypatch):
@@ -247,11 +273,12 @@ def test_speculative_metadata_allocation_failure_keeps_native_serial_authority(t
     assert actual == serial and set(observed) == {main_thread()}
 
 
-@pytest.mark.parametrize("cpu,requested,expected", [
-    (1, 12, 1), (2, 12, 1), (24, 12, 12), (24, 2, 2), (24, 23, 23),
+@pytest.mark.parametrize("cpu,affinity,requested,expected", [
+    (1, 24, 12, 1), (2, 24, 12, 1), (24, 24, 12, 12), (24, 24, 2, 2), (24, 24, 23, 23),
+    (3, 24, 16, 2), (24, 4, 16, 3),
 ])
-def test_cpu_affinity_and_project_ceiling_bound_population(monkeypatch, cpu, requested, expected):
-    _host(monkeypatch, cpu=cpu)
+def test_cpu_affinity_and_project_ceiling_bound_population(monkeypatch, cpu, affinity, requested, expected):
+    _host(monkeypatch, cpu=cpu, affinity=affinity)
     native = pool.ThreadPoolExecutor
     populations = []
 
@@ -263,6 +290,13 @@ def test_cpu_affinity_and_project_ceiling_bound_population(monkeypatch, cpu, req
     assert pool.ordered_cell_validation(list(range(32)), lambda item: item, lambda _item: 32 * MIB,
                                         max_workers=requested) == list(range(32))
     assert populations == ([] if expected == 1 else [expected])
+
+
+def test_live_smallest_tier_caps_explicit_request_without_host_reprobe(monkeypatch):
+    _host(monkeypatch, total=8, available=6, commit=6)
+    monkeypatch.setattr(mp_env.psutil, "virtual_memory", lambda: pytest.fail("Use the live snapshot"))
+    monkeypatch.setattr(pool, "ThreadPoolExecutor", lambda **_: pytest.fail("8 GiB must stay serial"))
+    assert pool.ordered_cell_validation([1, 2], str, lambda _item: 32 * MIB, max_workers=12) == ["1", "2"]
 
 
 @pytest.mark.parametrize("total", [16, 32])
@@ -281,9 +315,9 @@ def test_small_ram_hosts_use_live_validation_headroom_instead_of_tier(monkeypatc
     assert populations == [12]
 
 
-@pytest.mark.parametrize("failure", ["commit_missing", "commit_pressure", "physical_pressure", "probe_failure"])
+@pytest.mark.parametrize("failure", ["commit_missing", "commit_pressure", "physical_pressure", "probe_failure", "invalid_available"])
 def test_unavailable_parallel_headroom_uses_native_serial_without_wait(monkeypatch, failure):
-    _host(monkeypatch, available=0 if failure == "physical_pressure" else 112,
+    _host(monkeypatch, available={"physical_pressure": 0, "invalid_available": 129}.get(failure, 112),
           commit=None if failure == "commit_missing" else 0 if failure == "commit_pressure" else 112)
     if failure == "probe_failure":
         monkeypatch.setattr(pool, "probe_memory_snapshot", lambda: (_ for _ in ()).throw(OSError("Unavailable")))
@@ -293,7 +327,8 @@ def test_unavailable_parallel_headroom_uses_native_serial_without_wait(monkeypat
     assert result == list(range(4)) and set(threads) == {main_thread()}
 
 
-def test_background_decline_drains_before_serial_and_recovery_readmission(monkeypatch):
+@pytest.mark.parametrize("pressure", ["available", "cpu_quota", "ram_quota"])
+def test_background_decline_drains_before_serial_and_recovery_readmission(monkeypatch, pressure):
     _host(monkeypatch)
     release = Event()
     closed, entered = set(), []
@@ -305,6 +340,10 @@ def test_background_decline_drains_before_serial_and_recovery_readmission(monkey
         probes += 1
         if probes >= 4 and len(closed) < 2:
             release.set()
+            if pressure == "cpu_quota":
+                return ReviewMemorySnapshot(128 * GIB, 112 * GIB, quota_cpus=2)
+            if pressure == "ram_quota":
+                return ReviewMemorySnapshot(8 * GIB, 7 * GIB)
             available = GIB  # Host margin8GiB means no new parallel credits.
         else:
             available = 112 * GIB

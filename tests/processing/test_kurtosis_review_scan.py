@@ -437,9 +437,11 @@ def test_active_prefetch_shares_foreground_concurrency_budget(tmp_path, monkeypa
     assert limits == [1 if loading else 2]
 
 
-def test_one_worker_tier_releases_active_prefetch_before_loading(tmp_path, monkeypatch):
+@pytest.mark.parametrize("limit", ["tier", "explicit", "project"])
+def test_one_worker_tier_releases_active_prefetch_before_loading(tmp_path, monkeypatch, limit):
     _ample_scan_resources(monkeypatch)
-    monkeypatch.setattr(mp_env, "cgroup_limits", lambda: (None, 8 * 1024**3, 7 * 1024**3))
+    if limit == "tier":
+        monkeypatch.setattr(mp_env, "cgroup_limits", lambda: (None, 8 * 1024**3, 7 * 1024**3))
     path = tmp_path / "P01.bdf"
     path.touch()
     order = []
@@ -453,8 +455,9 @@ def test_one_worker_tier_releases_active_prefetch_before_loading(tmp_path, monke
     monkeypatch.setattr(scan_module.load_utils, "load_eeg_file", load)
     source = SimpleNamespace(begin_consumption=lambda: True, close=lambda: order.append("close"))
     result = scan_kurtosis_review(
-        [_info(path, "P01")], _settings(), event_map={"Faces": 1, "Objects": 2},
-        reviewed_event_plans_by_file={str(path): {}}, source_prefetch=source, max_workers=8,
+        [_info(path, "P01")], _settings(max_workers=1 if limit == "project" else 8),
+        event_map={"Faces": 1, "Objects": 2}, reviewed_event_plans_by_file={str(path): {}},
+        source_prefetch=source, max_workers={"tier": 8, "explicit": 1, "project": None}[limit],
     )
     assert not result.errors
     assert order == ["close", "scan"]
@@ -797,6 +800,34 @@ def test_parallel_scan_respects_memory_cpu_and_memmap_collision_limits(tmp_path,
     assert scan_module._review_worker_count(infos, 2) == 1
 
 
+@pytest.mark.parametrize("during_probe", [False, True])
+def test_thread_review_cancellation_stops_new_admissions(tmp_path, monkeypatch, during_probe):
+    infos = [_info(tmp_path / f"P{i}.bdf", f"P{i}") for i in range(4)]
+    requested = Event()
+    started = []
+
+    def scan(jobs, *_args, **_kwargs):
+        started.append(jobs[0])
+        return scan_module.KurtosisReviewScan(())
+
+    def snapshot():
+        if during_probe:
+            requested.set()
+        gib = 1024**3
+        return ReviewMemorySnapshot(16 * gib, 12 * gib, 12 * gib, True)
+
+    monkeypatch.setattr(scan_module, "_review_thread_credit", lambda _path: 1024**3)
+    monkeypatch.setattr(scan_module, "probe_memory_snapshot", snapshot)
+    monkeypatch.setattr(scan_module, "_scan_kurtosis_review_serial", scan)
+    result = scan_module._scan_review_parallel(
+        infos, _settings(), event_map={"Objects": 2}, reviewed_event_plans_by_file=None,
+        raw_channel_qc_by_recording=None, progress=None, should_cancel=requested.is_set, max_workers=2,
+        result_progress=lambda *_args: requested.set(),
+    )
+    assert result.cancelled
+    assert {job.path for job in started} == {info.path for info in infos[:1 if during_probe else 2]}
+
+
 @pytest.mark.parametrize("limited", ["physical", "commit"])
 def test_thread_review_rechecks_headroom_before_replacing_completed_job(tmp_path, monkeypatch, limited):
     _ample_scan_resources(monkeypatch)
@@ -960,6 +991,34 @@ def test_scan_keeps_per_file_errors_and_continues(tmp_path, monkeypatch) -> None
     assert scan.results[0].error == "synthetic read failure"
     assert scan.errors == (scan.results[0],)
     assert loaded[0].closed is True
+
+
+@pytest.mark.parametrize("phase", ["Loading ", "Checking removed electrodes", "Preprocessing "])
+def test_cancellation_from_progress_skips_next_expensive_stage(tmp_path, monkeypatch, phase):
+    path = tmp_path / "P01.bdf"
+    path.touch()
+    loaded = []
+    captured = _configure_active_scan(monkeypatch, loaded_raws=loaded)
+    cancelled = []
+
+    def progress(message, *_):
+        if message.startswith(phase):
+            cancelled.append(message)
+
+    monkeypatch.setattr(scan_module, "relative_spans_from_plan", lambda _plan: ((10, 500),))
+    monkeypatch.setattr(scan_module, "evaluate_raw_channel_qc", lambda *a, **kw: pytest.fail("QC after cancellation"))
+    settings = _settings(raw_signal_screening_enabled=False)
+    if phase.startswith("Checking"):
+        settings.update(removed_electrode_detection_mode="auto", auto_detect_removed_electrodes=True)
+    result = scan_kurtosis_review(
+        [_info(path, "P01")], settings, event_map={"Faces": 1, "Objects": 2},
+        reviewed_event_plans_by_file={str(path): {}}, progress=progress,
+        should_cancel=lambda: bool(cancelled),
+    )
+    assert cancelled and result.cancelled and not result.results
+    assert len(loaded) == int(phase != "Loading ")
+    assert all(raw.closed for raw in loaded)
+    assert "prepare" not in captured
 
 
 def test_scan_cancellation_is_cooperative_and_closes_loaded_raw(
@@ -1544,7 +1603,8 @@ def test_reconciliation_reprompts_changed_evidence_as_stale(
     }
 
 
-def test_process_review_passes_eligible_inputs_and_requested_limit_after_prefetch_release(tmp_path, monkeypatch):
+@pytest.mark.parametrize("limit", ["max_parallel_workers_override", "max_parallel_workers", "max_workers"])
+def test_process_review_passes_eligible_inputs_and_requested_limit_after_prefetch_release(tmp_path, monkeypatch, limit):
     from Main_App.workers import kurtosis_review_process as pool
 
     path = (tmp_path / "P01.bdf").resolve()
@@ -1575,7 +1635,7 @@ def test_process_review_passes_eligible_inputs_and_requested_limit_after_prefetc
     monkeypatch.setattr(pool, "review_process_worker_count", forbidden_budget)
     monkeypatch.setattr(pool, "run_process_review", run)
     scan = scan_kurtosis_review(
-        infos, _settings(manual_excluded_participants=["excluded"], max_parallel_workers_override=4),
+        infos, _settings(manual_excluded_participants=["excluded"], **{limit: 4}),
         event_map={"Faces": 1, "Objects": 2},
         reviewed_event_plans_by_file={str(path): {}}, source_prefetch=source,
         execution_backend="process", status_progress=updates.append,

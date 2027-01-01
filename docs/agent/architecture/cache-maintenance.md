@@ -39,8 +39,11 @@ eligible for deletion. A different occurrence, an excluded occurrence with no
 replacement, an incomplete write, cancellation, corrupt/unrecognized metadata,
 or an ambiguous source identity must not authorize pruning. Source state is
 rechecked. Slot indexing handles existing valid entries once, without repeatedly
-scanning all JSON evidence for every condition. Cross-process publication locks
-are non-blocking and released by the OS after a crash; their files are retained.
+scanning all JSON evidence for every condition. Workers in one dynamic
+review pool serialize raw diagnostic writes before directory creation. The
+pool waits at most 250 ms for a peer, then skips caching and retains the
+completed report. Namespace locks against other processes remain non-blocking
+and release on exit or crash. Their files are retained.
 Slot-index and payload atomic replacements allow six bounded PermissionError
 attempts using the existing manifest retry schedule for brief Windows
 access-denied locks. Persistent index failures still skip pruning conservatively

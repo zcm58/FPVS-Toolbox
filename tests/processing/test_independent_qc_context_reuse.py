@@ -81,6 +81,51 @@ def test_ledger_reads_for_uncached_context_and_verified_cache_hit(ledger_project
         assert len(opens) == 2
 
 
+def test_first_snapshot_bounds_read_to_observed_ledger_size(ledger_project, monkeypatch):
+    path = ledger_io.ledger_path(ledger_project).resolve()
+    expected = _bytes(ledger_project)
+    original_open = Path.open
+    requests = []
+
+    def track_open(source, *args, **kwargs):
+        stream = original_open(source, *args, **kwargs)
+        if source == path and stream.mode == "rb":
+            read = stream.read
+
+            def track_read(size=-1):
+                requests.append(size)
+                return read(size)
+
+            stream.read = track_read
+        return stream
+
+    monkeypatch.setattr(Path, "open", track_open)
+    with context.post_processing_validation_scope():
+        assert _bytes(ledger_project) == expected
+    assert requests == [path.stat().st_size + 1]
+
+
+@pytest.mark.parametrize("grow", [True, False])
+def test_size_change_before_hash_keeps_snapshot_out_of_cache(ledger_project, monkeypatch, grow):
+    path = ledger_io.ledger_path(ledger_project)
+    original = path.read_bytes()
+    padded = original + b" "
+    path.write_bytes(original if grow else padded)
+    capture = context.capture_validation_files
+    calls = _count_normalization(monkeypatch)
+
+    def resize_before_capture(*args, **kwargs):
+        path.write_bytes(padded if grow else original)
+        return capture(*args, **kwargs)
+
+    with context.post_processing_validation_scope():
+        with monkeypatch.context() as patched:
+            patched.setattr(context, "capture_validation_files", resize_before_capture)
+            first = _bytes(ledger_project)
+        assert first == _bytes(ledger_project) == _bytes(ledger_project)
+    assert len(calls) == 2
+
+
 def test_uncached_context_uses_one_ledger_version_when_file_is_replaced(ledger_project, monkeypatch):
     from Main_App.processing import roi_coverage
 

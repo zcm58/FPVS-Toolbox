@@ -281,6 +281,39 @@ def test_verified_condition_schema_survives_payload_eviction_and_preserves_value
             pd.testing.assert_frame_equal(read_condition_sheet(path, sheet_name=ELIGIBILITY), _frames()[ELIGIBILITY])
 
 
+@pytest.mark.parametrize("evicted", [False, True])
+@pytest.mark.parametrize("standalone", [True, False])
+def test_deferred_column_rejects_inplace_rewrite_with_restored_signature(tmp_path, monkeypatch, evicted, standalone):
+    from Main_App.io import xlsx_worksheet as xlsx
+
+    book = tmp_path / "recording.xlsx"
+    descriptor = _write(book)
+    companion = tmp_path / descriptor["path"]
+    frames = _frames()
+    frames[BCA].iloc[0, 1] = 101.25
+    changed = tmp_path / write_condition_companion(book, frames)["path"]
+    assert changed.stat().st_size == companion.stat().st_size
+    with xlsx_read_cache_scope():
+        assert condition_companion_identity(book) == descriptor
+        if evicted:
+            xlsx.ACTIVE_READ_CACHE.get().condition_payloads.clear()
+        signature = xlsx.workbook_signature(companion)
+        original_signature = xlsx.workbook_signature
+        monkeypatch.setattr(xlsx, "workbook_signature", lambda path: (
+            signature if path == companion else original_signature(path)
+        ))
+        if standalone:
+            size = companion.stat().st_size
+            with companion.open("wb") as stream:
+                np.save(stream, np.array([1.0]))
+                stream.truncate(size)
+            monkeypatch.setattr(np.lib.format, "read_array", lambda *a, **kw: pytest.fail("Eager allocation"))
+        else:
+            companion.write_bytes(changed.read_bytes())
+        with pytest.raises(ConditionDataError, match="checksum"):
+            read_condition_sheet_selected_columns(book, sheet_name=BCA, required_columns=["1.2000_Hz"])
+
+
 def test_evicted_condition_verification_rejects_changed_companion_and_is_bounded(tmp_path, monkeypatch):
     from Main_App.io import condition_data, xlsx_worksheet as xlsx
 
@@ -358,6 +391,43 @@ def test_valid_checksum_cannot_hide_invalid_archive_schema(tmp_path: Path, damag
     condition_manifest_frame(descriptor).to_excel(path, sheet_name=CONDITION_MANIFEST_SHEET, index=False)
     with pytest.raises(ConditionDataError):
         condition_companion_identity(path)
+
+
+@pytest.mark.parametrize("member", ["sheet0_block1.npy", "sheet0_dictionary0.npy", "metadata_json.npy"])
+@pytest.mark.parametrize("truncated", [False, True])
+def test_condition_identity_rejects_invalid_member_with_valid_checksum(tmp_path, member, truncated):
+    path = tmp_path / "recording.xlsx"
+    descriptor = _write(path)
+    companion = tmp_path / descriptor["path"]
+    with zipfile.ZipFile(companion) as source:
+        members = {name: source.read(name) for name in source.namelist()}
+    if member == "metadata_json.npy":
+        members[member] = b"" if truncated else b"not an array"
+    else:
+        members[member] = members[member][:-1] if truncated else members[member] + b"\0"
+    with zipfile.ZipFile(companion, "w") as target:
+        for name, data in members.items():
+            target.writestr(name, data)
+    descriptor["size_bytes"] = companion.stat().st_size
+    descriptor["sha256"] = hashlib.sha256(companion.read_bytes()).hexdigest()
+    condition_manifest_frame(descriptor).to_excel(path, sheet_name=CONDITION_MANIFEST_SHEET, index=False)
+    with pytest.raises(ConditionDataError, match="metadata" if member == "metadata_json.npy" else "byte length"):
+        condition_companion_identity(path)
+
+
+@pytest.mark.parametrize("version", [(1, 0), (2, 0)])
+def test_condition_header_counts_exact_bytes_for_empty_and_structured_arrays(tmp_path, version):
+    from Main_App.io.condition_data import _array_header
+
+    arrays = [np.empty((0, 3)), np.empty(0, dtype="U2"), np.zeros((2, 3), dtype=[("x", "i2"), ("y", "f8")])]
+    path = tmp_path / "headers.npz"
+    with zipfile.ZipFile(path, "w") as target:
+        for index, array in enumerate(arrays):
+            with target.open(f"{index}.npy", "w") as stream:
+                np.lib.format.write_array(stream, array, version=version, allow_pickle=False)
+    with zipfile.ZipFile(path) as archive:
+        for index, array in enumerate(arrays):
+            assert _array_header(archive, str(index)) == (array.shape, array.dtype)
 
 
 def test_numerical_reads_never_open_dense_spectral_archive(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -452,7 +522,7 @@ def test_full_validation_has_bounded_archives_and_skips_discarded_frames(tmp_pat
 
     opens = []
     loads = []
-    original_open, original_load = Path.open, np.load
+    original_open, original_load = Path.open, np.lib.npyio.NpzFile.__init__
     original_shared = condition_data.open_replaceable_companion
 
     def count_open(path, *args, **kwargs):
@@ -470,7 +540,7 @@ def test_full_validation_has_bounded_archives_and_skips_discarded_frames(tmp_pat
         return original_shared(path)
 
     monkeypatch.setattr(Path, "open", count_open)
-    monkeypatch.setattr(np, "load", count_load)
+    monkeypatch.setattr(np.lib.npyio.NpzFile, "__init__", count_load)
     monkeypatch.setattr(condition_data, "open_replaceable_companion", count_shared_open)
     with monkeypatch.context() as validation:
         validation.setattr(condition_data.pd, "DataFrame", lambda *a, **kw: pytest.fail("Discarded DataFrame"))

@@ -54,7 +54,12 @@ def frozen_segments():
     function = next(node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name == "_mne_segments")
     namespace = {"mne": mne, "np": np}
     exec(compile(ast.Module(body=[function], type_ignores=[]), "frozen_qc_review_diagnostics", "exec"), namespace)
-    return namespace["_mne_segments"]
+    # The frozen detector always returns every span even when the new caller
+    # can prove that only a prefix will contribute to the report.
+    def detect(values, sfreq, peak, limit=None):
+        return namespace["_mne_segments"](values, sfreq, peak)
+
+    return detect
 
 
 def _observe(call):
@@ -432,6 +437,35 @@ def test_mne_source_digest_mismatch_disables_both_shortcuts(frozen_segments, mon
     assert qc._characterized_mne_runtime() is None
     monkeypatch.setattr(qc, "_MNE_DIAGNOSTIC_RUNTIME", None)
     assert _observe(lambda: qc._mne_segments(values, 256.0, peak)) == expected
+
+
+@pytest.mark.parametrize("cap", [1, 3, 32])
+def test_dense_ordered_spans_keep_seam_and_truncation_without_boxing_all_events(frozen_segments, monkeypatch, cap):
+    if qc._MNE_DIAGNOSTIC_RUNTIME is None:
+        pytest.skip("Installed MNE source differs from the characterized runtime")
+    row = np.random.default_rng(133).normal(scale=2e-6, size=4096)
+    row[2::8] = row[1::8]
+    row[5::16] += 500e-6
+    row[247:276] = 0.0  # Across the first seam.
+    row[512:516] = [0., 0.001, 0., 0.001]
+    original = row.tobytes()
+    config = qc.QCReviewDiagnosticSettings(chunk_samples=257, max_events=cap)
+    direct = qc._direct_mne_segments
+    sizes = []
+
+    def measured(*args):
+        result = direct(*args)
+        sizes.extend(map(len, result.values()))
+        return result
+
+    with monkeypatch.context() as frozen:
+        frozen.setattr(qc, "_mne_segments", frozen_segments)
+        expected = _observe(lambda: qc._channel_patterns(row, 2048.0, config, None))
+    assert expected[2] is None
+    monkeypatch.setattr(qc, "_direct_mne_segments", measured)
+    assert _observe(lambda: qc._channel_patterns(row, 2048.0, config, None)) == expected
+    assert row.tobytes() == original
+    assert sizes and max(sizes) <= cap + 1
 
 
 def test_chunk_seams_and_cancellation_match_complete_frozen_report(frozen_segments, monkeypatch):

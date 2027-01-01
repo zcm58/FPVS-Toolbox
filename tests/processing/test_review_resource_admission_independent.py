@@ -410,11 +410,11 @@ def _run_partial_reserve_case(monkeypatch, tmp_path, *, restore_old_zeroing):
             external_headroom_recovered = True
 
     def live_snapshot():
-        # The host margin is 1 GiB and the three pool floors total 3 GiB.
+        # A 16 GiB host admits three workers and retains a 1 GiB margin.
         # Recover only after the runner releases the borrower's reservation.
         # The worker's cleanup file can precede delivery of its Future.
         payload = 512 if external_headroom_recovered else 145
-        return ReviewMemorySnapshot(8 * 1024**3, 4 * 1024**3 + payload * 1024**2,
+        return ReviewMemorySnapshot(16 * 1024**3, 4 * 1024**3 + payload * 1024**2,
                                     8 * 1024**3, True)
 
     monkeypatch.setattr(process_module, "probe_memory_snapshot", live_snapshot)
@@ -586,7 +586,7 @@ def test_future_completion_before_delayed_worker_identity_keeps_pool_floors_rese
 
     def snapshot():
         payload = 512 if recovered else 145
-        return ReviewMemorySnapshot(8 * 1024**3, 4 * 1024**3 + payload * 1024**2,
+        return ReviewMemorySnapshot(16 * 1024**3, 4 * 1024**3 + payload * 1024**2,
                                     8 * 1024**3, True)
 
     monkeypatch.setattr(process_module, "probe_memory_snapshot", snapshot)

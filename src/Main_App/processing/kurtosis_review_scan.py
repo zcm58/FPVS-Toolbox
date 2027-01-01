@@ -26,7 +26,7 @@ import psutil
 if TYPE_CHECKING:
     from Main_App.processing.qc_source_prefetch import QcSourcePrefetch
 
-from Main_App.workers.mp_env import compute_dynamic_worker_ceiling
+from Main_App.workers.mp_env import compute_dynamic_worker_ceiling, project_worker_override
 from Main_App.workers.review_resource_budget import memory_admission_fits, probe_memory_snapshot
 from Main_App.io import load_utils
 from Main_App.io.pipeline_events import canonical_recording_events
@@ -377,6 +377,11 @@ def _scan_review_parallel(
     futures = {}
     credits: dict[int, int | None] = {}
 
+    def check_cancel() -> bool:
+        if should_cancel and should_cancel():
+            stop.set()
+        return stop.is_set()
+
     def overlap_fits(index: int) -> bool:
         credit = credits[index]
         if credit is None:
@@ -400,7 +405,7 @@ def _scan_review_parallel(
 
     def submit_available(executor: ThreadPoolExecutor) -> None:
         nonlocal pending_index
-        while not stop.is_set() and pending_index < total and len(futures) < max_workers:
+        while not check_cancel() and pending_index < total and len(futures) < max_workers:
             index = pending_index
             if index not in credits:
                 try:
@@ -410,6 +415,8 @@ def _scan_review_parallel(
             # A drop in headroom pauses overlap. Preserve the legacy singleton
             # scanner and its native error handling for an unstatable input.
             if futures and not overlap_fits(index):
+                return
+            if check_cancel():
                 return
             pending_index += 1
             futures[
@@ -427,12 +434,9 @@ def _scan_review_parallel(
             ] = index
 
     with ThreadPoolExecutor(max_workers=max_workers, thread_name_prefix="fpvs_kurtosis_review") as executor:
-        if should_cancel and should_cancel():
-            stop.set()
         submit_available(executor)
         while futures:
-            if should_cancel and should_cancel():
-                stop.set()
+            check_cancel()
             while True:
                 try:
                     message = messages.get_nowait()
@@ -1158,7 +1162,7 @@ def scan_kurtosis_review(
             indexed_results[eligible_indices[index]] = results[0]
             report_status()
 
-    requested_workers = max_workers if max_workers is not None else settings.get("max_parallel_workers_override")
+    requested_workers = max_workers if max_workers is not None else project_worker_override(settings)
     if execution_backend == "process":
         from Main_App.workers.kurtosis_review_process import run_process_review
 
@@ -1188,7 +1192,7 @@ def scan_kurtosis_review(
         )
         return finished_scan(cancelled=scan.cancelled)
 
-    if prefetch_loading and compute_dynamic_worker_ceiling(2) == 1:
+    if prefetch_loading and (requested_workers == 1 or compute_dynamic_worker_ceiling(2) == 1):
         # A speculative load occupies the only worker slot until it releases
         # its source. Close on the review thread before starting that job.
         source_prefetch.close()
@@ -1360,6 +1364,8 @@ def _scan_kurtosis_review_serial(
             if source_prefetch is not None:
                 if progress:
                     progress(f"Preparing {path.name} for kurtosis review", index - 1, total)
+                if should_cancel and should_cancel():
+                    return KurtosisReviewScan(tuple(results), cancelled=True)
                 raw = source_prefetch.take(path, settings=settings, should_cancel=should_cancel)
                 prefetched = raw is not None
                 if prefetched and callable(prefetched_identity):
@@ -1370,6 +1376,8 @@ def _scan_kurtosis_review_serial(
                 review_source_identity = source_content_identity(path, should_cancel=should_cancel)
                 if progress:
                     progress(f"Loading {path.name} with validated electrode geometry", index - 1, total)
+                if should_cancel and should_cancel():
+                    return KurtosisReviewScan(tuple(results), cancelled=True)
                 preload = {}
                 if settings.get("experimental_ram_preload") is True:
                     preload["preload_in_memory"] = True
@@ -1491,6 +1499,8 @@ def _scan_kurtosis_review_serial(
                 raw_qc_started = perf_counter()
                 if progress:
                     progress(f"Checking removed electrodes in {path.name}", index - 1, total)
+                if should_cancel and should_cancel():
+                    return KurtosisReviewScan(tuple(results), cancelled=True)
                 source_qc_spans = relative_spans_from_plan(restricted_plan)
                 raw_qc_result = evaluate_raw_channel_qc(
                     raw,
@@ -1517,6 +1527,8 @@ def _scan_kurtosis_review_serial(
                 raw_qc_input_identity = raw_channel_qc_inputs(raw, file_settings, source_qc_spans)
             if progress:
                 progress(f"Preprocessing {path.name} for kurtosis review", index - 1, total)
+            if should_cancel and should_cancel():
+                return KurtosisReviewScan(tuple(results), cancelled=True)
             review_diagnostics = {}
             diagnostic_cache_key = None
             diagnostic_cache_hit = False

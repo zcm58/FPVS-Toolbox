@@ -1246,6 +1246,31 @@ def test_v2_caps_worker_and_bdf_read_concurrency(monkeypatch, tmp_path: Path) ->
     ]
 
 
+@pytest.mark.parametrize("stage", [
+    "checking source events", "reading condition samples", "reading condition block",
+])
+def test_v2_progress_cancellation_prevents_next_read(monkeypatch, tmp_path, stage):
+    path = tmp_path / "P08.bdf"
+    path.write_bytes(b"synthetic identity")
+    raw = _LazyRaw(*_raw_data())
+    opens = _install_lazy_fakes(monkeypatch, [raw], _event_rows())
+    if stage == "reading condition block":
+        monkeypatch.setattr(preflight_qc, "PREFLIGHT_QC_MAX_IN_MEMORY_CONDITION_BYTES", 1)
+    cancelled = threading.Event()
+
+    def progress(message, *_):
+        if stage in message:
+            cancelled.set()
+
+    scan = preflight_qc.scan_preprocessing_qc(
+        [RawFileInfo(path, "P08", "control")], _settings(), project_root=tmp_path,
+        event_map={"Faces": 1}, progress=progress, should_cancel=cancelled.is_set,
+    )
+    assert scan.cancelled and not scan.results
+    assert len(opens) == (0 if stage == "checking source events" else 1)
+    assert not raw.reads
+
+
 def test_v2_cancellation_between_blocks_writes_no_cache(
     monkeypatch,
     tmp_path: Path,

@@ -82,7 +82,7 @@ from Main_App.projects.experimental_qc_settings import (
     RawSpectralScreeningSettings,
     normalize_raw_spectral_screening_settings,
 )
-from Main_App.workers.mp_env import compute_dynamic_worker_ceiling
+from Main_App.workers.mp_env import compute_dynamic_worker_ceiling, project_worker_override
 from Main_App.workers.processing_resource_budget import plain_metadata_bytes
 from Main_App.workers.review_resource_budget import (
     ReviewMemoryProbeError,
@@ -909,6 +909,12 @@ def _condition_data_buffer(
     sample_count = int(stop) - int(start)
     if sample_count <= 0:
         raise ValueError("Condition QC requires a positive sample interval.")
+
+    def check_cancelled() -> None:
+        if should_cancel is not None and should_cancel():
+            raise _PreflightQcCancelled()
+
+    check_cancelled()
     shape = (len(picks), sample_count)
     required_bytes = int(np.prod(shape, dtype=np.int64)) * np.dtype(np.float64).itemsize
     if required_bytes <= PREFLIGHT_QC_MAX_IN_MEMORY_CONDITION_BYTES:
@@ -939,8 +945,7 @@ def _condition_data_buffer(
                 range(0, sample_count, chunk_samples),
                 start=1,
             ):
-                if should_cancel is not None and should_cancel():
-                    raise _PreflightQcCancelled()
+                check_cancelled()
                 local_stop = min(sample_count, local_start + chunk_samples)
                 if progress_detail:
                     prefix = f"{detail_prefix} · " if detail_prefix else ""
@@ -948,6 +953,7 @@ def _condition_data_buffer(
                         f"{prefix}reading condition block "
                         f"{chunk_index}/{chunk_count} (disk-buffered)"
                     )
+                    check_cancelled()
                 chunk = _read_condition_data(
                     raw,
                     picks=picks,
@@ -1780,6 +1786,8 @@ def _scan_one_preflight_file_v2(
 
     if progress_detail:
         progress_detail(f"Planning {file_path.name} · checking source events")
+    if _cancelled():
+        raise _PreflightQcCancelled()
 
     def _require_current_status_bound() -> None:
         if status_bound is not None and _status_source_stamp(file_path) != status_bound.source_stamp:
@@ -2484,6 +2492,20 @@ def _ordered_results(
     )
 
 
+def _announce_preflight_file(
+    path: Path, completed: int, total: int,
+    progress: ProgressCallback | None, should_cancel: CancelCallback | None,
+) -> bool:
+    """Admission and the planning callback can both trigger cancellation."""
+    if should_cancel and should_cancel():
+        return False
+    if progress:
+        progress(f"Planning {path.name}", completed, total)
+        if should_cancel and should_cancel():
+            return False
+    return True
+
+
 def _scan_preprocessing_qc_serial(
     pending_infos: Sequence[RawFileInfo],
     qc_settings: Mapping[str, Any],
@@ -2498,14 +2520,12 @@ def _scan_preprocessing_qc_serial(
     total = len(pending_infos)
     indexed_results: dict[int, PreflightQcFileResult | None] = {}
     for index, info in enumerate(pending_infos, start=1):
-        if should_cancel and should_cancel():
+        file_path = Path(info.path)
+        if not _announce_preflight_file(file_path, index - 1, total, progress, should_cancel):
             return PreflightQcScan(
                 results=_ordered_results(indexed_results),
                 cancelled=True,
             )
-        file_path = Path(info.path)
-        if progress:
-            progress(f"Planning {file_path.name}", index - 1, total)
         try:
             indexed_results[index] = _scan_one_preflight_file(
                 info,
@@ -2596,6 +2616,9 @@ def _scan_preprocessing_qc_parallel(
                     info, qc_settings, signal_context=signal_context, event_map=event_map,
                 )
             snapshot = _snapshot()
+            if active and not snapshot.permits_workers(len(active) + 1):
+                # A smaller recording cannot bypass a hard worker ceiling.
+                return None
             margin = max(1024**3, snapshot.total_bytes // 16)
             credit = credits[index]
             oversized = credit is not None and credit + margin > snapshot.total_bytes
@@ -2720,9 +2743,8 @@ def _scan_preprocessing_qc_parallel(
                 return
             waiting = False
             index, info, credit, exclusive = candidate
-            file_path = Path(info.path)
-            if progress:
-                progress(f"Planning {file_path.name}", completed, total)
+            if not _announce_preflight_file(Path(info.path), completed, total, progress, should_cancel):
+                return
             futures[
                 executor.submit(
                     _scan_one_preflight_file,
@@ -2872,6 +2894,8 @@ def scan_preprocessing_qc(
                 index = requests[signature]
                 info = pending_infos[index]
                 pending_infos[index] = replace(info, studio_order=replace(info.studio_order, codes=codes))
+    if max_workers is None:
+        max_workers = project_worker_override(qc_settings)
     worker_count = preflight_worker_count(total, max_workers)
     # Each admitted file owns its reader and spectral buffers. Its complete
     # memory reservation includes both stages, even when all files overlap.

@@ -26,7 +26,7 @@ from Main_App.io.companion_schema import (
     SPECTRAL_COMPANION_VERSION, SPECTRAL_SHEET_NAMES, SpectralDataError, spectral_descriptor as _descriptor,
 )
 from Main_App.io.companion_store import SPECTRAL_STORE
-from Main_App.io.numpy_companion import open_verified_schema
+from Main_App.io.numpy_companion import NPZ_READ_ERRORS, member_signature, open_npz_archive, open_verified_schema, read_npz_array
 
 SPECTRAL_MANIFEST_SHEET = SPECTRAL_STORE.sheet
 _MAX_CACHED_COMPANIONS = 4
@@ -44,6 +44,7 @@ class _SpectralPayload:
     metadata: dict
     workbook_signature: object
     companion_signature: object
+    members: tuple = ()
 
 
 def _json_default(value):
@@ -189,6 +190,31 @@ def _has_flags(cells: np.ndarray) -> bool:
     )
 
 
+def _spectral_values(frame: pd.DataFrame, name: str) -> np.ndarray:
+    # Slicing a mixed frame can copy its entire numeric block. Drop the label
+    # column on a shallow copy so the read-only ZIP writer can borrow that block.
+    # Below 1 MiB, copying is cheaper than checking for shared storage.
+    if len(frame) * (len(frame.columns) - 1) >= 131_072:
+        raw = frame.copy(deep=False)
+        del raw[raw.columns[0]]
+        values = raw.to_numpy(copy=False)
+        if (values.dtype == np.dtype(np.float64)
+                and (values.flags.c_contiguous or values.flags.f_contiguous)
+                and np.shares_memory(values, frame.iloc[:, 1].to_numpy(copy=False))):
+            return values
+        del raw, values
+
+    # Strided inputs need the original slice and conversion to preserve NPY
+    # storage order. Mixed types also need the original flag and numeric checks.
+    raw = frame.iloc[:, 1:]
+    if _has_flags(raw.to_numpy(copy=False)):
+        raise SpectralDataError(f"{name} contains boolean flags in spectral values.")
+    try:
+        return raw.to_numpy(dtype=np.float64, copy=True)
+    except (TypeError, ValueError) as exc:
+        raise SpectralDataError(f"{name} contains nonnumeric spectral values.") from exc
+
+
 def _spectral_arrays(
     frames: Mapping[str, pd.DataFrame], sheets: list[str], metadata: Mapping | None,
 ) -> Iterator[tuple[str, np.ndarray]]:
@@ -203,14 +229,7 @@ def _spectral_arrays(
         electrodes = np.asarray(frame.iloc[:, 0].astype(str).tolist(), dtype=np.str_)
         if any(not label.strip() for label in electrodes) or len(set(electrodes)) != len(electrodes):
             raise SpectralDataError(f"{name} electrode labels must be nonempty and unique.")
-        raw = frame.iloc[:, 1:]
-        if _has_flags(raw.to_numpy(copy=False)):
-            raise SpectralDataError(f"{name} contains boolean flags in spectral values.")
-        try:
-            values = raw.to_numpy(dtype=np.float64, copy=True)
-        except (TypeError, ValueError) as exc:
-            raise SpectralDataError(f"{name} contains nonnumeric spectral values.") from exc
-        del raw
+        values = _spectral_values(frame, name)
         names = np.asarray(columns, dtype=np.str_)
         if index == 0:
             fullfft_width = values.shape[1]
@@ -333,8 +352,10 @@ def _dense_shape(container: zipfile.ZipFile, key: str) -> tuple[int, ...]:
     return shape
 
 
-def _companion_payload(workbook: Path, descriptor: Mapping) -> _SpectralPayload:
+def _companion_payload(workbook: Path, descriptor: Mapping, *, expected_workbook: object = None) -> _SpectralPayload:
     identity, path, workbook_signature, signature, key = _companion_location(workbook, descriptor)
+    if expected_workbook is not None and workbook_signature != expected_workbook:
+        raise SpectralDataError("Spectral data changed while it was being read; retry the operation.")
     cache = _xlsx.ACTIVE_READ_CACHE.get()
     if cache is not None and key in cache.spectral_payloads:
         cache.spectral_payloads.move_to_end(key)
@@ -345,15 +366,24 @@ def _companion_payload(workbook: Path, descriptor: Mapping) -> _SpectralPayload:
                 stream, identity,
                 SpectralDataError(f"Spectral companion checksum does not match: {path.name}"),
             ) as (archive, previously_checked):
-                manifest = json.loads(str(archive["metadata_json"].item()))
+                metadata_array = read_npz_array(archive, "metadata_json")
+                if metadata_array.dtype.kind != "U" or metadata_array.shape != ():
+                    raise SpectralDataError("Invalid spectral archive metadata.")
+                manifest = json.loads(metadata_array.item())
+                del metadata_array
+                if not isinstance(manifest, dict):
+                    raise SpectralDataError("Invalid spectral archive metadata.")
                 if manifest.get("version") != SPECTRAL_COMPANION_VERSION or manifest.get("sheets") != identity["sheets"]:
                     raise SpectralDataError("Spectral archive disagrees with its workbook declaration.")
+                has_grid = manifest.get("has_exact_fullfft_frequencies", False)
+                if not isinstance(has_grid, bool) or has_grid != ("fullfft_frequencies_hz" in archive.files):
+                    raise SpectralDataError("Invalid exact FullFFT frequency grid metadata.")
                 columns, electrodes = {}, {}
                 for index, name in enumerate(identity["sheets"]):
-                    labels = archive[f"sheet{index}_columns"]
+                    labels = read_npz_array(archive, f"sheet{index}_columns")
                     if index == 0:
                         fullfft_columns = labels
-                    rows = archive[f"sheet{index}_electrodes"]
+                    rows = read_npz_array(archive, f"sheet{index}_electrodes")
                     if not previously_checked:
                         shape = _dense_shape(archive.zip, f"sheet{index}_values")
                         if (labels.dtype.kind != "U" or rows.dtype.kind != "U" or labels.ndim != 1 or rows.ndim != 1
@@ -374,8 +404,8 @@ def _companion_payload(workbook: Path, descriptor: Mapping) -> _SpectralPayload:
                     raise SpectralDataError("Invalid spectral metadata.")
                 if "frequencies_hz" in metadata:
                     raise SpectralDataError("Exact FullFFT frequencies must be stored in the grid array.")
-                if manifest.get("has_exact_fullfft_frequencies"):
-                    grid = archive["fullfft_frequencies_hz"]
+                if has_grid:
+                    grid = read_npz_array(archive, "fullfft_frequencies_hz")
                     if grid.dtype != np.dtype(np.float64) or grid.shape != (len(columns[SPECTRAL_SHEET_NAMES[0]]) - 1,) or not np.isfinite(grid).all():
                         raise SpectralDataError("Invalid exact FullFFT frequency grid.")
                     if not previously_checked:
@@ -388,13 +418,14 @@ def _companion_payload(workbook: Path, descriptor: Mapping) -> _SpectralPayload:
                     raise SpectralDataError("FullFFT sampling metadata is missing its frequency grid.")
                 elif not previously_checked:
                     _check_grid_labels(fullfft_columns, None)
-    except (OSError, ValueError, KeyError, TypeError, EOFError, zipfile.BadZipFile) as exc:
+                members = member_signature(archive.zip)
+    except NPZ_READ_ERRORS as exc:
         if isinstance(exc, SpectralDataError):
             raise
         raise SpectralDataError(f"Cannot read spectral companion {path.name}: {exc}") from exc
     if _xlsx.workbook_signature(path) != signature or _xlsx.workbook_signature(workbook) != workbook_signature:
         raise SpectralDataError("Spectral data changed while it was being read; retry the operation.")
-    payload = _SpectralPayload(identity, columns, electrodes, {}, metadata, workbook_signature, signature)
+    payload = _SpectralPayload(identity, columns, electrodes, {}, metadata, workbook_signature, signature, members)
     if cache is not None:
         # Repeated grids share immutable header tuples; keep no dense arrays in
         # the longer-lived verification cache after the four-payload LRU evicts.
@@ -420,27 +451,30 @@ def _companion_payload(workbook: Path, descriptor: Mapping) -> _SpectralPayload:
     return payload
 
 
+def _checked_companion_path(workbook: Path, payload: _SpectralPayload) -> Path:
+    path = workbook.parent.resolve() / payload.descriptor["path"]
+    if (_xlsx.workbook_signature(path) != payload.companion_signature
+            or _xlsx.workbook_signature(workbook) != payload.workbook_signature):
+        raise SpectralDataError("Spectral data changed while it was being read; retry the operation.")
+    return path
+
+
 def _sheet_values(workbook: Path, payload: _SpectralPayload, sheet_name: str) -> np.ndarray:
     """Load only the requested, already schema-validated dense sheet."""
-    path = workbook.parent.resolve() / payload.descriptor["path"]
-
-    def check_signatures() -> None:
-        if (_xlsx.workbook_signature(path) != payload.companion_signature
-                or _xlsx.workbook_signature(workbook) != payload.workbook_signature):
-            raise SpectralDataError("Spectral data changed while it was being read; retry the operation.")
-
-    check_signatures()
+    path = _checked_companion_path(workbook, payload)
     if sheet_name not in payload.values:
         index = payload.descriptor["sheets"].index(sheet_name)
         try:
-            with path.open("rb") as stream, np.load(stream, allow_pickle=False) as archive:
-                data = archive[f"sheet{index}_values"]
+            with path.open("rb") as stream, open_npz_archive(stream) as archive:
+                if member_signature(archive.zip) != payload.members:
+                    raise SpectralDataError(f"Spectral companion member checksum or layout changed: {path.name}")
+                data = read_npz_array(archive, f"sheet{index}_values")
             if data.dtype != np.dtype(np.float64) or data.shape != (
                 len(payload.electrodes[sheet_name]), len(payload.columns[sheet_name]) - 1,
             ):
                 raise SpectralDataError(f"Invalid spectral array dimensions or types for {sheet_name}.")
-            check_signatures()
-        except (OSError, ValueError, KeyError, TypeError, EOFError, zipfile.BadZipFile) as exc:
+            _checked_companion_path(workbook, payload)
+        except NPZ_READ_ERRORS as exc:
             if isinstance(exc, SpectralDataError):
                 raise
             raise SpectralDataError(f"Cannot read spectral values in {path.name}: {exc}") from exc
@@ -502,12 +536,25 @@ def _detached_metadata(payload: _SpectralPayload) -> dict:
 def read_full_fft_layout(workbook_path: str | Path) -> tuple[list[object], dict]:
     """Read column labels and exact grid metadata together before selecting bins."""
     workbook = Path(workbook_path)
-    descriptor = _read_manifest(workbook)
     sheet = SPECTRAL_SHEET_NAMES[0]
-    if descriptor is None:
+    payload = _declared_sheet(workbook, sheet)
+    if payload is None:
         return _xlsx.read_worksheet_header(workbook, sheet_name=sheet), {}
-    payload = _companion_payload(workbook, descriptor)
     return list(payload.columns[sheet]), _detached_metadata(payload)
+
+
+def _declared_sheet(workbook: Path, sheet_name: str) -> _SpectralPayload | None:
+    # Publication can replace the declaration while its old companion remains intact.
+    signature = _xlsx.workbook_signature(workbook)
+    descriptor = _read_manifest(workbook)
+    if descriptor is None:
+        return None
+    if signature is None:
+        raise SpectralDataError("Spectral data changed while it was being read; retry the operation.")
+    payload = _companion_payload(workbook, descriptor, expected_workbook=signature)
+    if sheet_name not in payload.columns:
+        raise SpectralDataError(f"Spectral companion has no sheet named {sheet_name!r}.")
+    return payload
 
 
 def read_spectral_sheet_selected_columns(
@@ -522,15 +569,30 @@ def read_spectral_sheet_selected_columns(
 ) -> pd.DataFrame:
     started = perf_counter()
     workbook = Path(workbook_path)
-    descriptor = _read_manifest(workbook)
-    if descriptor is None:
+    payload = _declared_sheet(workbook, sheet_name)
+    if payload is None:
         return _xlsx.read_worksheet_selected_columns(
             workbook, sheet_name=sheet_name, required_columns=required_columns, require_all=require_all,
             included_electrodes_upper=included_electrodes_upper, electrode_column=electrode_column, timing_details=timing_details,
         )
-    payload = _companion_payload(workbook, descriptor)
-    if sheet_name not in payload.columns:
-        raise SpectralDataError(f"Spectral companion has no sheet named {sheet_name!r}.")
+    frame = _select_sheet_columns(
+        workbook, payload, sheet_name, required_columns, require_all=require_all,
+        included_electrodes_upper=included_electrodes_upper, electrode_column=electrode_column,
+    )
+    _xlsx.add_timing_detail(timing_details, "spectral_companion", started)
+    return frame
+
+
+def _select_sheet_columns(
+    workbook: Path,
+    payload: _SpectralPayload,
+    sheet_name: str,
+    required_columns: Sequence[str],
+    *,
+    require_all: bool = True,
+    included_electrodes_upper: set[str] | None = None,
+    electrode_column: str = "Electrode",
+) -> pd.DataFrame:
     columns = payload.columns[sheet_name]
     requested = _xlsx.unique_requested_columns(required_columns)
     rows = payload.electrodes[sheet_name]
@@ -568,7 +630,6 @@ def read_spectral_sheet_selected_columns(
         if "Electrode" in selected:
             frame.insert(selected.index("Electrode"), "Electrode", rows[mask])
     frame.attrs["spectral_metadata"] = _detached_metadata(payload)
-    _xlsx.add_timing_detail(timing_details, "spectral_companion", started)
     return frame
 
 
@@ -578,9 +639,13 @@ def read_spectral_sheet(workbook_path: str | Path, *, sheet_name: str = SPECTRAL
     if _xlsx.ACTIVE_READ_CACHE.get() is None:
         with _xlsx.xlsx_read_cache_scope():
             return read_spectral_sheet(workbook_path, sheet_name=sheet_name)
-    return read_spectral_sheet_selected_columns(
-        workbook_path, sheet_name=sheet_name,
-        required_columns=read_spectral_sheet_header(workbook_path, sheet_name=sheet_name),
+    workbook = Path(workbook_path)
+    payload = _declared_sheet(workbook, sheet_name)
+    if payload is not None:
+        return _select_sheet_columns(workbook, payload, sheet_name, payload.columns[sheet_name])
+    return _xlsx.read_worksheet_selected_columns(
+        workbook, sheet_name=sheet_name,
+        required_columns=_xlsx.read_worksheet_header(workbook, sheet_name=sheet_name),
     )
 
 

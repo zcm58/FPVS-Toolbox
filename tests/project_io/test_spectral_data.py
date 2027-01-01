@@ -47,6 +47,91 @@ def _write(path: Path, frames=None, metadata=None) -> dict:
     return descriptor
 
 
+@pytest.mark.parametrize("empty", [False, True])
+def test_native_window_shares_one_checksum_and_loads_only_requested_bins(tmp_path, monkeypatch, empty):
+    from Main_App.io import spectral_data, spectral_workbook, xlsx_worksheet
+
+    path = tmp_path / "window.xlsx"
+    frames = _frames()
+    frames[FFT] = frames[FFT][["Electrode", "1.0000_Hz", "0.0000_Hz", "0.5000_Hz"]]
+    descriptor = _write(path, frames, {"units": "µV"})
+    hashes = []
+    digest = hashlib.file_digest
+
+    def count_digest(*args, **kwargs):
+        result = digest(*args, **kwargs)
+        hashes.append(result.hexdigest())
+        return result
+
+    monkeypatch.setattr(hashlib, "file_digest", count_digest)
+    monkeypatch.setattr(spectral_data, "read_spectral_sheet", lambda *a, **kw: pytest.fail("Full table"))
+    if empty:
+        monkeypatch.setattr(spectral_data, "_sheet_values", lambda *a: pytest.fail("No bins requested"))
+    session = spectral_workbook.XlsxWorkbookReadSession(path)
+    with session:
+        result, frequencies, columns = spectral_workbook.read_spectral_window(
+            tmp_path / "unused.xlsx", workbook_session=session, sheet_name=FFT,
+            x_min=2 if empty else 0.501, x_max=3 if empty else 0.999, included_electrodes_upper={"O1"},
+        )
+    assert hashes.count(descriptor["sha256"]) == 1
+    assert xlsx_worksheet.ACTIVE_READ_CACHE.get() is None
+    if empty:
+        assert result.empty and list(result) == ["Electrode"] and not result.attrs
+        assert frequencies == columns == []
+    else:
+        assert frequencies == [0.5, 1.0] and columns == ["0.5000_Hz", "1.0000_Hz"]
+        assert result["Electrode"].tolist() == ["O1"]
+        assert result[columns].to_numpy().tobytes() == frames[FFT].loc[[1], columns].to_numpy().tobytes()
+        assert result.attrs == {"spectral_metadata": {"units": "µV"}}
+
+
+@pytest.fixture
+def spectral_replacement(tmp_path):
+    path, replacement = tmp_path / "original.fpvs", tmp_path / "replacement.fpvs"
+    for anchor in (path, replacement):
+        frame = _frames()[FFT]
+        if anchor == replacement:
+            frame["0.5000_Hz"] = 8.0
+            frame["1.2500_Hz"] = 9.0
+        descriptor = write_spectral_companion(anchor, {FFT: frame})
+        write_result_manifest(anchor, sheet_names=[FFT], spectral_companion=descriptor, condition_companion=None)
+    return path, replacement
+
+
+@pytest.mark.parametrize("reader", ["read_spectral_sheet", "read_full_fft_layout"])
+def test_rejects_replacement_after_manifest_read(spectral_replacement, monkeypatch, reader):
+    from Main_App.io import spectral_data
+
+    path, replacement = spectral_replacement
+    read_manifest = spectral_data._read_manifest
+
+    def replace_after_manifest(workbook):
+        descriptor = read_manifest(workbook)
+        replacement.replace(path)
+        return descriptor
+
+    monkeypatch.setattr(spectral_data, "_read_manifest", replace_after_manifest)
+    with pytest.raises(SpectralDataError, match="changed"):
+        getattr(spectral_data, reader)(path)
+
+
+@pytest.mark.parametrize("x_min", [0.5, 1.25])
+def test_window_rejects_replacement_between_bin_selection_and_read(spectral_replacement, monkeypatch, x_min):
+    from Main_App.io import spectral_workbook
+
+    path, replacement = spectral_replacement
+    select = spectral_workbook._companion_columns
+
+    def replace_after_selection(*args):
+        result = select(*args)
+        replacement.replace(path)
+        return result
+
+    monkeypatch.setattr(spectral_workbook, "_companion_columns", replace_after_selection)
+    with pytest.raises(SpectralDataError, match="changed"):
+        spectral_workbook.read_spectral_window(path, sheet_name=FFT, x_min=x_min, x_max=1.5)
+
+
 def test_lossless_uncompressed_roundtrip_preserves_snr_and_exact_grid(tmp_path: Path) -> None:
     path = tmp_path / "recording.xlsx"
     frames = _frames()
@@ -263,7 +348,33 @@ def test_spectral_writer_rejects_flags_before_float_conversion(tmp_path, sheet, 
     assert not list(tmp_path.iterdir())
 
 
-@pytest.mark.parametrize("layout", ["C", "F", "strided", "mixed"])
+@pytest.mark.parametrize("layout", ["C", "F", "reversed", "fragmented", "mixed"])
+def test_large_spectral_block_keeps_numpy_storage_order_and_caller_bits(layout):
+    from io import BytesIO
+    from Main_App.io.spectral_data import _spectral_values
+
+    bits = np.resize(np.array([1, 0x8000000000000000, 0x7FF800000000003D], dtype=np.uint64), (128, 1024))
+    values = bits.view(np.float64).copy(order="F" if layout == "F" else "C")
+    if layout == "reversed":
+        values = values[::-1, ::-1]
+    frame = pd.DataFrame(values, copy=False)
+    frame.insert(0, "Electrode", [f"E{i}" for i in range(len(frame))])
+    if layout == "fragmented":
+        frame[5] = values[:, 5].copy()
+    elif layout == "mixed":
+        frame[7] = pd.array([None, 1] * 64, dtype="Int64")
+    before = frame.iloc[:, 1:].to_numpy(dtype=np.float64, copy=True)
+    actual = _spectral_values(frame, FFT)
+    if layout in ("C", "F"):
+        assert np.shares_memory(actual, values)
+    expected_bytes, actual_bytes = BytesIO(), BytesIO()
+    np.save(expected_bytes, before, allow_pickle=False)
+    np.save(actual_bytes, actual, allow_pickle=False)
+    assert actual_bytes.getvalue() == expected_bytes.getvalue()
+    assert frame.iloc[:, 1:].to_numpy(dtype=np.float64, copy=True).tobytes() == before.tobytes()
+
+
+@pytest.mark.parametrize("layout", ["C", "F", "strided", "reversed", "fragmented", "mixed"])
 @pytest.mark.parametrize("sheets", [[FFT], [FFT, SNR]])
 def test_spectral_publication_matches_numpy_savez_byte_for_byte(tmp_path, layout, sheets):
     from io import BytesIO
@@ -273,11 +384,15 @@ def test_spectral_publication_matches_numpy_savez_byte_for_byte(tmp_path, layout
                               dtype=np.uint64), (6, 10))
     values = bits.view(np.float64)
     values = values[::-2, ::2] if layout == "strided" else values[:3, :5].copy(order="F" if layout == "F" else "C")
+    if layout == "reversed":
+        values = values[::-1, ::-1]
     frames, expected = {}, {}
     for index, sheet in enumerate(sheets):
         frame = pd.DataFrame(values, columns=list("ABCDE"), copy=False)
         if layout == "mixed":
             frame["B"] = pd.array([1, None, -4], dtype="Int64")
+        elif layout == "fragmented":
+            frame["B"] = values[:, 1].copy()
         frame.insert(0, "Electrode", ["O1", "Fp1", "PO8"])
         frames[sheet] = frame
         expected[f"sheet{index}_columns"] = np.asarray(frame.columns.tolist(), dtype=np.str_)
@@ -295,6 +410,10 @@ def test_spectral_publication_matches_numpy_savez_byte_for_byte(tmp_path, layout
     descriptor = write_spectral_companion(tmp_path / "recording.fpvs", frames, metadata={"units": "µV", "frequencies_hz": grid})
     assert (tmp_path / descriptor["path"]).read_bytes() == reference.getvalue()
     assert descriptor["sha256"] == hashlib.sha256(reference.getvalue()).hexdigest()
+    for index, frame in enumerate(frames.values()):
+        original = expected[f"sheet{index}_values"]
+        current = frame.iloc[:, 1:].to_numpy(dtype=np.float64, copy=False)
+        np.testing.assert_array_equal(current.view(np.uint64), original.view(np.uint64))
 
 
 @pytest.mark.parametrize("failure", ["new_temp", "write_member", "close_archive", "invalid_path"])
@@ -381,6 +500,30 @@ def test_fullfft_headers_keep_native_precision_and_rounding(n, rate):
     assert frequency_column_names(grid) == labels
 
 
+@pytest.mark.parametrize("failure", ["null", "numeric", "vector", "flag", "hidden_grid"])
+def test_reject_malformed_spectral_metadata_even_with_matching_checksum(tmp_path, failure):
+    path = tmp_path / "recording.fpvs"
+    descriptor = write_spectral_companion(path, _frames(), metadata={"frequencies_hz": [0., 0.5, 1.]})
+    companion = tmp_path / descriptor["path"]
+    with np.load(companion, allow_pickle=False) as archive:
+        arrays = dict(archive)
+    if failure == "null":
+        arrays["metadata_json"] = np.asarray("null")
+    elif failure == "numeric":
+        arrays["metadata_json"] = np.asarray(1)
+    elif failure == "vector":
+        arrays["metadata_json"] = arrays["metadata_json"].reshape(1)
+    else:
+        metadata = json.loads(arrays["metadata_json"].item())
+        metadata["has_exact_fullfft_frequencies"] = 1 if failure == "flag" else False
+        arrays["metadata_json"] = np.asarray(json.dumps(metadata))
+    np.savez(companion, **arrays)
+    descriptor["size_bytes"] = companion.stat().st_size
+    descriptor["sha256"] = hashlib.sha256(companion.read_bytes()).hexdigest()
+    with pytest.raises(SpectralDataError, match="metadata"):
+        validate_spectral_companion(path, descriptor)
+
+
 @pytest.mark.parametrize("failure", ["shifted", "missing", "second_grid", "labels"])
 def test_reject_inconsistent_archived_bin_positions_before_selection(tmp_path, failure):
     path = tmp_path / "recording.xlsx"
@@ -442,7 +585,7 @@ def test_verified_headers_survive_dense_eviction_without_reloading_arrays(tmp_pa
 
     paths = [tmp_path / f"recording{index}.xlsx" for index in range(6)]
     descriptors = [_write(path) for path in paths]
-    original_load = np.load
+    original_load = np.lib.npyio.NpzFile.__init__
     with xlsx_read_cache_scope():
         for path, descriptor in zip(paths, descriptors, strict=True):
             assert spectral_companion_identity(path) == descriptor
@@ -454,13 +597,13 @@ def test_verified_headers_survive_dense_eviction_without_reloading_arrays(tmp_pa
         def unexpected_load(*args, **kwargs):
             pytest.fail("Verified identity/header reloaded dense arrays after eviction")
 
-        monkeypatch.setattr(spectral_data.np, "load", unexpected_load)
+        monkeypatch.setattr(spectral_data.np.lib.npyio.NpzFile, "__init__", unexpected_load)
         for path, descriptor in zip(paths, descriptors, strict=True):
             assert spectral_companion_identity(path) == descriptor
             header = read_xlsx_sheet_header(path, sheet_name=FFT)
             assert header == _frames()[FFT].columns.tolist()
             header[0] = "caller mutation"
-        monkeypatch.setattr(spectral_data.np, "load", original_load)
+        monkeypatch.setattr(spectral_data.np.lib.npyio.NpzFile, "__init__", original_load)
         actual = read_spectral_sheet(paths[0])
         np.testing.assert_array_equal(
             actual.iloc[:, 1:].to_numpy().view(np.uint64),
@@ -523,8 +666,103 @@ def test_npz_validation_reads_small_archive_once_with_streaming_fallbacks(tmp_pa
             pytest.fail("An archive with a wrong checksum reached a consumer")
 
 
-def test_evicted_numeric_read_rehashes_valid_inplace_archive_with_identical_signature(tmp_path, monkeypatch):
-    """Windows creation-time stats cannot certify new body reads after eviction."""
+@pytest.mark.parametrize("limit", [0, None])
+def test_companion_rejects_npy_before_allocating_an_array(tmp_path, monkeypatch, limit):
+    from Main_App.io.numpy_companion import open_verified_npz
+
+    path = tmp_path / "standalone.npy"
+    np.save(path, np.array([1.0]))
+    digest = hashlib.sha256(path.read_bytes()).hexdigest()
+    monkeypatch.setattr(np.lib.format, "read_array", lambda *a, **kw: pytest.fail("Eager allocation"))
+    with path.open("rb") as stream, pytest.raises(ValueError, match="checksum"), open_verified_npz(
+        stream, path.stat().st_size, digest, ValueError("checksum"), buffer_limit=limit,
+    ):
+        pytest.fail("Standalone NPY accepted as an archive")
+
+
+def test_streamed_companion_reports_checksum_on_unreadable_directory(tmp_path, monkeypatch):
+    from Main_App.io import numpy_companion
+
+    book = tmp_path / "recording.xlsx"
+    descriptor = _write(book)
+    path = tmp_path / descriptor["path"]
+    data = bytearray(path.read_bytes())
+    data[data.index(b"PK\x01\x02") + 6] = 99  # Unsupported extraction version.
+    path.write_bytes(data)
+    monkeypatch.setattr(numpy_companion, "_MAX_BUFFER_BYTES", 0)
+    with pytest.raises(SpectralDataError, match="checksum"):
+        validate_spectral_companion(book, descriptor)
+
+
+def test_deferred_sheet_rejects_npy_before_allocating_an_array(tmp_path, monkeypatch):
+    from Main_App.io import xlsx_worksheet as xlsx
+
+    book = tmp_path / "recording.xlsx"
+    descriptor = _write(book)
+    companion = tmp_path / descriptor["path"]
+    with xlsx_read_cache_scope():
+        assert spectral_companion_identity(book) == descriptor
+        signature = xlsx.workbook_signature(companion)
+        original = xlsx.workbook_signature
+        monkeypatch.setattr(xlsx, "workbook_signature", lambda path: (
+            signature if path == companion else original(path)
+        ))
+        size = companion.stat().st_size
+        with companion.open("wb") as stream:
+            np.save(stream, np.array([1.0]))
+            stream.truncate(size)
+        monkeypatch.setattr(np.lib.format, "read_array", lambda *a, **kw: pytest.fail("Eager allocation"))
+        with pytest.raises(SpectralDataError):
+            read_spectral_sheet(book)
+
+
+@pytest.mark.parametrize("mode", ["above_limit", "memory_pressure", "buffered"])
+@pytest.mark.parametrize("change", ["values", "directory"])
+def test_npz_swap_after_checksum_cannot_substitute_new_values(tmp_path, monkeypatch, mode, change):
+    from Main_App.io import numpy_companion
+
+    path = tmp_path / "result.npz"
+    other = tmp_path / "replacement.npz"
+    np.savez(path, values=np.array([2.0]))
+    np.savez(other, values=np.array([8.0 if change == "values" else 2.0]))
+    if change == "directory":
+        # Keep every member name, data byte and CRC intact.
+        for target, note in ((path, b"before"), (other, b"second")):
+            with zipfile.ZipFile(target, "a") as archive:
+                archive.comment = note
+    replacement = other.read_bytes()
+    size = path.stat().st_size
+    assert len(replacement) == size
+    expected = hashlib.sha256(path.read_bytes()).hexdigest()
+    original = hashlib.file_digest
+
+    def replace_after_hash(stream, algorithm):
+        digest = original(stream, algorithm)
+        with path.open("r+b") as output:
+            output.write(replacement)
+        return digest
+
+    if mode == "memory_pressure":
+        def refuse_buffer(*args):
+            raise MemoryError
+        monkeypatch.setattr(numpy_companion, "_read_buffer", refuse_buffer)
+    monkeypatch.setattr(hashlib, "file_digest", replace_after_hash)
+    with path.open("rb", buffering=0) as stream:
+        verified = numpy_companion.open_verified_npz(
+            stream, size, expected, ValueError("checksum"),
+            buffer_limit=0 if mode == "above_limit" else size,
+        )
+        if mode == "buffered":
+            with verified as archive:
+                assert archive["values"].tobytes() == np.array([2.0]).tobytes()
+        else:
+            with pytest.raises(ValueError, match="checksum"), verified:
+                pytest.fail("Unverified values reached the consumer")
+
+
+@pytest.mark.parametrize("evicted", [True, False])
+def test_numeric_read_rejects_valid_inplace_archive_with_identical_signature(tmp_path, monkeypatch, evicted):
+    """Windows creation-time stats cannot certify a deferred body read."""
     from Main_App.io import xlsx_worksheet as xlsx
 
     paths = [tmp_path / f"recording{index}.xlsx" for index in range(6)]
@@ -543,7 +781,7 @@ def test_evicted_numeric_read_rehashes_valid_inplace_archive_with_identical_sign
 
     monkeypatch.setattr(hashlib, "file_digest", counted_digest)
     with xlsx_read_cache_scope():
-        for path in paths:
+        for path in (paths if evicted else paths[1:] + paths[:1]):
             spectral_companion_identity(path)
         cache = xlsx.ACTIVE_READ_CACHE.get()
         assert len(cache.spectral_payloads) == 4
@@ -577,8 +815,11 @@ def test_evicted_numeric_read_rehashes_valid_inplace_archive_with_identical_sign
             read_xlsx_sheet_selected_columns(
                 paths[0], sheet_name=FFT, required_columns=["Electrode", "0.0000_Hz"],
             )
-        assert len(digest_calls) == 7
-        assert digest_calls[-1] == hashlib.sha256(changed_bytes).hexdigest()
+        if evicted:
+            assert len(digest_calls) == 7
+            assert digest_calls[-1] == hashlib.sha256(changed_bytes).hexdigest()
+        else:
+            assert len(digest_calls) == 6
 
 
 def test_evicted_spectral_verification_rejects_changed_companion_and_is_bounded(tmp_path, monkeypatch):
@@ -699,20 +940,24 @@ def test_metadata_and_selected_reads_load_only_requested_dense_sheet(tmp_path, m
 
 
 @pytest.mark.parametrize(
-    "failure", ["wrong_shape", "wrong_dtype", "truncated", "duplicate_column", "duplicate_electrode"],
+    "failure", ["wrong_shape", "wrong_dtype", "truncated", "duplicate_column", "duplicate_electrode",
+                "sheet1_columns.npy", "sheet1_electrodes.npy", "fullfft_frequencies_hz.npy", "compression"],
 )
 def test_header_read_rejects_invalid_unrequested_spectral_sheet(tmp_path, failure):
     import io
 
     path = tmp_path / "recording.xlsx"
-    descriptor = _write(path)
+    descriptor = _write(path, metadata={"frequencies_hz": [0., 0.5, 1.]})
     companion = path.parent / descriptor["path"]
     with zipfile.ZipFile(companion) as source:
         members = {name: source.read(name) for name in source.namelist()}
     key = "sheet1_values.npy"
-    if failure == "truncated":
+    if failure.endswith(".npy"):
+        assert failure in members
+        members[failure] = b"not an array"
+    elif failure == "truncated":
         members[key] = members[key][:-8]
-    else:
+    elif failure != "compression":
         if failure == "duplicate_column":
             key, array = "sheet1_columns.npy", np.asarray(["Electrode", "Aµ", "Aµ"])
         elif failure == "duplicate_electrode":
@@ -728,6 +973,10 @@ def test_header_read_rejects_invalid_unrequested_spectral_sheet(tmp_path, failur
     with zipfile.ZipFile(companion, "w", compression=zipfile.ZIP_STORED) as target:
         for name, data in members.items():
             target.writestr(name, data)
+    if failure == "compression":
+        contents = bytearray(companion.read_bytes())
+        contents[contents.index(b"PK\x01\x02") + 10] = 99  # Unsupported member compression.
+        companion.write_bytes(contents)
     descriptor["size_bytes"] = companion.stat().st_size
     descriptor["sha256"] = hashlib.sha256(companion.read_bytes()).hexdigest()
     spectral_manifest_frame(descriptor).to_excel(path, sheet_name=SPECTRAL_MANIFEST_SHEET, index=False)

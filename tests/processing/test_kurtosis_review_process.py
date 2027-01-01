@@ -254,20 +254,25 @@ def test_auto_preparation_retains_shared_ceiling_outside_qualified_path(monkeypa
     assert plan.max_workers == 16
 
 
-@pytest.mark.parametrize("recovered_gib,expected_population", [(28, 12), (7, 4)])
-def test_partial_completions_drain_small_pool_before_full_or_intermediate_growth(
-    monkeypatch, tmp_path, recovered_gib, expected_population,
+@pytest.mark.parametrize("recovered_gib,ordinary_count,exclusive_tail,expected_pools", [
+    (28, 14, False, [2, 12]), (7, 14, False, [2, 4]),
+    (28, 4, False, [2]), (28, 4, True, [2, 1]),
+])
+def test_partial_completions_drain_only_when_pending_recordings_can_fill_a_larger_pool(
+    monkeypatch, tmp_path, recovered_gib, ordinary_count, exclusive_tail, expected_pools,
 ):
     from concurrent.futures import Future
 
     from Main_App.workers.review_resource_budget import ReviewMemoryEstimate, ReviewMemorySnapshot
 
     credit = 128 * 1024**2
-    infos = [_info(index, tmp_path) for index in range(14)]
+    should_grow = max(expected_pools) > 2
+    infos = [_info(index, tmp_path) for index in range(ordinary_count + int(exclusive_tail))]
     estimate = ReviewMemoryEstimate(credit, credit, credit, credit, 0, ())
     plan = process_module._ReviewResourcePlan(
-        12, 28 * GIB, (credit,) * len(infos), estimates=(estimate,) * len(infos),
-        exclusive=(False,) * len(infos), dynamic=True,
+        min(12, len(infos)), 28 * GIB, (credit,) * len(infos),
+        estimates=(estimate,) * ordinary_count + ((None,) if exclusive_tail else ()),
+        exclusive=tuple(index >= ordinary_count for index in range(len(infos))), dynamic=True,
     )
 
     class Context(_ThreadContext):
@@ -304,7 +309,7 @@ def test_partial_completions_drain_small_pool_before_full_or_intermediate_growth
         # so an eager refill would keep the two-worker pool alive indefinitely.
         pending = list(futures)
         assert pending and not any(future.done() for future in pending)
-        if len(pools) == 1:
+        if len(pools) == 1 and should_grow:
             assert submitted == [0, 1], "Recovery must pause refills until both original owners finish."
         waits.append((pools[-1].population, len(pending)))
         finished = pending[0]
@@ -322,10 +327,10 @@ def test_partial_completions_drain_small_pool_before_full_or_intermediate_growth
     monkeypatch.setattr(process_module, "wait", staggered_wait)
     scan = process_module.run_process_review(infos, {}, event_map={}, max_workers=12)
     assert not scan.cancelled and not scan.errors
-    assert submitted == list(range(14))
-    assert [result.participant_id for result in scan.results] == [f"P{index}" for index in range(14)]
-    assert waits[:2] == [(2, 2), (2, 1)]
-    assert [pool.population for pool in pools] == [2, expected_population]
+    assert submitted == list(range(len(infos)))
+    assert [result.participant_id for result in scan.results] == [info.subject_id for info in infos]
+    assert waits[:2] == [(2, 2), (2, 1 if should_grow else 2)]
+    assert [pool.population for pool in pools] == expected_pools
     assert all(pool.closed for pool in pools)
 
 
@@ -381,6 +386,12 @@ def test_unavailable_memory_information_retains_one_job_fallback(monkeypatch):
     plan = process_module._review_resource_plan([SimpleNamespace(), SimpleNamespace()], 8)
     assert plan.max_workers == 1 and plan.budget_bytes == 0
     assert plan.credits == (GIB, GIB)
+
+    # Only the historical count query lacks settings. A real scan needs its
+    # headroom probes and scoring barriers, even when it would run alone.
+    with pytest.raises(process_module.ReviewMemoryProbeError, match="memory availability") as error:
+        process_module._review_resource_plan([SimpleNamespace()], 1, settings={})
+    assert isinstance(error.value.__cause__, OSError)
 
 
 def test_resource_plan_preserves_large_file_estimates_and_half_ram_budget(monkeypatch):
@@ -471,6 +482,123 @@ def test_cancel_before_start_creates_no_pool(monkeypatch, tmp_path):
     assert not empty.cancelled and not empty.results
 
 
+@pytest.mark.parametrize("total, expected_status, extra, blocked_order", [
+    (6, -2, 1, ()), (7, 1, 1, ()), (7, 1, 3, ()), (7, -2, 1, (0, 1, 2)),
+    (7, -2, 2, (0, 1, 2)), (7, -2, 2, (2, 1, 0)),
+])
+def test_scoring_grant_after_hard_capacity_drop(monkeypatch, tmp_path, total, expected_status, extra, blocked_order):
+    from concurrent.futures import Future
+    from Main_App.workers.review_resource_budget import OwnedMemory, ReviewMemoryEstimate, ReviewMemorySnapshot
+
+    infos = [_info(index, tmp_path) for index in range(3)]
+    estimate = ReviewMemoryEstimate(2 * GIB, 2 * GIB, (2 + extra) * GIB, 2 * GIB, extra * GIB, ())
+    plan = process_module._ReviewResourcePlan(
+        3, 15 * GIB, (2 * GIB,) * 3, (estimate,) * 3, (False,) * 3, emergency_bytes=extra * GIB, dynamic=True,
+    )
+    snapshot = ReviewMemorySnapshot(16 * GIB, 15 * GIB, 15 * GIB, True)
+    context = _ThreadContext()
+    context.Event = Event
+    context.Array = lambda _type, values: list(values)
+    jobs = []
+
+    class Pool:
+        def __init__(self, *, max_workers, initargs, **_kwargs):
+            assert max_workers == 3
+            context.grants, context.status = initargs[2:4]
+
+        def submit(self, _function, *_args, job_index):
+            nonlocal snapshot
+            assert job_index == len(jobs)
+            jobs.append(Future())
+            if job_index == 2:
+                snapshot = ReviewMemorySnapshot(7 * GIB, 6 * GIB, 6 * GIB, True)
+                for i in blocked_order or (0,):
+                    required = 2 + extra if blocked_order and i == 0 else 3
+                    context.messages.put({"type": "memory_request", "job_index": i,
+                                          "required_bytes": required * GIB, "pid": 123 + i, "created": 1.0})
+            return jobs[-1]
+
+        def shutdown(self, **_kwargs):
+            pass
+
+    # Finish both peers, then lift temporary commit pressure. The requesting
+    # worker owns 1 GiB, so its 3 GiB request needs 6 GiB free and 7 GiB total.
+    # When all three are waiting, a 4 GiB request cannot fit even alone.
+    # Otherwise release the last input to break the collective wait.
+    rejected = 0 if extra > 1 else 2
+    steps = iter((rejected, *(i for i in blocked_order if i != rejected)) if blocked_order else (2, 1, None, 0))
+
+    def finish(futures, **_kwargs):
+        nonlocal snapshot
+        index = next(steps)
+        if blocked_order:
+            # Release one blocked worker. The others can complete after recovery.
+            assert context.grants[index].is_set()
+            assert context.status[index] == (-2 if index == rejected else 1)
+            assert context.status.count(-2) == 1
+            snapshot = ReviewMemorySnapshot(16 * GIB, 15 * GIB, 15 * GIB, True)
+        else:
+            assert context.grants[0].is_set() == (index == 0)
+        if index is None:
+            snapshot = ReviewMemorySnapshot(total * GIB, (total - 1) * GIB, 6 * GIB, True)
+            return set(), set(futures)
+        if not blocked_order and index == 1:
+            snapshot = ReviewMemorySnapshot(7 * GIB, 6 * GIB, 5 * GIB, True)
+        if not blocked_order and index == 0:
+            assert context.status[0] == expected_status
+        if context.status[index] == -2:
+            jobs[index].set_exception(MemoryError("Scoring exceeds physical capacity"))
+        else:
+            jobs[index].set_result(KurtosisReviewScan((_result(infos[index]),)))
+        return {jobs[index]}, set(futures) - {jobs[index]}
+
+    monkeypatch.setattr(process_module, "_review_resource_plan", lambda *_a, **_kw: plan)
+    monkeypatch.setattr(process_module, "probe_memory_snapshot", lambda: snapshot)
+    monkeypatch.setattr(process_module, "probe_owned_memory", lambda pid, *_: (
+        OwnedMemory(GIB, GIB) if pid == 123 else OwnedMemory()
+    ))
+    monkeypatch.setattr(process_module, "get_context", lambda _method: context)
+    monkeypatch.setattr(process_module, "ProcessPoolExecutor", Pool)
+    monkeypatch.setattr(process_module, "wait", finish)
+    scan = process_module.run_process_review(infos, {}, event_map={})
+    assert not scan.cancelled and len(scan.results) == 3
+    assert bool(scan.errors) == (expected_status == -2)
+
+
+def test_cancel_during_final_live_probe_prevents_submission(monkeypatch, tmp_path):
+    from Main_App.workers.review_resource_budget import ReviewMemoryEstimate, ReviewMemorySnapshot
+
+    requested = Event()
+    estimate = ReviewMemoryEstimate(GIB, GIB, GIB, GIB, 0, ())
+    plan = process_module._ReviewResourcePlan(1, 8 * GIB, (GIB,), (estimate,), (False,), dynamic=True)
+    context = _ThreadContext()
+    context.Array = lambda _type, values: list(values)
+    created = []
+
+    class Pool:
+        def __init__(self, **_kwargs):
+            created.append(self)
+
+        def submit(self, *_args, **_kwargs):
+            pytest.fail("Cancellation during admission must prevent submission")
+
+        def shutdown(self, **_kwargs):
+            self.closed = True
+
+    def snapshot():
+        if created:
+            requested.set()
+        return ReviewMemorySnapshot(16 * GIB, 12 * GIB, 12 * GIB, True)
+
+    monkeypatch.setattr(process_module, "_review_resource_plan", lambda *_a, **_kw: plan)
+    monkeypatch.setattr(process_module, "probe_memory_snapshot", snapshot)
+    monkeypatch.setattr(process_module, "get_context", lambda _method: context)
+    monkeypatch.setattr(process_module, "ProcessPoolExecutor", Pool)
+    scan = process_module.run_process_review([_info(0, tmp_path)], {}, event_map={}, should_cancel=requested.is_set)
+    assert scan.cancelled and not scan.results
+    assert created[0].closed and context.messages.closed and context.messages.joined
+
+
 def test_cancellation_stops_submissions_and_waits_for_active_cleanup(monkeypatch, tmp_path):
     requested = Event()
     second_started = Event()
@@ -499,6 +627,27 @@ def test_cancellation_stops_submissions_and_waits_for_active_cleanup(monkeypatch
     assert [result.participant_id for result in scan.results] == ["P0"]
     assert set(started) == {"P0", "P1"}
     assert second_closed.is_set() and context.messages.closed and context.messages.joined
+
+
+def test_interrupt_signals_waiting_review_workers_before_shutdown(monkeypatch, tmp_path):
+    started = Event()
+    stopped = Event()
+
+    def worker(*_args):
+        started.set()
+        if process_module._WORKER_CANCEL.wait(2):
+            stopped.set()
+        return KurtosisReviewScan((), cancelled=True)
+
+    def interrupt(*_args, **_kwargs):
+        assert started.wait(2)
+        raise KeyboardInterrupt("review interrupted")
+
+    context = _thread_runner(monkeypatch, worker, workers=1)
+    monkeypatch.setattr(process_module, "wait", interrupt)
+    with pytest.raises(KeyboardInterrupt, match="review interrupted"):
+        process_module.run_process_review([_info(0, tmp_path)], {}, event_map={})
+    assert stopped.is_set() and context.messages.closed and context.messages.joined
 
 
 def test_worker_error_remains_recording_local_and_other_results_survive(monkeypatch, tmp_path):
@@ -540,7 +689,14 @@ def test_startup_failure_closes_transport(monkeypatch, tmp_path):
     assert context.event.is_set() and context.messages.closed and context.messages.joined
 
 
-def test_project_worker_override_is_used_unless_explicit_argument_wins(monkeypatch, tmp_path):
+@pytest.mark.parametrize("settings, expected", [
+    ({"max_parallel_workers_override": 3}, 3),
+    ({"max_parallel_workers": "1"}, 1),
+    ({"max_workers": 1}, 1),
+    ({"max_parallel_workers_override": float("inf")}, None),
+    ({"max_parallel_workers_override": True}, None),
+])
+def test_project_worker_override_is_used_unless_explicit_argument_wins(monkeypatch, tmp_path, settings, expected):
     context = _thread_runner(monkeypatch, lambda info, *_args: KurtosisReviewScan((_result(info),)))
     seen = []
     def record_plan(infos, maximum, **_kwargs):
@@ -548,12 +704,15 @@ def test_project_worker_override_is_used_unless_explicit_argument_wins(monkeypat
         return process_module._ReviewResourcePlan(1, GIB, (GIB,) * len(infos))
 
     monkeypatch.setattr(process_module, "_review_resource_plan", record_plan)
-    process_module.run_process_review([_info(0, tmp_path)], {"max_parallel_workers_override": 3}, event_map={})
-    assert seen == [3]
+    infos = [_info(0, tmp_path)]
+    process_module.run_process_review(infos, settings, event_map={})
+    assert seen == [expected]
     # A fresh transport is needed after the preceding runner closed its queue.
     monkeypatch.setattr(process_module, "get_context", lambda _method: _ThreadContext())
-    process_module.run_process_review([_info(0, tmp_path)], {"max_parallel_workers_override": 3}, event_map={}, max_workers=2)
-    assert seen == [3, 2]
+    process_module.run_process_review(infos, settings, event_map={}, max_workers=2)
+    process_module.review_process_worker_count(infos, settings=settings)
+    process_module.review_process_worker_count(infos, 2, settings=settings)
+    assert seen == [expected, 2, expected, 2]
     assert context.messages.closed
 
 
@@ -620,9 +779,10 @@ def test_oversized_jobs_run_alone_after_affordable_pending_jobs(monkeypatch, tmp
     assert "oversize_fallbacks=2" in caplog.text
 
 
-def _spawn_probe(info, settings, *_args):
+def _spawn_probe(info, settings, *_args, job_index=None):
     """Tiny real-spawn task checks initializer, transport and child identity."""
     from threadpoolctl import threadpool_info
+    from Main_App.processing import preflight_qc_cache
     from Main_App.processing.prepared_fir import current_prepared_fir_cache
     from Main_App.workers.eeg_worker_runtime import worker_fir_scope
 
@@ -632,23 +792,29 @@ def _spawn_probe(info, settings, *_args):
     return KurtosisReviewScan((_result(info, evidence={
         "pid": os.getpid(), "pools": threadpool_info(),
         "cache_owned": cache is not None,
+        "publication_gate": preflight_qc_cache._REVIEW_PUBLICATION_GATE is not None,
         "scientific_setting": settings["scientific_setting"],
     }),))
 
 
-def test_real_spawn_applies_existing_initializer_without_qt_or_eeg(monkeypatch, tmp_path):
+@pytest.mark.parametrize("dynamic", [False, True])
+def test_real_spawn_applies_existing_initializer_without_qt_or_eeg(monkeypatch, tmp_path, dynamic):
     from threadpoolctl import threadpool_info
+    from Main_App.workers.review_resource_budget import ReviewMemorySnapshot
 
     parent_pools = threadpool_info()
     monkeypatch.setattr(process_module, "_run_one_review", _spawn_probe)
-    monkeypatch.setattr(process_module, "_review_resource_plan", lambda infos, _maximum, **_kwargs: process_module._ReviewResourcePlan(2, 2 * GIB, (GIB,) * len(infos)))
+    plan = process_module._ReviewResourcePlan(2, 2 * GIB, (GIB,) * 3, (None,) * 3, (False,) * 3, dynamic=dynamic)
+    monkeypatch.setattr(process_module, "_review_resource_plan", lambda *_args, **_kwargs: plan)
+    monkeypatch.setattr(process_module, "_review_memory_snapshot", lambda: ReviewMemorySnapshot(16 * GIB, 12 * GIB))
     scan = process_module.run_process_review(
-        [_info(index, tmp_path) for index in range(3)], {"scientific_setting": 19}, event_map={},
+        [_info(index, tmp_path) for index in range(3)], {"scientific_setting": 19, "project_root": tmp_path}, event_map={},
     )
     assert len(scan.results) == 3 and not scan.cancelled and not scan.errors
     for result in scan.results:
         assert result.evidence["pid"] != os.getpid()
         assert result.evidence["cache_owned"]
+        assert result.evidence["publication_gate"] is dynamic
         assert result.evidence["scientific_setting"] == 19
         assert result.evidence["pools"]
         assert all(pool["num_threads"] == 1 for pool in result.evidence["pools"])

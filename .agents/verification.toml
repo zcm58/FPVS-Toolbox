@@ -203,6 +203,28 @@ tests = [
 include = ["src/Main_App/projects/**", "src/Main_App/io/**", "src/Main_App/reporting/**", "src/Main_App/exports/reporting_csv.py", "src/Main_App/Shared/settings_paths.py", "src/Main_App/settings/**", "src/Main_App/gui/project_workflows.py", "src/Main_App/gui/tool_workflows.py", "src/Main_App/gui/reporting_dialog.py", "tests/project_io/**"]
 manual_smoke = []
 
+[scopes.worker-budget]
+audits = ["protected", "source-localization"]
+tests = [
+  "tests/processing/test_dynamic_worker_ceiling.py",
+  "tests/processing/test_compute_effective_max_workers.py",
+  "tests/processing/test_worker_thread_limits.py",
+  "tests/processing/test_processing_admission.py",
+  "tests/processing/test_processing_admission_lifecycle.py",
+  "tests/processing/test_processing_resource_budget.py",
+  "tests/processing/test_preflight_resource_admission.py",
+  "tests/processing/test_preflight_qc_pruning.py",
+  "tests/processing/test_kurtosis_review_process.py",
+  "tests/processing/test_kurtosis_review_scan.py",
+  "tests/processing/test_review_resource_budget_independent.py",
+  "tests/processing/test_review_resource_admission_independent.py",
+  "tests/processing/test_review_resource_liveness_independent.py",
+  "tests/processing/test_cell_validation_pool.py",
+  "tests/processing/test_condition_interpolation_execution.py",
+]
+include = ["src/Main_App/workers/**", "src/Main_App/processing/**", "tests/processing/**"]
+manual_smoke = []
+
 [scopes.processing]
 audits = ["protected", "source-localization"]
 tests = [

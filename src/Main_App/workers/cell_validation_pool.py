@@ -97,7 +97,9 @@ def cell_validation_credit(workbook_path: str | Path) -> int | None:
         if workbook.suffix.lower() != ".fpvs" or not 0 < before[0] <= _MAX_MANIFEST:
             return None
         with workbook.open("rb") as stream:
-            data = stream.read(_MAX_MANIFEST + 1)
+            # Bound the allocation by the observed size. One extra byte
+            # still detects growth before the closing signature check.
+            data = stream.read(before[0] + 1)
         if len(data) != before[0] or before != _signature(workbook):
             return None
         value = json.loads(data)
@@ -127,16 +129,10 @@ def cell_validation_credit(workbook_path: str | Path) -> int | None:
         return None
 
 
-def _usable_cpus() -> int:
-    try:
-        return max(1, len(psutil.Process().cpu_affinity()))
-    except (AttributeError, OSError, TypeError, ValueError, psutil.Error):
-        return max(1, os.cpu_count() or 1)
-
-
 def _headroom(snapshot) -> int | None:
     if (type(snapshot.total_bytes) is not int or snapshot.total_bytes <= 0
-            or type(snapshot.physical_available_bytes) is not int or snapshot.physical_available_bytes < 0):
+            or type(snapshot.physical_available_bytes) is not int
+            or not 0 <= snapshot.physical_available_bytes <= snapshot.total_bytes):
         return None
     available = snapshot.physical_available_bytes
     if snapshot.commit_required:
@@ -155,9 +151,9 @@ def ordered_cell_validation(
         return [validator(item) for item in items]
     try:
         snapshot = probe_memory_snapshot()
-        ceiling = min(len(items), compute_dynamic_worker_ceiling(max_workers, cpu_count=_usable_cpus()))
-        if _headroom(snapshot) is None:
-            ceiling = 1
+        ceiling = 1 if _headroom(snapshot) is None else min(
+            len(items), compute_dynamic_worker_ceiling(max_workers, total_ram_bytes=snapshot.total_bytes),
+        )
     except (AttributeError, MemoryError, OSError, OverflowError, RuntimeError, TypeError, ValueError, psutil.Error):
         ceiling = 1
     if ceiling <= 1:
@@ -175,7 +171,10 @@ def ordered_cell_validation(
                     break
                 try:
                     credit = credit_for_item(items[next_index])
-                    headroom = _headroom(probe_memory_snapshot())
+                    snapshot = probe_memory_snapshot()
+                    headroom = _headroom(snapshot)
+                    if futures and headroom is not None and not snapshot.permits_workers(len(futures) + 1):
+                        break
                 except (AttributeError, MemoryError, OSError, OverflowError, RuntimeError, TypeError, ValueError, psutil.Error):
                     credit, headroom = None, None
                 permitted = (type(credit) is int and credit > 0 and headroom is not None

@@ -11,11 +11,11 @@ from contextlib import ExitStack, contextmanager, nullcontext
 from copy import deepcopy
 from dataclasses import dataclass
 import json
+import math
 import os
 from pathlib import Path
 import re
 from time import perf_counter
-import zipfile
 
 import numpy as np
 import pandas as pd
@@ -26,7 +26,9 @@ from Main_App.io.companion_schema import (
 )
 from Main_App.io.condition_data_codec import decode_column, encode_column, json_text, validate_column_encoding
 from Main_App.io.companion_store import CONDITION_STORE
-from Main_App.io.numpy_companion import open_replaceable_companion, open_verified_schema
+from Main_App.io.numpy_companion import (
+    NPZ_READ_ERRORS, member_signature, open_npz_archive, open_replaceable_companion, open_verified_schema, read_npz_array,
+)
 
 CONDITION_MANIFEST_SHEET = CONDITION_STORE.sheet
 _MAX_CACHED_COMPANIONS = 4
@@ -40,6 +42,7 @@ class _ConditionPayload:
     columns: dict[str, dict[str, np.ndarray | pd.Series]]
     workbook_signature: object
     companion_signature: object
+    members: tuple = ()
 
 
 def write_condition_companion(workbook_path: str | Path, frames: Mapping[str, pd.DataFrame]) -> dict:
@@ -95,7 +98,8 @@ _read_manifest = CONDITION_STORE.read_manifest
 
 
 def _array_header(container, key: str) -> tuple[tuple, np.dtype]:
-    with container.open(f"{key}.npy") as stream:
+    member = container.getinfo(f"{key}.npy")
+    with container.open(member) as stream:
         version = np.lib.format.read_magic(stream)
         if version == (1, 0):
             shape, _, dtype = np.lib.format.read_array_header_1_0(stream)
@@ -103,11 +107,13 @@ def _array_header(container, key: str) -> tuple[tuple, np.dtype]:
             shape, _, dtype = np.lib.format.read_array_header_2_0(stream)
         else:
             raise ConditionDataError("Unsupported condition array format version.")
+        if member.file_size != stream.tell() + math.prod(shape) * dtype.itemsize:
+            raise ConditionDataError(f"Invalid condition array byte length for {key}.")
     return shape, dtype
 
 
 def _archive_schema(archive, container, identity: dict, *, previously_checked: bool = False) -> dict[str, dict]:
-    metadata_array = archive["metadata_json"]
+    metadata_array = read_npz_array(archive, "metadata_json")
     if metadata_array.dtype.kind != "U" or metadata_array.shape != ():
         raise ConditionDataError("Invalid condition archive metadata.")
     metadata = json.loads(str(metadata_array.item()))
@@ -192,7 +198,8 @@ def _companion_payload(workbook: Path, descriptor: Mapping) -> _ConditionPayload
         # Reuse only a previously checksummed schema with unchanged workbook
         # and companion signatures. Requested columns still validate on read.
         cache.condition_verified_schemas.move_to_end(key)
-        payload = _ConditionPayload(identity, cache.condition_verified_schemas[key], {}, workbook_signature, signature)
+        specifications, members = cache.condition_verified_schemas[key]
+        payload = _ConditionPayload(identity, specifications, {}, workbook_signature, signature, members)
         cache.condition_payloads[key] = payload
         while len(cache.condition_payloads) > _MAX_CACHED_COMPANIONS:
             cache.condition_payloads.popitem(last=False)
@@ -203,15 +210,16 @@ def _companion_payload(workbook: Path, descriptor: Mapping) -> _ConditionPayload
             ConditionDataError(f"Condition companion checksum does not match: {path.name}"),
         ) as (archive, previously_checked):
             specifications = _archive_schema(archive, archive.zip, identity, previously_checked=previously_checked)
-    except (OSError, ValueError, KeyError, TypeError, zipfile.BadZipFile) as exc:
+            members = member_signature(archive.zip)
+    except NPZ_READ_ERRORS as exc:
         if isinstance(exc, ConditionDataError):
             raise
         raise ConditionDataError(f"Cannot read condition companion {path.name}: {exc}") from exc
     if _xlsx.workbook_signature(path) != signature or _xlsx.workbook_signature(workbook) != workbook_signature:
         raise ConditionDataError("Condition data changed while it was being read; retry the operation.")
-    payload = _ConditionPayload(identity, specifications, {}, workbook_signature, signature)
+    payload = _ConditionPayload(identity, specifications, {}, workbook_signature, signature, members)
     if cache is not None:
-        cache.condition_verified_schemas[key] = specifications
+        cache.condition_verified_schemas[key] = specifications, members
         cache.condition_verified_schemas.move_to_end(key)
         while len(cache.condition_verified_schemas) > _MAX_CACHED_VERIFICATIONS:
             cache.condition_verified_schemas.popitem(last=False)
@@ -240,14 +248,16 @@ def _read_payload_columns(
                     stream = handles.enter_context(path.open("rb"))
                 else:
                     stream.seek(0)
-                archive = handles.enter_context(np.load(stream, allow_pickle=False))
+                archive = handles.enter_context(open_npz_archive(stream))
+                if member_signature(archive.zip) != payload.members:
+                    raise ConditionDataError(f"Condition companion member checksum or layout changed: {path.name}")
                 blocks, decoded = {}, {}
                 for column in needed:
                     encoding = encodings[column]
                     key = encoding["array"]
                     if key not in blocks:
-                        blocks[key] = archive[key]
-                    dictionary = archive[encoding["dictionary"]] if "dictionary" in encoding else None
+                        blocks[key] = read_npz_array(archive, key)
+                    dictionary = read_npz_array(archive, encoding["dictionary"]) if "dictionary" in encoding else None
                     value = decode_column(blocks[key][:, encoding["column"]], {
                         "encoding": encoding["encoding"], "dtype": encoding["dtype"],
                     }, specification["rows"], dictionary, validate_only=validate_only)
@@ -260,7 +270,7 @@ def _read_payload_columns(
                 raise ConditionDataError("Condition data changed while its columns were read; retry the operation.")
             if not validate_only:
                 payload.columns.setdefault(sheet_name, {}).update(decoded)
-        except (OSError, ValueError, KeyError, TypeError, IndexError, zipfile.BadZipFile) as exc:
+        except (*NPZ_READ_ERRORS, IndexError) as exc:
             if isinstance(exc, ConditionDataError):
                 raise
             raise ConditionDataError(f"Cannot read condition columns in {path.name}: {exc}") from exc

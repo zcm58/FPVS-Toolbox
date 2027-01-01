@@ -22,10 +22,10 @@ from typing import TYPE_CHECKING, Any
 import psutil
 
 from Main_App.workers.eeg_worker_runtime import initialize_eeg_worker, worker_fir_scope
-from Main_App.workers.mp_env import compute_dynamic_worker_ceiling, compute_effective_max_workers
+from Main_App.workers.mp_env import compute_dynamic_worker_ceiling, compute_effective_max_workers, project_worker_override
 from Main_App.workers.review_resource_budget import (
     ReviewMemoryEstimate, ReviewMemoryProbeError, actual_scoring_bytes, estimate_review_memory,
-    memory_admission_fits, probe_memory_snapshot, probe_owned_memory, read_review_geometry,
+    memory_admission_fits, phase_capacity_action, probe_memory_snapshot, probe_owned_memory, read_review_geometry,
     single_review_capacity_bytes,
 )
 
@@ -149,11 +149,15 @@ def _review_resource_plan(
         return _ReviewResourcePlan(0, 0, ())
     try:
         memory = psutil.virtual_memory()
-        cap = min(len(raw_file_infos), compute_effective_max_workers(
-            int(memory.total), os.cpu_count() or 1, max_workers,
-        ))
-        budget = max(0, int(memory.available) // 2)
-    except (AttributeError, OSError, OverflowError, RuntimeError, TypeError, ValueError, psutil.Error):
+        total, available = int(memory.total), int(memory.available)
+        if settings is None:
+            cap = min(len(raw_file_infos), compute_effective_max_workers(
+                total, os.cpu_count() or 1, max_workers,
+            ))
+        budget = max(0, available // 2)
+    except (AttributeError, OSError, OverflowError, RuntimeError, TypeError, ValueError, psutil.Error) as exc:
+        if settings is not None:
+            raise ReviewMemoryProbeError("Initial preparation memory availability could not be read.") from exc
         return _ReviewResourcePlan(1, 0, (_GIB,) * len(raw_file_infos))
     credits = []
     estimates = []
@@ -196,22 +200,20 @@ def _review_resource_plan(
         credits.append(credit)
         estimates.append(estimate)
         exclusive.append(settings is not None and estimate is None)
-    used = 0
-    fitted = 0
-    # The pool may process large jobs alone and small jobs together; its maximum
-    # useful size is the largest affordable subset, not the largest-file subset.
-    for credit in sorted(credits)[:cap]:
-        if used + credit > budget:
-            break
-        used += credit
-        fitted += 1
     if settings is None:
+        # The legacy count uses the largest affordable subset of recordings.
+        used = fitted = 0
+        for credit in sorted(credits)[:cap]:
+            if used + credit > budget:
+                break
+            used += credit
+            fitted += 1
         return _ReviewResourcePlan(max(1, fitted), budget, tuple(credits))
     cap = min(len(raw_file_infos), compute_dynamic_worker_ceiling(max_workers))
     if max_workers in (None, 0) and builtin_methods and all(estimate is not None for estimate in estimates):
         cap = min(cap, _BUILTIN_PREPARATION_AUTO_CEILING)
     emergency = max((estimate.emergency_extra_bytes for estimate in estimates if estimate is not None), default=0)
-    budget = max(0, int(memory.available) - max(_GIB, int(memory.total) // 16))
+    budget = max(0, available - max(_GIB, total // 16))
     return _ReviewResourcePlan(cap, budget, tuple(credits), tuple(estimates), tuple(exclusive), emergency, True)
 
 
@@ -220,7 +222,8 @@ def review_process_worker_count(
     *, settings: Mapping[str, Any] | None = None,
 ) -> int:
     """Return the dynamic ceiling or the legacy unvalidated-size snapshot."""
-    return _review_resource_plan(raw_file_infos, max_workers, settings=settings).max_workers
+    requested = max_workers if max_workers is not None else project_worker_override(settings)
+    return _review_resource_plan(raw_file_infos, requested, settings=settings).max_workers
 
 
 def _review_memory_snapshot():
@@ -260,7 +263,7 @@ def _review_admission_fits(known_workers, credits, population, candidate_credit,
     # full. Only a failed bound can benefit from enumerating owned pages.
     if fits(headroom, {}, []):
         return True
-    if not known_workers:
+    if not known_workers or (candidate_credit and not headroom.permits_workers(len(credits) + 1)):
         return False
     active_owned, idle_owned = {}, []
     known_active = {index for _, index in known_workers.values() if index in credits}
@@ -299,7 +302,7 @@ class _ReviewTimingHandler(logging.Handler):
 
 
 def _review_worker_init(cancel_event: Any, progress_queue: Any,
-                        grant_events=None, grant_status=None, credits=(), exclusive=()) -> None:
+                        grant_events=None, grant_status=None, credits=(), exclusive=(), publication_lock=None) -> None:
     """Reuse stable numerical limits, bounded FIR cache and private memmaps."""
     global _WORKER_CANCEL, _WORKER_MESSAGES, _WORKER_GRANT_EVENTS, _WORKER_GRANT_STATUS, _WORKER_CREDITS, _WORKER_EXCLUSIVE
 
@@ -310,6 +313,10 @@ def _review_worker_init(cancel_event: Any, progress_queue: Any,
     # Messages are informative; never wait for a feeder if its parent failed.
     progress_queue.cancel_join_thread()
     initialize_eeg_worker()
+    if publication_lock is not None:
+        from Main_App.processing.preflight_qc_cache import set_review_publication_gate
+
+        set_review_publication_gate(publication_lock, cancel_event)
     for name in ("Main_App.processing.kurtosis_review_scan", "Main_App.processing.preprocess"):
         target = logging.getLogger(name)
         target.setLevel(logging.INFO)
@@ -339,8 +346,8 @@ def _request_scoring_admission(index: int, *shape, builtin_kurtosis: bool = Fals
             if _WORKER_GRANT_STATUS[index] != 1:
                 if _WORKER_GRANT_STATUS[index] == -2:
                     raise MemoryError(
-                        f"Actual scoring memory ({required} bytes plus worker/host reserve) exceeds "
-                        "physical host capacity. Use a larger-memory host or reduce the recording scope."
+                        f"Actual scoring memory ({required} bytes plus active pool and host reserves) exceeds "
+                        "physical host capacity. Retry with fewer workers or more memory."
                     )
                 raise MemoryError("Actual scoring geometry exceeds its safe preparation memory reservation.")
             return
@@ -410,16 +417,7 @@ def run_process_review(
     infos = list(raw_file_infos)
     if not infos or (should_cancel is not None and should_cancel()):
         return KurtosisReviewScan((), cancelled=bool(infos))
-    requested_workers = max_workers
-    if requested_workers is None:
-        configured_workers = settings.get("max_parallel_workers_override")
-        if not isinstance(configured_workers, bool):
-            try:
-                configured_workers = int(configured_workers)
-            except (TypeError, ValueError):
-                configured_workers = 0
-            if configured_workers > 0:
-                requested_workers = configured_workers
+    requested_workers = max_workers if max_workers is not None else project_worker_override(settings)
     jobs = _review_job_inputs(infos, settings, reviewed_event_plans_by_file, raw_channel_qc_by_recording)
     resource_plan = _review_resource_plan(infos, requested_workers, settings=settings, jobs=jobs, event_map=event_map)
     worker_ceiling = worker_count = resource_plan.max_workers
@@ -445,7 +443,7 @@ def run_process_review(
     cancelled = False
     known_workers: dict[int, tuple[float, int]] = {}
     active_credits: dict[int, int] = {}
-    resource_requests: dict[int, dict] = {}
+    resource_requests: dict[int, int] = {}
     emergency_owner: int | None = None
     solo_owner: int | None = None
     growth_drain = False
@@ -481,7 +479,7 @@ def run_process_review(
                     continue
                 known_workers[int(message["pid"])] = (float(message["created"]), index)
                 if message["type"] == "memory_request":
-                    resource_requests[index] = message
+                    resource_requests[index] = message["required_bytes"]
 
     def memory_wait(message: str | None) -> None:
         nonlocal memory_paused
@@ -530,7 +528,7 @@ def run_process_review(
         # Size the pool for a jointly affordable first-fit group. A single
         # recording plus spare floors can finance empty slots, not useful work.
         needed = population - len(active_credits)
-        if needed <= 0 or needed > len(pending_indices):
+        if needed <= 0 or needed > len(pending_indices) or not snapshot.permits_workers(population):
             return False
         group = []
         combined = 0
@@ -546,11 +544,10 @@ def run_process_review(
         return False
 
     def grant_waiting_requests() -> None:
-        nonlocal emergency_owner, reserved_credits, peak_reserved_credits
+        nonlocal emergency_owner, reserved_credits, peak_reserved_credits, solo_owner
         if check_cancel() or emergency_owner is not None:
             return
-        for index, request in list(resource_requests.items()):
-            required = request["required_bytes"]
+        for index, required in list(resource_requests.items()):
             estimate = resource_plan.estimates[index] if resource_plan.estimates else None
             covered_extra = resource_plan.emergency_bytes if estimate is None else estimate.emergency_extra_bytes
             if (type(required) is not int or required <= 0
@@ -562,7 +559,15 @@ def run_process_review(
                 logger.error("review_scoring_uncovered_geometry index=%d requested_bytes=%s", index, required)
                 continue
             snapshot = _review_memory_snapshot()
-            if single_review_capacity_bytes(snapshot, required) > snapshot.total_bytes:
+            action = phase_capacity_action(
+                snapshot, worker_count, index, required, active_credits, resource_requests,
+                resource_plan.credits, resource_plan.estimates,
+            )
+            if action == "wait":
+                continue
+            if action == "solo":
+                solo_owner = index
+            if action == "reject":
                 grant_status[index] = -2
                 grant_events[index].set()
                 del resource_requests[index]
@@ -595,11 +600,14 @@ def run_process_review(
     def start_pool(population: int) -> None:
         nonlocal pool, worker_count, peak_pool_workers, pool_starts
         worker_count = population
+        initargs = (cancel_event, messages)
+        if resource_plan.dynamic:
+            initargs += (grant_events, grant_status, resource_plan.credits, resource_plan.exclusive)
+            if population > 1 and settings.get("project_root") and settings.get("raw_signal_screening_enabled", True):
+                initargs += (context.Lock(),)
         pool = ProcessPoolExecutor(
             max_workers=worker_count, mp_context=context,
-            initializer=_review_worker_init,
-            initargs=(cancel_event, messages, grant_events, grant_status, resource_plan.credits, resource_plan.exclusive)
-            if resource_plan.dynamic else (cancel_event, messages),
+            initializer=_review_worker_init, initargs=initargs,
         )
         peak_pool_workers = max(peak_pool_workers, population)
         pool_starts += 1
@@ -687,11 +695,14 @@ def run_process_review(
         prepare_idle_pool()
         if geometry_admission:
             grant_waiting_requests()
+        # Draining releases the current owners. Only ordinary pending jobs
+        # can occupy a larger pool once it is created.
         if (not growth_drain and geometry_admission and futures and pool is not None
                 and len(futures) < worker_count and not resource_requests
-                and worker_count < worker_ceiling and solo_owner not in active_credits
+                and worker_count < min(worker_ceiling, len(pending_indices)) and solo_owner not in active_credits
                 and not any(resource_plan.exclusive[index] for index in active_credits)
-                and joint_fit(worker_count + 1, _review_memory_snapshot())):
+                and joint_fit(worker_count + 1, _review_memory_snapshot())
+                and sum(not resource_plan.exclusive[i] for i in pending_indices) > worker_count):
             growth_drain = True
             logger.info("kurtosis_review_pool_draining_for_growth current_workers=%d worker_ceiling=%d",
                         worker_count, worker_ceiling)
@@ -717,15 +728,17 @@ def run_process_review(
                 index = next((candidate for candidate in pending_indices
                               if reserved_credits + resource_plan.credits[candidate] <= resource_plan.budget_bytes), None)
             if index is None:
-                if futures:
+                # If headroom changed after pool creation, let prepare_idle_pool
+                # replan. Only its solo pool can admit an unknown source.
+                if futures or resource_plan.dynamic:
                     return
                 # Make progress on a single oversized or unstatable source,
                 # preserving the existing constrained-host serial fallback.
-                if resource_plan.dynamic and not resource_plan.exclusive[pending_indices[0]]:
-                    return
                 index = pending_indices[0]
-            pending_indices.remove(index)
             memory_wait(None)
+            if check_cancel():
+                return
+            pending_indices.remove(index)
             credit = resource_plan.credits[index]
             try:
                 future = pool.submit(
@@ -786,7 +799,7 @@ def run_process_review(
                         cancel_event.set()
             submit_available()
         drain_messages()
-    except Exception:  # Pool/observer boundary: cancel active owners before re-raising any failure.
+    except BaseException:  # Even an interrupt must release children waiting for a grant.
         cancel_event.set()
         for future in futures:
             future.cancel()

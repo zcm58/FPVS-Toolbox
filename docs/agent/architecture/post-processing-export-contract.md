@@ -619,7 +619,9 @@ only the bins needed by the exported interpolation grid plus the unchanged
 right-hand noise window. The retained FullSNR values and interpolated output
 must be byte-identical to calculating the complete Nyquist range. Multi-object
 conditions retain complete-spectrum accumulation because their frequency grids
-can differ while their FFT matrix shapes match.
+can differ while their FFT matrix shapes match. Release each condition's dense
+arrays and export tables after publication. Custom aggregation still receives
+the original ordered, read-only occurrence snapshots.
 
 ## NumPy Spectral Companion
 
@@ -630,6 +632,9 @@ the values supplied to the writer exactly, including signed zero and nonfinite
 FullSNR values. Labels, electrode order, exact FullFFT frequencies, fs/N, units,
 protocol, eligibility fingerprint, and retained-occurrence metadata are saved.
 FullSNR is never reconstructed from the averaged FullFFT array.
+For blocks of at least 1 MiB the writer checks for a contiguous float64 view
+it can read without altering the input frame. Keep the pandas conversion for
+strided or mixed columns because storage order changes the archive bytes.
 When the sampling rate and sample count are recorded, the one-sided FullFFT
 grid must agree with both at publication and on read. The original frequency
 values are retained. Check each FullFFT `_Hz` label against its exact bin on
@@ -680,19 +685,30 @@ identity and header passes can reuse those checks after numerical eviction.
 Spectral headers share identical immutable tuples and are also bounded to
 262,144 unique header labels. Reuse requires the
 same declaration and workbook/companion signatures, including size, modification
-and change times, device, and file ID. First reads still validate checksums and
-schema/grid; new scopes revalidate, and changed signatures invalidate reuse.
+and change times, device, and file ID. First reads validate the checksum,
+schema and grid. New scopes revalidate, and changed signatures invalidate reuse.
+Before loading a deferred array, readers compare ZIP member names, uncompressed
+sizes and CRCs against the directory from the initial SHA-256 check. Compact
+arrays must match the byte count declared by their shape and dtype.
 
 Selected native spectral reads gather the requested frequency columns and
 electrode rows into one detached float64 block. They preserve requested
 column order, raw floating-point bits, row labels and detached metadata.
 Callers may edit the returned table inside an active cache scope.
+Frequency windows share a single checksum and schema check across header
+and column selection. A window with no bins skips the dense array. Other
+windows decode the requested sheet's entire NPZ member, then detach only
+the selected rows and columns.
 
 During a checksum and schema check, readers can hold one archive of up to
 16 MiB per worker. NumPy reads the metadata and array headers from the bytes
-that passed SHA-256. Larger archives and memory-constrained workers stream
-the checksum and read the headers from the open file. Both paths reuse the
-ZIP directory opened by NumPy and check the source signatures after validation.
+that passed SHA-256. Larger archives and memory-constrained workers index
+the ZIP directory once, then recheck the exact directory bytes after hashing
+the same stream. Only then can array reads begin. Both paths check signatures
+after validation. Use the lazy NPZ reader for deferred columns and sheets too.
+A standalone NPY would allocate its full array before a ZIP member check.
+Spectral metadata must be a scalar Unicode JSON object. A declared
+exact-frequency flag must be Boolean and agree with the grid member.
 The concurrent cell validator includes the largest eligible archive and a
 possible temporary copy in each job's RAM reservation.
 

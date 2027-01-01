@@ -678,8 +678,7 @@ def test_recording_repair_respects_terminal_cleanup_after_successful_file(
 def test_validation_ceiling_comes_only_from_still_bound_native_snapshot(
     tmp_path, monkeypatch, override, option, expected,
 ):
-    from Main_App.workers import cell_validation_pool, mp_env, review_resource_budget
-    from Main_App.workers.review_resource_budget import ReviewMemorySnapshot
+    from Main_App.workers import mp_env
 
     _raw, source, _decision, _report = _project(tmp_path)
     manifest_path = tmp_path / "project.json"
@@ -692,15 +691,15 @@ def test_validation_ceiling_comes_only_from_still_bound_native_snapshot(
         "save_folder": str(tmp_path / "outputs"), "processing_fingerprint": "processing-1",
         "records": [{"processing_id": "P01", "info": {"path": source["raw_file"]}}],
     })
-    monkeypatch.setattr(cell_validation_pool, "_usable_cpus", lambda: 24)
+    monkeypatch.setattr(mp_env.os, "process_cpu_count", lambda: 24, raising=False)
+    monkeypatch.setattr(mp_env.psutil, "Process", lambda: SimpleNamespace(cpu_affinity=lambda: range(24)))
     monkeypatch.setattr(mp_env, "cgroup_limits", lambda: (None, None, None))
     monkeypatch.setattr(mp_env.psutil, "virtual_memory", lambda: SimpleNamespace(total=128 * 1024**3))
-    monkeypatch.setattr(review_resource_budget, "probe_memory_snapshot", lambda: ReviewMemorySnapshot(
-        128 * 1024**3, 112 * 1024**3, 112 * 1024**3, True,
-    ))
     plan = SimpleNamespace(processing_fingerprint="processing-1")
     snapshot = executor._load_snapshot(tmp_path)
     assert executor._validation_workers(tmp_path, snapshot, plan) == expected
+    monkeypatch.setattr(mp_env.os, "process_cpu_count", lambda: 3)
+    assert executor._validation_workers(tmp_path, snapshot, plan) == min(expected, 2)
     assert executor._validation_workers(tmp_path, None, plan) == 1
     assert executor._validation_workers(tmp_path, snapshot, SimpleNamespace(processing_fingerprint="different")) == 1
     manifest["preprocessing"]["high_pass"] = 0.2
@@ -711,7 +710,7 @@ def test_validation_ceiling_comes_only_from_still_bound_native_snapshot(
 
 
 def test_cpu_probe_failure_keeps_validated_repair_validation_serial(tmp_path, monkeypatch):
-    from Main_App.workers import cell_validation_pool
+    from Main_App.workers import mp_env
 
     _raw, source, _decision, _report = _project(tmp_path)
     executor.persist_condition_interpolation_run_snapshot(tmp_path, {
@@ -720,5 +719,5 @@ def test_cpu_probe_failure_keeps_validated_repair_validation_serial(tmp_path, mo
         "records": [{"processing_id": "P01", "info": {"path": source["raw_file"]}}],
     })
     snapshot = executor._load_snapshot(tmp_path)
-    monkeypatch.setattr(cell_validation_pool, "_usable_cpus", lambda: (_ for _ in ()).throw(OSError("Unavailable")))
+    monkeypatch.setattr(mp_env, "compute_dynamic_worker_ceiling", lambda _desired: (_ for _ in ()).throw(OSError("Unavailable")))
     assert executor._validation_workers(tmp_path, snapshot, SimpleNamespace(processing_fingerprint="processing-1")) == 1

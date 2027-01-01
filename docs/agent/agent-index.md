@@ -38,6 +38,7 @@ only to explicitly web-scoped work, not the PySide6 desktop GUI.
 | Recording loading/memmaps | `project-path-audit` for admission and storage paths | [Loading](architecture/eeg-loading-contract.md) |
 | Hardware/montages, pipeline methods | `project-path-audit` for admission, `pyside6-gui-cleanup` for desktop setup | [Roadmap](architecture/hardware-pipeline-studio-roadmap.md), [methods](architecture/pipeline-methods.md) |
 | Import a Studio configuration or check recording association | `project-path-audit`; `project-io` scope | [Current handoff and evidence limits](architecture/project-io.md#studio-config-handoff), [paired-fixture plan](exec-plans/active/studio-toolbox-handoff.md) |
+| CPU or RAM limits, worker admission and validation pools | Start with `worker-budget`. Run `processing` for pipeline behavior and outputs. | [Worker and thread budgets](architecture/workers-threading.md) |
 | Post-processing/FFT crop/export | `processing` verification scope, `project-path-audit` for export destinations | [Exports](architecture/post-processing-export-contract.md), [crop](architecture/fft-crop-method.md) |
 | Manifests, project roots, dialogs/imports | `project-path-audit` | [Project I/O](architecture/project-io.md) |
 | Publication figures | `project-path-audit` | [Figure standard](quality/figure-generation.md) |

@@ -240,8 +240,8 @@ def _can_combine_amplitude_detectors(values, scratch, peak):
         return False
 
 
-def _mne_segments(values, sfreq, peak):
-    """Return untrimmed MNE consecutive-difference spans for one bounded row."""
+def _mne_segments(values, sfreq, peak, limit=None):
+    """Return MNE difference spans, optionally limiting the ordered direct path."""
     # Always a bounded plain ndarray: Raw.__del__ must not unlink a source mmap.
     scratch = np.array(values, dtype=np.float64, copy=True, subok=False)[None, :]
     # At bounded power-of-two sample rates, the detector's onset/duration
@@ -249,7 +249,7 @@ def _mne_segments(values, sfreq, peak):
     # repeated Raw/time/annotation allocation only in that proven domain.
     if _can_use_direct_segments(values, scratch, sfreq, peak):
         try:
-            return _direct_mne_segments(scratch, sfreq, peak)
+            return _direct_mne_segments(scratch, peak, limit)
         except MemoryError:
             pass
     raw = mne.io.RawArray(scratch, mne.create_info(["signal"], sfreq, "eeg"), copy="info", verbose=False)
@@ -300,13 +300,14 @@ def _can_use_direct_segments(values, scratch, sfreq, peak):
         return False
 
 
-def _direct_mne_segments(scratch, sfreq, peak):
-    """Use the characterized MNE masks and identical onset/stop arithmetic."""
+def _direct_mne_segments(scratch, peak, limit):
+    """Use the characterized MNE masks on the exact integer sample grid."""
     # For one plain channel, no annotations, min_duration=0 and bad_percent=100:
     # MNE's type grouping/data concatenation does not change these diff bytes;
     # its short-segment helper removes nothing. All matching differences are
     # the sole bad-channel case and use the original full-support recovery.
-    differences = np.abs(np.diff(scratch, axis=1))[0]
+    differences = np.diff(scratch, axis=1)[0]
+    np.abs(differences, out=differences)
     result = {}
     mask_to_spans = next(function for _owner, name, function, _code in _MNE_DIAGNOSTIC_RUNTIME
                          if name == "_mask_to_onsets_offsets")
@@ -315,10 +316,9 @@ def _direct_mne_segments(scratch, sfreq, peak):
             result[kind] = [(0, scratch.shape[1])]
             continue
         starts, stops = mask_to_spans(mask)
-        onsets = starts / sfreq
-        durations = (stops - starts) / sfreq
-        result[kind] = [(int(round(onset * sfreq)), int(round((onset + duration) * sfreq)) + 1)
-                        for onset, duration in zip(onsets, durations)]
+        # The power-of-two rate and length guard make the seconds round trip
+        # exact. The last matching difference includes the following sample.
+        result[kind] = list(zip(starts[:limit].tolist(), (stops[:limit] + 1).tolist(), strict=True))
     return result
 
 
@@ -395,20 +395,24 @@ def _channel_patterns(row, sfreq, config, should_cancel):
         stop = min(len(row), start + config.chunk_samples)
         block = np.asarray(row[start:stop])
         digest.update(memoryview(np.ascontiguousarray(block)).cast("B"))
-        finite = block[np.isfinite(block)]
+        valid = np.isfinite(block)
+        finite = block if valid.all() else block[valid]
         nonfinite += len(block) - len(finite)
         if len(finite):
             minimum, maximum = min(minimum, float(finite.min())), max(maximum, float(finite.max()))
         read_start = max(0, start - 1)
         if stop - read_start < 2:
             continue
-        detected = _mne_segments(row[read_start:stop], sfreq, peak)
+        # Ordered runs are disjoint. The first can extend the previous chunk's
+        # last run, which already occupies a slot. One extra proves truncation.
+        detected = _mne_segments(row[read_start:stop], sfreq, peak, config.max_events + 1)
         for kind in spans:
             for left, right in detected[kind]:
                 if len(spans[kind]) < config.max_events or (spans[kind] and read_start + left < spans[kind][-1][1]):
                     _append_span(spans[kind], read_start + left, read_start + right)
                 else:
                     localization_truncated = True
+                    break
     summary.update(nonfinite_sample_count=nonfinite, sample_count=len(row), input_sample_sha256=digest.hexdigest())
     summary["localization_truncated"] = localization_truncated
     summary["status"] = "unavailable" if nonfinite == len(row) else "partially_evaluated" if nonfinite or peak is None else "evaluated"

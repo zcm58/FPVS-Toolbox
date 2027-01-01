@@ -1852,6 +1852,9 @@ def post_process(app: Any, condition_labels_present: List[str]) -> None:
                     object_index=data_idx + 1,
                 )
                 del data_eeg
+                # Only the accumulators need to retain spectra. A tuple and
+                # the last channel view can otherwise pin a whole FFT.
+                spectrum_result = fft_amplitudes = channel_amplitudes = full_snr_matrix = None
                 # Trial files export a single, still-referenced combined array.
                 # The final collection below already covers that group.
                 if not onset_epoching:
@@ -1918,12 +1921,14 @@ def post_process(app: Any, condition_labels_present: List[str]) -> None:
                     metric_name="full_snr", occurrence_values=occurrence_values,
                 ) if full_snr_accum is not None else None
             )
+            del full_snr_accum
             full_fft_avg = (
                 _aggregate_occurrences(
                     pipeline_plan, full_fft_accum, valid_data_count,
                     metric_name="full_fft", occurrence_values=occurrence_values,
                 ) if full_fft_accum is not None else None
             )
+            del full_fft_accum, occurrence_values
 
             dataframes_to_save = {
                 "FFT Amplitude (uV)": pd.DataFrame(
@@ -1975,13 +1980,14 @@ def post_process(app: Any, condition_labels_present: List[str]) -> None:
                     path=full_excel_path,
                     extra=f"channels={full_snr_avg.shape[0]} freqs={len(freq_grid)}",
                 )
+                del full_snr_avg, interp_snr
             if full_fft_avg is not None:
-                full_fft_df = pd.DataFrame(
+                dataframes_to_save["FullFFT Amplitude (uV)"] = pd.DataFrame(
                     full_fft_avg,
                     index=final_electrode_names_ordered,
                     columns=frequency_column_names(fft_frequencies),
                 )
-                dataframes_to_save["FullFFT Amplitude (uV)"] = full_fft_df
+                del full_fft_avg
             for df_name_iter in dataframes_to_save:
                 dataframes_to_save[df_name_iter].insert(
                     0, "Electrode", dataframes_to_save[df_name_iter].index
@@ -2020,6 +2026,7 @@ def post_process(app: Any, condition_labels_present: List[str]) -> None:
                 condition_eligibility.to_rows()
             )
             spectral_metric_qc_df = pd.DataFrame(spectral_metric_qc_rows)
+            del fft_neighbors_rows, spectral_metric_qc_rows
             if custom_target_metrics:
                 spectral_metric_qc_df["Target Metric Method"] = target_method.method_id
             _log_export_timing(
@@ -2135,6 +2142,7 @@ def post_process(app: Any, condition_labels_present: List[str]) -> None:
                     f"!!! Error writing results file {full_excel_path}: {write_err}\n{traceback.format_exc()}"
                 )
                 raise
+            del dataframes_to_save, fft_neighbors_df, spectral_eligibility_df, spectral_metric_qc_df
         else:
             app.log(
                 f"No valid data to save for '{cond_label_from_keys}' (PID: {pid}). No results file generated."

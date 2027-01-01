@@ -5,7 +5,9 @@ import hashlib
 from io import BytesIO
 import os
 from pathlib import Path
+from types import SimpleNamespace
 from typing import BinaryIO
+from zipfile import BadZipFile, ZipFile
 
 import numpy as np
 
@@ -15,6 +17,38 @@ from Main_App.io.companion_schema import checked_schema
 # A worker holds at most one such buffer during archive validation. Larger
 # spectra retain the streaming checksum path regardless of cohort size.
 _MAX_BUFFER_BYTES = 16 * 1024 * 1024
+NPZ_READ_ERRORS = (OSError, ValueError, KeyError, TypeError, EOFError, BadZipFile, NotImplementedError)
+
+
+def read_npz_array(archive, key: str) -> np.ndarray:
+    """NumPy can return plain bytes or raise TypeError for a non-NPY member."""
+    try:
+        value = archive[key]
+    except TypeError as exc:
+        raise BadZipFile(f"Invalid array member {key}: {exc}") from exc
+    if not isinstance(value, np.ndarray):
+        raise BadZipFile(f"Invalid array member {key}.")
+    return value
+
+
+def open_npz_archive(stream: BinaryIO):
+    """Use only the lazy ZIP reader, even when a deferred file has been replaced."""
+    if stream.read(4) not in (b"PK\x03\x04", b"PK\x05\x06"):
+        raise ValueError("NPZ checksum validation requires a ZIP archive.")
+    try:
+        return np.lib.npyio.NpzFile(stream, allow_pickle=False)
+    except NotImplementedError as exc:
+        raise BadZipFile(f"Unsupported NPZ directory: {exc}") from exc
+
+
+def member_signature(directory: ZipFile) -> tuple[tuple[str, int, int], ...]:
+    """Detect live ZIP member changes after the archive's SHA-256 check.
+
+    An in-place rewrite can preserve a file's stat fields and carry fresh,
+    internally valid CRCs. Compare the directory with the verified one before
+    NumPy reads a deferred array and ZIP checks its data against that CRC.
+    """
+    return tuple((info.filename, info.file_size, info.CRC) for info in directory.infolist())
 
 
 def validation_buffer_bytes(size_bytes: int, *, limit: int | None = None) -> int:
@@ -52,6 +86,39 @@ def open_verified_schema(stream: BinaryIO, identity: dict, checksum_error: Value
 
 
 @contextmanager
+def _stream_verified_npz(stream: BinaryIO, size_bytes: int, expected_sha256: str, checksum_error: ValueError):
+    """Index the ZIP once, then recheck the exact directory bytes after hashing."""
+    reads = []
+
+    def remember(size=-1):
+        offset = stream.tell()
+        data = stream.read(size)
+        reads.append((offset, data))
+        return data
+
+    def verify():
+        stream.seek(0)
+        if hashlib.file_digest(stream, "sha256").hexdigest() != expected_sha256 or stream.seek(0, 2) != size_bytes:
+            raise checksum_error
+
+    reader = SimpleNamespace(read=remember, seek=stream.seek, tell=stream.tell, seekable=stream.seekable)
+    try:
+        archive = open_npz_archive(reader)
+    except (BadZipFile, ValueError):
+        verify()  # Preserve the checksum diagnosis when the directory itself changed.
+        raise
+    with archive:
+        reader.read = stream.read
+        verify()
+        while reads:
+            offset, data = reads.pop()
+            stream.seek(offset)
+            if stream.read(len(data)) != data:
+                raise checksum_error
+        yield archive
+
+
+@contextmanager
 def open_verified_npz_with_buffer_status(
     stream: BinaryIO, size_bytes: int, expected_sha256: str, checksum_error: ValueError, buffer_limit: int | None = None,
 ):
@@ -68,12 +135,14 @@ def open_verified_npz_with_buffer_status(
                 source = stream
                 stream.seek(0)
         if source is stream:
-            digest = hashlib.file_digest(stream, "sha256")
+            with _stream_verified_npz(stream, size_bytes, expected_sha256, checksum_error) as archive:
+                yield archive, False
+            return
         if digest.hexdigest() != expected_sha256:
             raise checksum_error
         source.seek(0)
-        with np.load(source, allow_pickle=False) as archive:
-            yield archive, source is not stream
+        with open_npz_archive(source) as archive:
+            yield archive, True
     finally:
         if source is not stream:
             source.close()

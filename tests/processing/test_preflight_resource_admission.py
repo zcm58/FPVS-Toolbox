@@ -28,6 +28,29 @@ def test_preflight_uses_effective_affinity_instead_of_machine_logical_count(monk
     assert module.preflight_worker_count(30, 12) == 3
 
 
+@pytest.mark.parametrize(("settings", "explicit", "expected"), [
+    ({"max_parallel_workers_override": 1}, None, 1),
+    ({"max_parallel_workers": 2}, None, 2),
+    ({"max_parallel_workers_override": 1}, 3, 3),
+    ({"max_parallel_workers_override": 0}, None, None),
+])
+def test_direct_preflight_uses_saved_limit_unless_caller_supplies_one(
+    tmp_path, monkeypatch, settings, explicit, expected,
+):
+    requests = []
+    _install(monkeypatch, snapshot=_snapshot, credit=lambda *a, **kw: GIB,
+             scan=lambda info, *a, **kw: _result(info))
+
+    def ceiling(requested):
+        requests.append(requested)
+        return requested or 3
+
+    monkeypatch.setattr(module, "compute_dynamic_worker_ceiling", ceiling)
+    scan = _run(tmp_path, 4, workers=explicit, settings=settings)
+    assert len(scan.results) == 4
+    assert requests == [expected]
+
+
 def _snapshot(total=16, available=10, commit=10):
     return ReviewMemorySnapshot(total * GIB, available * GIB,
                                 None if commit is None else commit * GIB, True)
@@ -376,6 +399,53 @@ def test_cancellation_while_no_job_can_fit_returns_without_scanning(monkeypatch,
              scan=lambda *_a, **_k: pytest.fail("A blocked file must not be enqueued."))
     result = _run(tmp_path, 2, cancel=lambda: probes >= 3)
     assert result.cancelled and not result.results and probes == 3
+
+
+@pytest.mark.parametrize("stage", ["serial", "parallel", "admission"])
+def test_cancellation_before_dispatch_starts_no_file(monkeypatch, tmp_path, stage):
+    cancelled = Event()
+    messages = []
+
+    def snapshot():
+        if stage == "admission":
+            cancelled.set()
+        return _snapshot()
+
+    def progress(message, *_):
+        messages.append(message)
+        cancelled.set()
+
+    def unexpected(*_args, **_kwargs):
+        pytest.fail("Cancelled work must not start or be submitted.")
+
+    _install(monkeypatch, snapshot=snapshot, credit=lambda *_a, **_k: GIB, scan=unexpected)
+    monkeypatch.setattr(module.ThreadPoolExecutor, "submit", unexpected)
+    result = module.scan_preprocessing_qc(
+        _infos(tmp_path, 1), {}, max_workers=1, progress=progress, should_cancel=cancelled.is_set,
+        project_root=None if stage == "serial" else tmp_path, event_map={"A": 1},
+    )
+    assert result.cancelled and not result.results
+    assert messages == ([] if stage == "admission" else ["Planning P0.bdf"])
+
+
+@pytest.mark.parametrize("total, quota", [(16, 2), (8, None)])
+def test_live_single_worker_limit_stops_candidate_search(monkeypatch, tmp_path, total, quota):
+    probes = []
+    waits = []
+
+    def snapshot():
+        probes.append(1)
+        return replace(_snapshot(total, 6, 6), quota_cpus=quota)
+
+    def progress(message, *_):
+        if message == "Waiting for preflight memory headroom":
+            waits.append(len(probes))
+
+    _install(monkeypatch, snapshot=snapshot, credit=lambda *_a, **_k: GIB,
+             scan=lambda info, *_a, **_k: _result(info))
+    result = _run(tmp_path, 5, workers=4, progress=progress)
+    assert waits[0] == 2  # One admitted file, one denied slot; no smaller file could fit.
+    assert result.results == tuple(map(_result, _infos(tmp_path, 5)))
 
 
 def test_missing_required_commit_fails_actionably_even_for_one_worker(monkeypatch, tmp_path):

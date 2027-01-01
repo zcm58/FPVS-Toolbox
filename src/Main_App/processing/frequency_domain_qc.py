@@ -3284,7 +3284,8 @@ def _load_independent_qc_context(project_root: Path, *, identity_only: bool = Fa
     files = ()
     try:
         candidate_key = live_key()
-        if Path(candidate_key[1]).stat().st_size <= _INDEPENDENT_QC_LEDGER_MAX_BYTES:
+        ledger_size = Path(candidate_key[1]).stat().st_size
+        if ledger_size <= _INDEPENDENT_QC_LEDGER_MAX_BYTES:
             # Identity checks need no detached copies of the full evidence maps.
             cached = context.CACHE_MISS if identity_only else context.cached_validation(
                 "independent_qc_ledger", candidate_key,
@@ -3314,9 +3315,10 @@ def _load_independent_qc_context(project_root: Path, *, identity_only: bool = Fa
     if key is not None:
         try:
             with Path(key[1]).open("rb") as stream:
-                encoded_ledger = stream.read(_INDEPENDENT_QC_LEDGER_MAX_BYTES + 1)
+                # Probe for growth without allocating the full cache limit.
+                encoded_ledger = stream.read(ledger_size + 1)
             if (
-                len(encoded_ledger) <= _INDEPENDENT_QC_LEDGER_MAX_BYTES
+                len(encoded_ledger) == ledger_size
                 and hashlib.sha256(encoded_ledger).hexdigest() == files[0][1][-1]
             ):
                 parsed_ledger = json.loads(encoded_ledger.decode("utf-8"))

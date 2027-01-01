@@ -1462,7 +1462,12 @@ independence, duration or decision-authority claim.
 describes exact flatlines, repeated extreme plateau candidates and abrupt
 consecutive-sample transitions. Results retain method/MNE version, settings,
 sample fingerprints, exact assessed intervals, output limits and unavailable
-states. The scanner assesses already-loaded acquisition data before the
+states. On the verified MNE path at bounded power-of-two sample rates, keep
+the mask's integer endpoints. Each chunk needs at most `max_events + 1`
+ordered runs per kind to merge a boundary and detect truncation. Keep the
+public detector for other inputs and compare complete reports against
+`tests/processing/test_qc_review_diagnostics_exact.py`.
+The scanner assesses already-loaded acquisition data before the
 existing preprocessing function mutates it. Neither returned annotations nor
 MNE bad-channel suggestions are applied. New shadow evidence never enters the
 kurtosis corroborator registry and cannot authorize interpolation/exclusion.

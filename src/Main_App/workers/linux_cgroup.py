@@ -74,4 +74,7 @@ def cgroup_limits(proc: Path = Path("/proc/self")) -> tuple[int | None, int | No
                     usage = _text(directory / usage_name)
                     if usage.isdecimal():
                         free.append(max(0, total - int(usage)))
-    return min(cpus, default=None), min(totals, default=None), min(free, default=None)
+    # A readable parent cannot establish the remaining memory of a child
+    # with a finite limit but missing usage, or vice versa.
+    headroom = min(free, default=None) if len(free) == len(totals) else None
+    return min(cpus, default=None), min(totals, default=None), headroom

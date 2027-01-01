@@ -40,6 +40,23 @@ def comparator(monkeypatch):
     return module
 
 
+def test_processing_journal_comparator_recognizes_reviewed_and_legacy_entries(comparator, tmp_path):
+    from Main_App.processing.processing_fingerprint import PROCESSING_FINGERPRINT_VERSION
+
+    journal = tmp_path / ".fpvs_processing" / "processing_runs.jsonl"
+    journal.parent.mkdir()
+    entries = [
+        {"timestamp": "2026-12-01T00:00:00Z", "processing_fingerprint_version": version}
+        for version in ("processing_fingerprint_v13_v3_trigger_alignment", PROCESSING_FINGERPRINT_VERSION)
+    ]
+    journal.write_text("".join(json.dumps(entry) + "\n" for entry in entries), encoding="utf-8")
+    assert comparator._stable_document(journal) == entries
+    with journal.open("a", encoding="utf-8") as stream:
+        stream.write(json.dumps({**entries[-1], "processing_fingerprint_version": "unknown"}) + "\n")
+    with pytest.raises(comparator.ParityError, match="journal schema"):
+        comparator._stable_document(journal)
+
+
 def test_validated_params_carries_confirmed_biosemi_to_preflight(runner):
     from Main_App.projects import EXPECTED_CYCLES_SOURCE_MANUAL, FrequencyProtocol
     from Main_App.projects.experimental_qc_settings import ExperimentalQcSettings
@@ -63,6 +80,22 @@ def test_validated_params_carries_confirmed_biosemi_to_preflight(runner):
     assert params["hardware_platform"] == "biosemi"
     assert params["hardware_confirmed"] is True
     assert params["electrode_montage"] == "biosemi64"
+
+
+@pytest.mark.parametrize("group", [None, "control"])
+def test_runner_routing_matches_worker_group_contract(runner, tmp_path, group):
+    from Main_App.processing.recording_discovery import RawFileInfo
+    from Main_App.processing.recording_job_settings import settings_for_file
+
+    groups = {group: {"raw_input_folder": "raw", "folder_name": "Controls"}} if group else {}
+    project = SimpleNamespace(project_root=tmp_path, groups=groups)
+    info = RawFileInfo(tmp_path / "raw" / "P01.bdf", "P01", group)
+    settings = runner.routing_settings(project, [info], {}, SimpleNamespace(fingerprint="test"))
+
+    job = settings_for_file(info.path, settings)
+
+    assert job.get("output_group_folder") == ("Controls" if group else None)
+    assert job["_fpvs_participant_id"] == "P01"
 
 
 def _native_history_fixture(tmp_path):
@@ -1001,9 +1034,13 @@ import pipeline_bitwise_runner as runner
 def normal_init():
     os.environ["NATIVE_OWNER_CALLED"] = "normal"
 
-def review_init(event, queue):
+def review_init(event, queue, *admission):
     assert event is not None and queue is not None
-    os.environ["NATIVE_OWNER_CALLED"] = "review"
+    if admission:
+        grants, statuses, credits, exclusive = admission
+        assert not grants[0].is_set() and statuses[0] == 0
+        assert credits == (1234,) and exclusive == (False,)
+    os.environ["NATIVE_OWNER_CALLED"] = "dynamic" if admission else "review"
 
 main_app, workers = ModuleType("Main_App"), ModuleType("Main_App.workers")
 normal, review = ModuleType("Main_App.workers.process_runner"), ModuleType("Main_App.workers.kurtosis_review_process")
@@ -1026,8 +1063,11 @@ if __name__ == "__main__":
     with ProcessPoolExecutor(max_workers=1, mp_context=context, initializer=runner._profile_normal_worker_init) as pool:
         assert pool.submit(tiny_native_work).result() == (499500, "normal", "23")
     event, queue = context.Event(), context.Queue()
-    with ProcessPoolExecutor(max_workers=1, mp_context=context, initializer=runner._profile_review_worker_init, initargs=(event, queue)) as pool:
-        assert pool.submit(tiny_native_work).result() == (499500, "review", "23")
+    admission = ([context.Event()], context.Array("b", [0]), (1234,), (False,))
+    for owner, extra in (("review", ()), ("dynamic", admission)):
+        with ProcessPoolExecutor(max_workers=1, mp_context=context, initializer=runner._profile_review_worker_init,
+                                 initargs=(event, queue, *extra)) as pool:
+            assert pool.submit(tiny_native_work).result() == (499500, owner, "23")
     queue.close()
     queue.join_thread()
 '''.replace("RUNNER_DIRECTORY", repr(str(RUNNER_PATH.parent))), encoding="utf-8")
@@ -1035,7 +1075,7 @@ if __name__ == "__main__":
     subprocess.run([sys.executable, str(helper), str(directory)], check=True, timeout=30,
                    env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1"}, capture_output=True, text=True)
     profiles = list(directory.glob("*.pstats"))
-    assert len(profiles) == 2
+    assert len(profiles) == 3
     for path in profiles:
         metadata = json.loads(path.with_suffix(".json").read_text())
         assert metadata["role"] in {"normal_worker", "review_worker"}

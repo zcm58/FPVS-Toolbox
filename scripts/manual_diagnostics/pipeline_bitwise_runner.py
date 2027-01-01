@@ -81,12 +81,12 @@ def _profile_normal_worker_init() -> None:
     initializer()
 
 
-def _profile_review_worker_init(cancel_event, progress_queue) -> None:
+def _profile_review_worker_init(cancel_event, progress_queue, *admission_args) -> None:
     from Main_App.workers import kurtosis_review_process
 
     _start_child_profile("review_worker")
     initializer = _NATIVE_REVIEW_INITIALIZER or kurtosis_review_process._review_worker_init
-    initializer(cancel_event, progress_queue)
+    initializer(cancel_event, progress_queue, *admission_args)
 
 
 @contextmanager
@@ -638,7 +638,8 @@ def routing_settings(project, infos, params, plan) -> dict:
     settings["_fpvs_grouped_project"] = project_group_context(project).has_group_metadata
     settings["_fpvs_processing_fingerprint"] = plan.fingerprint
     settings["_fpvs_processing_fingerprint_version"] = PROCESSING_FINGERPRINT_VERSION
-    settings["_fpvs_output_group_by_file"] = output_group_folder_by_file(project, infos)
+    if settings["_fpvs_grouped_project"]:
+        settings["_fpvs_output_group_by_file"] = output_group_folder_by_file(project, infos)
     for name, attribute in (
         ("participant_id", "subject_id"), ("recording_id", "recording_id"),
         ("session_id", "session_id"), ("session_label", "session_label"),

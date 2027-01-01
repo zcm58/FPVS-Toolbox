@@ -82,8 +82,8 @@ def _fake_run(monkeypatch, tmp_path, *, estimates, snapshots, requests=(), ceili
         session_label="Session", visit_index=1,
     ) for index in range(len(estimates))]
     plan = process_module._ReviewResourcePlan(
-        ceiling, 12 * GIB, tuple(item.healthy_bytes for item in estimates),
-        estimates=tuple(estimates), exclusive=(False,) * len(estimates),
+        ceiling, 12 * GIB, tuple(item.healthy_bytes if item else 12 * GIB for item in estimates),
+        estimates=tuple(estimates), exclusive=tuple(item is None for item in estimates),
         emergency_bytes=emergency, dynamic=True,
     )
 
@@ -168,6 +168,25 @@ def _snapshot(total, available, commit=None):
                                 (available if commit is None else commit) * GIB, True)
 
 
+def test_commit_drop_after_pool_creation_keeps_unknown_source_exclusive(monkeypatch, tmp_path):
+    unknown_pool = []
+
+    def snapshot(submitted, pools):
+        # The first pool was sized for two known jobs. Neither can still start.
+        if 0 in submitted and not unknown_pool:
+            unknown_pool.append(pools[-1].population)
+        return _snapshot(16, 15, 2 if len(pools) == 1 and not submitted else 15)
+
+    scan, pools, submitted, _ = _fake_run(
+        monkeypatch, tmp_path, estimates=[None, _estimate(), _estimate()],
+        snapshots=snapshot, requests=[9 * GIB], emergency=SMALL_FULL - SMALL_H,
+    )
+    assert not scan.cancelled and not scan.errors
+    assert sorted(submitted) == [0, 1, 2]
+    assert pools[0].population == 2 and unknown_pool == [1]
+    assert [row.participant_id for row in scan.results] == ["P0", "P1", "P2"]
+
+
 def test_real_header_small_host_reduces_four_pool_floors_and_completes_fallbacks(monkeypatch, tmp_path):
     observed = []
     scan, pools, submitted, _progress = _fake_run(
@@ -193,6 +212,18 @@ def test_single_affordable_recording_reuses_one_worker_despite_affordable_idle_s
     )
     # One 4 GiB job, 1 GiB host margin and three floors fit in 8 GiB.
     # Two jobs and their floors require 11 GiB, so extra slots have no work.
+    assert not scan.cancelled and not scan.errors
+    assert submitted == [0, 1, 2, 3]
+    assert [pool.population for pool in pools] == [1]
+
+
+@pytest.mark.parametrize("total,cpus", [(8, None), (32, 2)])
+def test_preparation_respects_live_limit_below_planned_pool(monkeypatch, tmp_path, total, cpus):
+    snapshot = ReviewMemorySnapshot(total * GIB, 7 * GIB, 7 * GIB, True, quota_cpus=cpus)
+    scan, pools, submitted, _progress = _fake_run(
+        monkeypatch, tmp_path, estimates=[_estimate(GIB // 4, GIB // 4)] * 4,
+        snapshots=lambda *_: snapshot,
+    )
     assert not scan.cancelled and not scan.errors
     assert submitted == [0, 1, 2, 3]
     assert [pool.population for pool in pools] == [1]

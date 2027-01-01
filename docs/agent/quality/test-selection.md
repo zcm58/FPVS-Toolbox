@@ -35,10 +35,11 @@ even when the Qt opt-in environment is set.
 | `backend-hardening` | Imports, settings/persistence, transaction recovery, runner lifecycle, exact spectral reads, source-model caches | None in this bundle |
 | `gui` | Import/static checks and non-window state contracts | Windows, dialogs, settings, menus, embedded pages |
 | `updates` | Release selection, download/install backend, packaging syntax | Update dialog/manager and Windows installer smoke |
-| `project-io` | Settings, acquisition/BIDS, discovery, paths, manifests, exact XLSX reads | File dialogs/project workflows |
-| `processing` | MNE admission, order/fingerprints, QC, persistence, crop, runner/exports | Processing-window wiring and workers |
+| `project-io` | Settings, acquisition/BIDS, Studio roster review and relocation, discovery, paths, manifests, exact XLSX reads | File dialogs/project workflows |
+| `worker-budget` | CPU and RAM ceilings, thread limits, preflight, processing and review admission, cell and repair validation | Use `processing` for full runner and output coverage |
+| `processing` | MNE admission, order/fingerprints, QC ledger reuse, persistence, crop, runner/exports | Processing-window wiring and workers |
 | `published-studies` | Published-archive identity, numerical replay, alternative methods and missing-data handling | Native study selection, progress, output and cancellation |
-| `pipeline-methods` | Slot replacements, selections/default identity, review/checkpoint/repair, exports, synthetic hardware matrix | Settings save/cancel and worker snapshots |
+| `pipeline-methods` | Slot replacements, onset epochs, selections/default identity, review/checkpoint/repair, exports, synthetic hardware matrix | Settings save/cancel and worker snapshots |
 | `pipeline-setup` | Detached setup draft, project settings, freshness, protocol and static launch workflow | Guided dialog navigation, save/cancel, guards and fit |
 | `plot-generator` | Config/data helpers, aggregation, FFT/SNR, rendering/exports | Plot Generator page/workflow |
 | `publication-maps` | Harmonics, BCA/SNR rendering, paired/group figures, colorbars | Scalp Maps page |

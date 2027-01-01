@@ -32,6 +32,9 @@ def project_worker_override(
     for name, candidate in (("max_parallel_workers_override", value), ("max_workers", legacy)):
         if candidate is None:
             continue
+        if isinstance(candidate, bool):
+            logging.getLogger(__name__).warning("Invalid %s worker limit: %r", name, candidate)
+            continue
         try:
             workers = int(candidate)
         except (TypeError, ValueError, OverflowError):
@@ -149,7 +152,7 @@ def set_worker_thread_limits() -> None:
 
     global _worker_threadpool_limit
     set_blas_threads_multiprocess()
-    # Spawn imports the processing module (and NumPy/SciPy) before initializer.
+    # Callers can preload numerical libraries before the child initializer.
     # Environment variables alone cannot reconfigure those existing pools.
     _worker_threadpool_limit = threadpool_limits(limits=1)
     numexpr = sys.modules.get("numexpr")

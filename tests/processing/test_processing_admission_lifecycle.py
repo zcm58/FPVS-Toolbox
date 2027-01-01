@@ -125,6 +125,38 @@ def test_fresh_pressure_before_first_enqueue_recovers_or_cancels(monkeypatch, tm
         assert outcome["interrupted_files"] == [str(path) for path in params.data_files]
 
 
+@pytest.mark.parametrize("stage", ["before_setup", "source_check", "final_memory_probe"])
+def test_cancel_rechecked_before_reconciliation_and_submission(monkeypatch, tmp_path, stage):
+    cancel = Event()
+    params, context, pools, submissions, _ = _controller(
+        monkeypatch, tmp_path, snapshot=lambda: ReviewMemorySnapshot(16 * GIB, 12 * GIB, 12 * GIB, True),
+    )
+    if stage == "final_memory_probe":
+        def memory_ok(_ratio):
+            cancel.set()
+            return True, 20.0
+        monkeypatch.setattr(runner, "_memory_ok", memory_ok)
+    else:
+        if stage == "before_setup":
+            cancel.set()
+        def sources(*_args):
+            assert stage == "source_check"
+            cancel.set()
+            return {}
+        monkeypatch.setattr(runner, "_condition_repair_sources_for_files", sources)
+        monkeypatch.setattr(runner, "reconcile_condition_interpolation_sources",
+                            lambda *_a, **_kw: pytest.fail("Cancelled run must not reconcile repairs"))
+    messages = Queue()
+    outcome = runner.run_project_parallel(params, messages, cancel)
+    assert list(messages.queue) == [outcome]
+    assert outcome["status"] == "cancelled" and not submissions
+    assert outcome["interrupted_files"] == [str(path) for path in params.data_files]
+    if stage == "final_memory_probe":
+        assert context.messages.closed and all(pool.closed for pool in pools)
+    else:
+        assert not pools
+
+
 def test_public_scheduler_preserves_source_order_and_worker_payloads(monkeypatch, tmp_path):
     def snapshot():
         return ReviewMemorySnapshot(32 * GIB, 24 * GIB, 24 * GIB, True)
@@ -138,13 +170,16 @@ def test_public_scheduler_preserves_source_order_and_worker_payloads(monkeypatch
     assert context.messages.closed and all(pool.closed for pool in pools)
 
 
-def test_eight_gib_serializes_public_processing_despite_explicit_override(monkeypatch, tmp_path):
+@pytest.mark.parametrize("host_gib,live_gib,quota_cpus", [(8, 8, None), (32, 8, None), (32, 32, 2)])
+def test_live_limits_serialize_public_processing_despite_explicit_override(
+    monkeypatch, tmp_path, host_gib, live_gib, quota_cpus,
+):
     def snapshot():
-        return ReviewMemorySnapshot(8 * GIB, 7 * GIB, 7 * GIB, True)
+        return ReviewMemorySnapshot(live_gib * GIB, 7 * GIB, 7 * GIB, True, quota_cpus)
 
     monkeypatch.setattr(mp_env, "cgroup_limits", lambda: (None, None, None))
     monkeypatch.setattr(mp_env.os, "process_cpu_count", lambda: 24, raising=False)
-    monkeypatch.setattr(mp_env.psutil, "virtual_memory", lambda: SimpleNamespace(total=8 * GIB))
+    monkeypatch.setattr(mp_env.psutil, "virtual_memory", lambda: SimpleNamespace(total=host_gib * GIB))
     monkeypatch.setattr(mp_env.psutil.Process, "cpu_affinity", lambda _: list(range(24)), raising=False)
     params, context, pools, submissions, lifecycle = _controller(
         monkeypatch, tmp_path, snapshot=snapshot, worker_ceiling=None,
@@ -206,6 +241,42 @@ def test_idle_pool_starts_smaller_pending_files_before_the_next_exclusive_bounda
     assert [row[0] for row in submissions] == [params.data_files[i] for i in (1, 2, 0, 3, 4)]
     assert lifecycle.index(("complete", "P0.bdf")) < lifecycle.index(("submit", "P3.bdf"))
     assert lifecycle.index(("complete", "P3.bdf")) < lifecycle.index(("submit", "P4.bdf"))
+
+
+@pytest.mark.parametrize("recover", [True, False])
+def test_soft_cap_reclaims_used_pool_only_after_drain(monkeypatch, tmp_path, recover):
+    cancel = Event()
+    checks = 0
+
+    def snapshot():
+        # A retained worker keeps usage above 85% even though both credits fit.
+        pressure = submissions and (not pools[0].closed or not recover)
+        return ReviewMemorySnapshot(32 * GIB, 9 * GIB // 2 if pressure else 5 * GIB, 12 * GIB, True)
+
+    def virtual_memory():
+        nonlocal checks
+        checks += 1
+        if checks >= 6:
+            cancel.set()
+        memory = snapshot()
+        return SimpleNamespace(percent=100 * (1 - memory.physical_available_bytes / memory.total_bytes))
+
+    memory_ok = runner._memory_ok
+    params, context, pools, submissions, lifecycle = _controller(
+        monkeypatch, tmp_path, snapshot=snapshot, count=2, worker_ceiling=2,
+    )
+    monkeypatch.setattr(admission_module, "build_processing_estimate", lambda *_:
+                        SimpleNamespace(healthy_bytes=GIB // 4, emergency_extra_bytes=0))
+    monkeypatch.setattr(runner, "_memory_ok", memory_ok)
+    monkeypatch.setattr(runner.psutil, "virtual_memory", virtual_memory)
+
+    outcome = runner.run_project_parallel(replace(params, memory_check_interval_s=0.01), cancel_event=cancel)
+
+    assert outcome["status"] == ("success" if recover else "cancelled")
+    assert lifecycle[:4] == [("create", 2), ("submit", "P0.bdf"), ("complete", "P0.bdf"), ("shutdown", 2)]
+    assert [row[0] for row in submissions] == (params.data_files if recover else params.data_files[:1])
+    assert len(pools) <= 2
+    assert context.messages.closed and all(pool.closed for pool in pools)
 
 
 def test_normal_runner_reports_soft_cap_idle_wait_separately_from_ram_and_commit(
@@ -335,6 +406,33 @@ def test_staggered_completions_drain_reduced_pool_after_full_or_partial_recovery
     assert params.settings == original_settings and params.event_map == original_events
     assert [row for row in messages.queue if row["type"] == "done"] == [outcome]
     assert context.messages.closed and all(pool.closed for pool in pools)
+
+
+@pytest.mark.parametrize("exclusive_tail", [False, True])
+def test_recovery_refills_free_slot_when_remaining_batch_cannot_grow(monkeypatch, tmp_path, exclusive_tail):
+    def snapshot():
+        available = (10 if len(submissions) < 2 else 28) * GIB
+        return ReviewMemorySnapshot(32 * GIB, available, available, True)
+
+    params, _, pools, submissions, lifecycle = _controller(
+        monkeypatch, tmp_path, snapshot=snapshot, count=5 if exclusive_tail else 4,
+        unknown={"P4.bdf"} if exclusive_tail else (),
+    )
+
+    def complete_one(futures, **_kwargs):
+        future, *pending = futures
+        future.set_result({"file": str(future.path), "status": "ok", "audit": {}})
+        lifecycle.append(("complete", future.path.name))
+        return {future}, set(pending)
+
+    monkeypatch.setattr(runner, "wait", complete_one)
+    result = runner.run_project_parallel(params, Queue())
+    assert result["status"] == "success"
+    assert [row[0] for row in submissions] == params.data_files
+    assert lifecycle.index(("submit", "P2.bdf")) < lifecycle.index(("complete", "P1.bdf"))
+    assert [pool.population for pool in pools] == ([2, 1] if exclusive_tail else [2])
+    if exclusive_tail:
+        assert lifecycle.index(("complete", "P3.bdf")) < lifecycle.index(("submit", "P4.bdf"))
 
 
 def _request_in_spawned_child(arguments, result_queue):

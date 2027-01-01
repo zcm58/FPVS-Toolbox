@@ -76,7 +76,45 @@ def test_spawned_worker_limits_existing_pools_and_preserves_scientific_results(m
     assert threadpool_info() == parent_pools
 
 
+def _admitted_worker_probe(path, *_args):
+    from Main_App.workers import mp_env
+
+    # An initializer can limit active BLAS threads after import, but the
+    # original allocations of those threads can survive for the whole batch.
+    original = mp_env._worker_threadpool_limit.get_original_num_threads()
+    return {"file": str(path), "status": "ok", "original": original, **_scientific_probe()}
+
+
+def test_recording_pool_limits_blas_before_first_import(monkeypatch, tmp_path):
+    from Main_App.workers import processing_admission
+
+    snapshot = processing_admission.ReviewMemorySnapshot(16 << 30, 12 << 30, 12 << 30, True)
+    monkeypatch.setattr(processing_admission, "probe_memory_snapshot", lambda: snapshot)
+    monkeypatch.setattr(process_runner, "_process_admitted_file", _admitted_worker_probe)
+    monkeypatch.setenv("OPENBLAS_NUM_THREADS", "8")
+    monkeypatch.setenv("MKL_NUM_THREADS", "8")
+    parent_pools = threadpool_info()
+    params = process_runner.RunParams(
+        tmp_path, [tmp_path / "p1.bdf"], {}, {}, tmp_path, max_workers=1, memory_soft_limit_ratio=None,
+    )
+    result = process_runner.run_project_parallel(params)
+    assert result["status"] == "success"
+    worker, = result["results"]
+    assert worker["pid"] != os.getpid()
+    assert worker["original"].get("blas") in (None, 1)
+    assert all(pool["num_threads"] == 1 for pool in worker["after"])
+    assert worker["scientific"] == _scientific_probe()["scientific"]
+    assert os.environ["OPENBLAS_NUM_THREADS"] == os.environ["MKL_NUM_THREADS"] == "8"
+    assert threadpool_info() == parent_pools
+
+
 def test_spawned_initializer_failure_finishes_the_controller(monkeypatch, tmp_path):
+    from Main_App.workers import processing_admission
+
+    # Reach the real child initializer even when unrelated host workloads
+    # leave too little commit headroom for admission. Pressure has its own tests.
+    snapshot = processing_admission.ReviewMemorySnapshot(16 << 30, 12 << 30, 12 << 30, True)
+    monkeypatch.setattr(processing_admission, "probe_memory_snapshot", lambda: snapshot)
     monkeypatch.setattr(process_runner, "_worker_init", _fail_worker_init)
     params = process_runner.RunParams(
         tmp_path, [tmp_path / f"p{i}.bdf" for i in range(3)], {}, {}, tmp_path,

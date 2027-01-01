@@ -4,6 +4,7 @@ import json
 import os
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import Mock
 
 import pytest
 
@@ -1703,7 +1704,7 @@ def test_repeated_sessions_use_distinct_recording_ledger_and_output_identity(
     assert latest_run["successful_participant_count"] == 1
 
 
-def test_two_groups_receive_distinct_canonical_output_routes(tmp_path) -> None:
+def test_two_groups_receive_distinct_canonical_output_routes(tmp_path, monkeypatch) -> None:
     project, control_info = _project_with_raw(tmp_path)
     treatment_dir = tmp_path / "treatment_raw"
     treatment_dir.mkdir()
@@ -1726,6 +1727,8 @@ def test_two_groups_receive_distinct_canonical_output_routes(tmp_path) -> None:
         RawFileInfo(treatment_file.resolve(), "P02", "treatment"),
     ]
     project.save()
+    build_context = Mock(wraps=processing_ledger_module.project_group_context)
+    monkeypatch.setattr(processing_ledger_module, "project_group_context", build_context)
 
     plan = classify_processing_inputs(
         project,
@@ -1738,10 +1741,13 @@ def test_two_groups_receive_distinct_canonical_output_routes(tmp_path) -> None:
         "Control",
         "Treatment",
     ]
+    build_context.assert_called_once_with(project)
+    project.groups["treatment"]["folder_name"] = "Renamed"
     assert output_group_folder_by_file(project, grouped_infos) == {
         str(control_info.path.resolve()): "Control",
-        str(treatment_file.resolve()): "Treatment",
+        str(treatment_file.resolve()): "Renamed",
     }
+    assert build_context.call_count == 2
 
 
 def test_planned_group_route_matches_runner_and_export_destination(tmp_path) -> None:

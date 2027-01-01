@@ -10,6 +10,7 @@ from __future__ import annotations
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from fractions import Fraction
+from functools import cache
 import logging
 import math
 import os
@@ -19,7 +20,7 @@ import psutil
 
 from Main_App.processing.temporal_filters import fir_filter_length
 from Main_App.workers.linux_cgroup import cgroup_limits
-from Main_App.workers.mp_env import compute_dynamic_worker_ceiling, project_worker_override
+from Main_App.workers.mp_env import compute_dynamic_worker_ceiling, get_ram_tier_recommendation, project_worker_override
 
 GIB = 1024**3
 WORKER_FLOOR_BYTES = GIB
@@ -59,6 +60,17 @@ class ReviewMemorySnapshot:
     physical_available_bytes: int
     commit_available_bytes: int | None = None
     commit_required: bool = False
+    quota_cpus: int | None = None
+
+    def permits_workers(self, count: int) -> bool:
+        """Recheck hard limits for new jobs without probing the host again."""
+        if count <= 1:
+            return True
+        if self.quota_cpus is None:
+            return get_ram_tier_recommendation(self.total_bytes)[1] != 1
+        return compute_dynamic_worker_ceiling(
+            count, cpu_count=self.quota_cpus, total_ram_bytes=self.total_bytes,
+        ) >= count
 
 
 @dataclass(frozen=True)
@@ -209,8 +221,9 @@ def actual_scoring_bytes(
     return original_input_live_bytes + r + max(scratch, a + 17 * _MIB)
 
 
-def _windows_commit_available() -> int | None:
-    """Get actual CommitLimit-CommitTotal, never pagefile-free bytes."""
+@cache
+def _windows_commit_binding():
+    """Bind once. ctypes retains a pointer type for each distinct structure class."""
     import ctypes
     from ctypes import wintypes
 
@@ -221,11 +234,19 @@ def _windows_commit_available() -> int | None:
                      "KernelNonpaged", "PageSize")],
                     ("HandleCount", wintypes.DWORD), ("ProcessCount", wintypes.DWORD),
                     ("ThreadCount", wintypes.DWORD)]
-    value = PerformanceInfo()
-    value.cb = ctypes.sizeof(value)
     function = ctypes.WinDLL("psapi", use_last_error=True).GetPerformanceInfo
     function.argtypes = [ctypes.POINTER(PerformanceInfo), wintypes.DWORD]
     function.restype = wintypes.BOOL
+    return function, PerformanceInfo
+
+
+def _windows_commit_available() -> int | None:
+    """Read current CommitLimit-CommitTotal into a private buffer on every poll."""
+    import ctypes
+
+    function, performance_info = _windows_commit_binding()
+    value = performance_info()
+    value.cb = ctypes.sizeof(value)
     if not function(ctypes.byref(value), value.cb):
         return None
     return max(0, int(value.CommitLimit - value.CommitTotal) * int(value.PageSize))
@@ -235,19 +256,22 @@ def probe_memory_snapshot() -> ReviewMemorySnapshot:
     memory = psutil.virtual_memory()
     total, available = int(memory.total), max(0, int(memory.available))
     commit = None
+    quota_cpus = None
     if os.name == "nt":
         try:
             commit = _windows_commit_available()
         except (AttributeError, OSError, RuntimeError, TypeError, ValueError):
             logger.debug("review_commit_probe_unavailable", exc_info=True)
     else:
-        _, group_total, group_free = cgroup_limits()
+        quota_cpus, group_total, group_free = cgroup_limits()
         if group_total is not None:
+            if group_free is None:
+                raise ReviewMemoryProbeError("Cannot read current usage for a finite cgroup memory limit.")
             total = min(total, group_total)
             available = min(available, total)
         if group_free is not None:
             available = min(available, group_free)
-    return ReviewMemorySnapshot(total, available, commit, os.name == "nt")
+    return ReviewMemorySnapshot(total, available, commit, os.name == "nt", quota_cpus)
 
 
 def probe_owned_memory(pid: int, created: float) -> OwnedMemory:
@@ -268,11 +292,40 @@ def _owned(value: int | None) -> int:
     return value if type(value) is int and value >= 0 else 0
 
 
-def single_review_capacity_bytes(snapshot: ReviewMemorySnapshot, credit: int) -> int:
-    """Include one runtime floor and host reserve in a validated job credit."""
+def single_review_capacity_bytes(snapshot: ReviewMemorySnapshot, credit: int, *, worker_count: int = 1) -> int:
+    """A live pool cannot release its worker floors until the last job finishes."""
     if type(credit) is not int or credit < 0:
         raise ValueError("Memory credit must be a nonnegative integer.")
-    return credit + WORKER_FLOOR_BYTES + max(GIB, snapshot.total_bytes // 16)
+    if type(worker_count) is not int or worker_count < 1:
+        raise ValueError("The pool must have at least one worker.")
+    return credit + worker_count * WORKER_FLOOR_BYTES + max(GIB, snapshot.total_bytes // 16)
+
+
+def phase_capacity_action(snapshot, worker_count, index, required, active, requests, credits, estimates,
+                          *, borrower=None) -> str:
+    """Resolve a hard capacity drop before checking live physical and commit headroom."""
+    capacity = snapshot.total_bytes - single_review_capacity_bytes(snapshot, 0, worker_count=worker_count)
+    if required > capacity:
+        return "reject"
+    if borrower is not None and borrower != index:
+        return "wait"
+    if active.keys() != requests.keys() or not estimates or any(estimates[i] is None for i in active):
+        return "check"
+    # Every owner is waiting. A top-up draws on the same emergency reserve,
+    # so count the original credits and that reserve exactly once.
+    pool = sum(credits[i] for i in active) + max(estimates[i].emergency_extra_bytes for i in active)
+    if pool <= capacity:
+        return "check"
+    if len(active) == 1:
+        return "solo"
+    # A peer that must fail on its own will release its credit. Do not
+    # reject a second owner just because its request reached the queue first.
+    if any(type(amount) is not int or not 0 < amount <= min(capacity, credits[i] + estimates[i].emergency_extra_bytes)
+           for i, amount in requests.items()):
+        return "wait"
+    # Only the borrower can advance a loan. Otherwise release the last input
+    # first, regardless of which worker's control message arrived first.
+    return "reject" if index == (borrower if borrower is not None else max(active)) else "wait"
 
 
 def memory_admission_fits(
@@ -291,6 +344,10 @@ def memory_admission_fits(
     margin = max(GIB, snapshot.total_bytes // 16) if host_margin_bytes is None else host_margin_bytes
     if type(margin) is not int or margin < 0:
         raise ValueError("Host reserve must be a nonnegative byte count.")
+    # A lower quota pauses new work only. Existing owners still need their
+    # phase grants to finish, and all allocated worker floors stay charged.
+    if candidate_credit and active_credits and not snapshot.permits_workers(len(active_credits) + 1):
+        return False
     physical = commit = candidate_credit + emergency_reserve
     for index, credit in active_credits.items():
         owner = active_owned.get(index, OwnedMemory())
